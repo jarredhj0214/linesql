@@ -14,7 +14,9 @@ import io.github.linesql.dialect.spark.antlr.SqlBaseParserBaseVisitor;
 import org.antlr.v4.runtime.tree.ParseTree;
 
 import java.util.ArrayList;
+import java.util.ArrayDeque;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -26,6 +28,8 @@ import java.util.Set;
 
 class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     private final LineageResult result;
+    private final List<SourceColumn> referenceCandidates = new ArrayList<>();
+    private final List<String> outputColumnNames = new ArrayList<>();
     private final Set<TableRef> inputTables = new LinkedHashSet<>();
     private final Set<TableRef> outputTables = new LinkedHashSet<>();
     private final Map<String, TableRef> tableAliases = new LinkedHashMap<>();
@@ -72,6 +76,26 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     void finalizeResult() {
         flushPendingColumnUsages();
         refreshColumnLineage();
+        LineageModelUtils.recordProjectionReferences(result, referenceCandidates, outputColumnNames,
+                source -> columnRefs(Collections.singletonList(source), new LinkedHashSet<String>()),
+                source -> source.qualifier == null ? source.name : source.qualifier + "." + source.name);
+    }
+
+    private static boolean hasExternalScript(LineageResult child) {
+        return child.getDiagnostics().stream().anyMatch(d -> "COLUMN_LINEAGE_EXTERNAL_SCRIPT".equals(d.getCode()));
+    }
+
+    private void mergeChildReferences(LineageResult child) {
+        LineageModelUtils.mergeColumnUsages(result, child);
+        if (hasExternalScript(child)) {
+            suppressColumnLineage = true;
+            suppressMissingColumnLineageDiagnostic = true;
+            result.getColumnLineage().clear();
+            if (!hasExternalScript(result)) {
+                child.getDiagnostics().stream().filter(d -> "COLUMN_LINEAGE_EXTERNAL_SCRIPT".equals(d.getCode()))
+                        .forEach(d -> result.getDiagnostics().add(d));
+            }
+        }
     }
 
     private void flushPendingColumnUsages() {
@@ -114,7 +138,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             branch.finalizeResult();
             branchInputs.addAll(branch.inputTables);
             outputTables.addAll(branch.outputTables);
-            LineageModelUtils.mergeColumnUsages(result, branch.result);
+            mergeChildReferences(branch.result);
             if (!branch.outputTables.isEmpty()) {
                 branchLineage.addAll(branch.result.getColumnLineage());
                 selectExpressionCount += branch.selectExpressionCount;
@@ -912,6 +936,12 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     }
 
     @Override
+    public Void visitRefreshExternalTable(SqlBaseParser.RefreshExternalTableContext ctx) {
+        markReadMetadata(ctx.identifierReference());
+        return null;
+    }
+
+    @Override
     public Void visitRefreshTable(SqlBaseParser.RefreshTableContext ctx) {
         markReadMetadata(ctx.identifierReference());
         return null;
@@ -1252,17 +1282,36 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
 
     @Override
     public Void visitSetOperation(SqlBaseParser.SetOperationContext ctx) {
-        LineageResult left = lineageForQueryTerm(ctx.left);
-        LineageResult right = lineageForQueryTerm(ctx.right);
-        for (TableRef table : left.getInputTables()) {
-            addInputTable(table, false);
+        // ANTLR builds a left-deep tree for long UNION chains. Avoid one visitor
+        // call stack per branch while retaining left-to-right projection order.
+        Deque<SqlBaseParser.QueryTermContext> terms = new ArrayDeque<>();
+        terms.push(ctx);
+        LineageResult merged = null;
+        while (!terms.isEmpty()) {
+            SqlBaseParser.QueryTermContext term = terms.pop();
+            if (term instanceof SqlBaseParser.SetOperationContext) {
+                SqlBaseParser.SetOperationContext operation = (SqlBaseParser.SetOperationContext) term;
+                terms.push(operation.right);
+                terms.push(operation.left);
+                continue;
+            }
+            LineageResult branch = lineageForQueryTerm(term);
+            for (TableRef table : branch.getInputTables()) {
+                addInputTable(table, false);
+            }
+            mergeChildReferences(branch);
+            if (merged == null) {
+                merged = branch;
+            } else {
+                merged.setColumnLineage(mergeSetColumnLineage(merged, branch));
+            }
         }
-        for (TableRef table : right.getInputTables()) {
-            addInputTable(table, false);
+        if (merged != null) {
+            result.setColumnLineage(merged.getColumnLineage());
+            if (hasExternalScript(result)) {
+                for (ColumnRef output : merged.getOutputColumns()) outputColumnNames.add(output.getName());
+            }
         }
-        LineageModelUtils.mergeColumnUsages(result, left);
-        LineageModelUtils.mergeColumnUsages(result, right);
-        result.setColumnLineage(mergeSetColumnLineage(left, right));
         return null;
     }
 
@@ -1458,7 +1507,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             for (TableRef table : queryResult.getInputTables()) {
                 addInputTable(table, false);
             }
-            LineageModelUtils.mergeColumnUsages(result, queryResult);
+            mergeChildReferences(queryResult);
         }
         return null;
     }
@@ -1555,6 +1604,10 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         } else if ("stack".equals(functionName) || "explode".equals(functionName) || "explode_outer".equals(functionName)
                 || "posexplode".equals(functionName) || "posexplode_outer".equals(functionName)) {
             registerTableGenerator(callWithClauses, functionName);
+        } else if (!tableAliasColumnNames(callWithClauses.tableAlias()).isEmpty()) {
+            // Explicit output aliases describe a table function's schema even when
+            // its arguments depend only on constants (e.g. TABLE(generate_series(...))).
+            registerTableGenerator(callWithClauses, functionName);
         }
         return visitChildren(ctx);
     }
@@ -1570,7 +1623,9 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             arguments.add(scalar.expression() != null ? scalar.expression() : scalar.namedArgumentExpression().value);
         }
         boolean stack = "stack".equals(functionName);
-        if (stack ? arguments.size() < 2 : arguments.size() != 1) {
+        boolean explode = functionName.equals("explode") || functionName.equals("explode_outer")
+                || functionName.equals("posexplode") || functionName.equals("posexplode_outer");
+        if ((stack && arguments.size() < 2) || (explode && arguments.size() != 1)) {
             return;
         }
         List<SourceColumn> sources = new ArrayList<>();
@@ -1662,6 +1717,35 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     }
 
     @Override
+    public Void visitTransformClause(SqlBaseParser.TransformClauseContext ctx) {
+        // The SQL schema is known, but an external program can reorder, derive or
+        // discard fields. Never infer positional input-to-output edges.
+        suppressColumnLineage = true;
+        result.getColumnLineage().clear();
+        suppressMissingColumnLineageDiagnostic = true;
+        for (SqlBaseParser.ExpressionContext expression : ctx.expressionSeq().expression()) {
+            referenceCandidates.addAll(sourceColumnsExcludingSubqueries(expression));
+            collectSubqueryInputs(expression);
+        }
+        if (ctx.identifierSeq() != null) {
+            for (SqlBaseParser.ErrorCapturingIdentifierContext identifier : ctx.identifierSeq().ident) {
+                outputColumnNames.add(cleanIdentifier(identifier.getText()));
+            }
+        } else if (ctx.colTypeList() != null) {
+            for (SqlBaseParser.ColTypeContext column : ctx.colTypeList().colType()) {
+                outputColumnNames.add(cleanIdentifier(column.colName.getText()));
+            }
+        } else {
+            // Spark's default script output schema when AS is omitted.
+            outputColumnNames.add("key");
+            outputColumnNames.add("value");
+        }
+        result.getDiagnostics().add(Diagnostic.warning("COLUMN_LINEAGE_EXTERNAL_SCRIPT",
+                "TRANSFORM/MAP/REDUCE input references and output schema were extracted; external script field mappings are unknown."));
+        return null;
+    }
+
+    @Override
     public Void visitSelectClause(SqlBaseParser.SelectClauseContext ctx) {
         if (queryDepth > 1) {
             return visitChildren(ctx);
@@ -1672,7 +1756,15 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             selectExpressionCount++;
             boolean positional = preserveProjectionPositions
                     || (ctx == positionalInsertSelect && i < insertTargetColumns.size());
+            if (!containsSubquery(namedExpression.expression())) {
+                referenceCandidates.addAll(sourceColumns(namedExpression.expression()));
+            }
             Projection projection = projection(namedExpression, i, positional);
+            if (namedExpression.identifierList() != null) {
+                outputColumnNames.addAll(identifierNames(namedExpression.identifierList()));
+            } else {
+                outputColumnNames.add(projection == null ? namedExpression.expression().getText() : projection.targetColumn);
+            }
             if (projection != null) {
                 projection = withScalarSubquerySources(projection, namedExpression, positional);
                 projections.add(projection);
@@ -2169,7 +2261,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             for (TableRef table : right.getInputTables()) {
                 addInputTable(table, false);
             }
-            LineageModelUtils.mergeColumnUsages(result, right);
+            mergeChildReferences(right);
             result.setColumnLineage(mergeSetColumnLineage(left, right));
             projections.clear();
             return null;
@@ -2363,15 +2455,13 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         for (SqlBaseParser.ExpressionContext expression : ctx.expression()) {
             sources.addAll(sourceColumns(expression));
         }
-        if (!sources.isEmpty()) {
-            String relationAlias = cleanIdentifier(ctx.tblName.getText());
-            String functionName = cleanIdentifier(ctx.qualifiedName().getText()).toLowerCase(Locale.ROOT);
-            for (int i = 0; i < ctx.colName.size(); i++) {
-                List<SourceColumn> outputSources = "stack".equals(functionName)
-                        ? stackOutputSources(ctx.expression(), i, ctx.colName.size())
-                        : sources;
-                addGeneratedColumn(relationAlias, cleanIdentifier(ctx.colName.get(i).getText()), outputSources);
-            }
+        String relationAlias = cleanIdentifier(ctx.tblName.getText());
+        String functionName = cleanIdentifier(ctx.qualifiedName().getText()).toLowerCase(Locale.ROOT);
+        for (int i = 0; i < ctx.colName.size(); i++) {
+            List<SourceColumn> outputSources = "stack".equals(functionName)
+                    ? stackOutputSources(ctx.expression(), i, ctx.colName.size())
+                    : sources;
+            addGeneratedColumn(relationAlias, cleanIdentifier(ctx.colName.get(i).getText()), outputSources);
         }
         refreshColumnLineage();
         return visitChildren(ctx);
@@ -2634,14 +2724,14 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             String columnName = i < columnAliases.size() ? columnAliases.get(i) : lineage.getTarget().getName();
             columns.put(columnName, lineage.getSources());
         }
-        if (columns.isEmpty() && relationResult.getInputTables().size() == 1) {
+        if (columns.isEmpty() && !hasExternalScript(relationResult) && relationResult.getInputTables().size() == 1) {
             columns.put("*", singletonColumnRef(relationResult.getInputTables().get(0), "*"));
         }
         derivedColumnLineage.put(relationName, columns);
         for (TableRef table : relationResult.getInputTables()) {
             addInputTable(table, false);
         }
-        LineageModelUtils.mergeColumnUsages(result, relationResult);
+        mergeChildReferences(relationResult);
     }
 
     private LineageResult lineageForQueryTerm(SqlBaseParser.QueryTermContext queryTerm) {
@@ -2807,6 +2897,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             return;
         }
         finalizeResult();
+        finalizeResult();
         context.getTemporaryRelations().put(relationKey(table), copyResult(result));
     }
 
@@ -2834,14 +2925,14 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         for (ColumnLineage lineage : relation.getColumnLineage()) {
             columns.put(lineage.getTarget().getName(), lineage.getSources());
         }
-        if (columns.isEmpty() && relation.getInputTables().size() == 1) {
+        if (columns.isEmpty() && !hasExternalScript(relation) && relation.getInputTables().size() == 1) {
             columns.put("*", singletonColumnRef(relation.getInputTables().get(0), "*"));
         }
         derivedColumnLineage.put(relationName, columns);
         for (TableRef table : relation.getInputTables()) {
             addInputTable(table, false);
         }
-        LineageModelUtils.mergeColumnUsages(result, relation);
+        mergeChildReferences(relation);
         refreshColumnLineage();
     }
 
@@ -2865,6 +2956,8 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         copy.setOutputTables(new ArrayList<>(source.getOutputTables()));
         copy.setColumnLineage(new ArrayList<>(source.getColumnLineage()));
         copy.setColumnUsages(new ArrayList<>(source.getColumnUsages()));
+        copy.setReferencedColumns(new ArrayList<>(source.getReferencedColumns()));
+        copy.setOutputColumns(new ArrayList<>(source.getOutputColumns()));
         copy.setDiagnostics(new ArrayList<>(source.getDiagnostics()));
         return copy;
     }
@@ -2922,6 +3015,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
 
     private void refreshColumnLineage() {
         if (suppressColumnLineage || projections.isEmpty()) {
+            if (hasExternalScript(result)) result.getColumnLineage().clear();
             return;
         }
         TableRef targetTable = outputTables.size() == 1 ? outputTables.iterator().next() : null;
@@ -3151,7 +3245,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             LineageResult queryResult = correlatedQueryLineage((SqlBaseParser.QueryContext) tree);
             inputTables.addAll(queryResult.getInputTables());
             result.setInputTables(new ArrayList<>(inputTables));
-            LineageModelUtils.mergeColumnUsages(result, queryResult);
+            mergeChildReferences(queryResult);
             return;
         }
         for (int i = 0; i < tree.getChildCount(); i++) {

@@ -13,6 +13,8 @@ public class LineageResult {
     private List<TableRef> outputTables = new ArrayList<TableRef>();
     private List<ColumnLineage> columnLineage = new ArrayList<ColumnLineage>();
     private List<ColumnUsage> columnUsages = new ArrayList<ColumnUsage>();
+    private List<ColumnRef> referencedColumns = new ArrayList<ColumnRef>();
+    private List<ColumnRef> outputColumns = new ArrayList<ColumnRef>();
     private List<Diagnostic> diagnostics = new ArrayList<Diagnostic>();
 
     public static LineageResult error(SqlDialect dialect, String code, String message) {
@@ -20,6 +22,24 @@ public class LineageResult {
         result.setDialect(dialect);
         result.getDiagnostics().add(Diagnostic.error(code, message));
         return result;
+    }
+
+    /** SQL field references, independent of whether a complete lineage edge is known. */
+    public List<ColumnRef> getReferencedColumns() {
+        return referencedColumns;
+    }
+
+    public void setReferencedColumns(List<ColumnRef> referencedColumns) {
+        this.referencedColumns = referencedColumns;
+    }
+
+    /** Declared projection names; expressions and wildcards remain explicit if not expanded. */
+    public List<ColumnRef> getOutputColumns() {
+        return outputColumns;
+    }
+
+    public void setOutputColumns(List<ColumnRef> outputColumns) {
+        this.outputColumns = outputColumns;
     }
 
     public String getVersion() {

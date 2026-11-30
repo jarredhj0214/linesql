@@ -4,6 +4,7 @@ import io.github.linesql.core.facade.SqlLineageParser;
 import io.github.linesql.core.model.ColumnLineage;
 import io.github.linesql.core.model.ColumnRef;
 import io.github.linesql.core.model.ColumnUsage;
+import io.github.linesql.core.model.Diagnostic;
 import io.github.linesql.core.model.DiagnosticSeverity;
 import io.github.linesql.core.model.DialectCandidate;
 import io.github.linesql.core.model.LineageResult;
@@ -11,9 +12,11 @@ import io.github.linesql.core.model.ParseContext;
 import io.github.linesql.core.model.ParseOptions;
 import io.github.linesql.core.model.SqlDialect;
 import io.github.linesql.core.model.StatementType;
+import io.github.linesql.core.model.TableRef;
 import io.github.linesql.core.spi.DialectDetector;
 import io.github.linesql.core.spi.DialectParser;
 import io.github.linesql.core.spi.StatementSplitter;
+import io.github.linesql.core.util.SqlTextNormalizer;
 
 import java.util.ArrayList;
 import java.util.EnumMap;
@@ -22,6 +25,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.ServiceLoader;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 public class DefaultSqlLineageParser implements SqlLineageParser {
     private final Map<SqlDialect, DialectParser> parsers = new EnumMap<>(SqlDialect.class);
@@ -79,11 +84,11 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
                 }
             }
 
-            DialectCandidate recovered = statements.size() == 1
-                    ? uniqueSparkAlternative(statement, options, context, candidate, result) : null;
+            LineageResult recovered = (statements.size() == 1 || isExplainStatement(statement))
+                    ? recoverSparkAlternative(statement, options, context, candidate, result) : null;
             if (recovered != null) {
-                result = parseStatement(statement, recovered.getDialect(), options, context);
-                candidate = recovered;
+                results.add(recovered);
+                continue;
             }
             applyDetection(result, candidate);
             results.add(result);
@@ -111,13 +116,13 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
         return null;
     }
 
-    private DialectCandidate uniqueSparkAlternative(String statement, ParseOptions options, ParseContext context,
+    private LineageResult recoverSparkAlternative(String statement, ParseOptions options, ParseContext context,
                                                      DialectCandidate primary, LineageResult result) {
-        if (!canRecoverSpark(options, primary, result)) {
+        if (!canRecoverSpark(options, primary, result) || SqlTextNormalizer.hasSemanticComments(statement)) {
             return null;
         }
 
-        SqlDialect accepted = null;
+        Map<SqlDialect, LineageResult> accepted = new LinkedHashMap<>();
         for (SqlDialect dialect : parsers.keySet()) {
             if (dialect == SqlDialect.SPARK || dialect == SqlDialect.UNKNOWN) {
                 continue;
@@ -130,16 +135,83 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
             }
             if (trial.getStatementType() != StatementType.UNKNOWN
                     && trial.getDiagnostics().stream().noneMatch(d -> d.getSeverity() == DiagnosticSeverity.ERROR)) {
-                if (accepted != null) {
-                    return null;
-                }
-                accepted = dialect;
+                accepted.put(dialect, trial);
             }
         }
         String failedParser = primary.getConfidence() == SimpleDialectDetector.GENERIC_SPARK_CONFIDENCE
                 ? "generic Spark" : "Spark";
-        return accepted == null ? null : new DialectCandidate(accepted, 0.75,
-                "Only this registered dialect parsed the statement after " + failedParser + " failed");
+        if (accepted.size() == 1) {
+            SqlDialect dialect = accepted.keySet().iterator().next();
+            LineageResult recovered = parseStatement(statement, dialect, options, context);
+            applyDetection(recovered, new DialectCandidate(dialect, 0.75,
+                    "Only this registered dialect parsed the statement after " + failedParser + " failed"));
+            return recovered;
+        }
+        if (accepted.size() > 1) {
+            LineageResult common = accepted.values().iterator().next();
+            boolean explainedRead = isExplainStatement(statement);
+            // Reads only: speculative parsers must not choose a session dialect or
+            // mutate caller state. Empty/partial extraction cannot establish agreement.
+            boolean agrees = (common.getStatementType() == StatementType.SELECT || common.getStatementType() == StatementType.READ_METADATA)
+                    && common.getOutputTables().isEmpty() && !common.getColumnLineage().isEmpty()
+                    && accepted.values().stream().allMatch(trial -> trial.getDiagnostics().stream().allMatch(diagnostic ->
+                            diagnostic.getSeverity() == DiagnosticSeverity.INFO
+                                    || "OCEANBASE_COMPATIBILITY_MODE_INFERRED".equals(diagnostic.getCode()))
+                        && (trial.getStatementType() == common.getStatementType()
+                            || (explainedRead && (trial.getStatementType() == StatementType.SELECT
+                                || trial.getStatementType() == StatementType.READ_METADATA)))
+                        && trial.getInputTables().equals(common.getInputTables())
+                        && trial.getOutputTables().equals(common.getOutputTables())
+                        && sameColumnLineage(trial.getColumnLineage(), common.getColumnLineage())
+                        && sameColumnUsages(trial.getColumnUsages(), common.getColumnUsages()));
+            if (agrees) {
+                if (explainedRead) common.setStatementType(StatementType.READ_METADATA);
+                common.setDialect(SqlDialect.UNKNOWN);
+                common.setDialectConfidence(0.5);
+                common.setDialectDetectionReason("Equivalent read lineage across candidate dialects: " + accepted.keySet());
+                common.getDiagnostics().add(Diagnostic.warning("DIALECT_AMBIGUOUS_SHARED_LINEAGE",
+                        "Candidate dialects " + accepted.keySet() + " agree on read lineage; no execution dialect was selected."));
+                return common;
+            }
+            result.getDiagnostics().add(Diagnostic.error("DIALECT_AMBIGUOUS",
+                    "Candidate dialects " + accepted.keySet() + " produce different or incomplete lineage."));
+            if (accepted.values().stream().allMatch(trial -> trial.getStatementType() == StatementType.SELECT
+                    && trial.getOutputTables().isEmpty())) {
+                List<io.github.linesql.core.model.TableRef> tables = new ArrayList<>(common.getInputTables());
+                tables.removeIf(table -> accepted.values().stream().anyMatch(trial -> !trial.getInputTables().contains(table)));
+                List<ColumnRef> fields = commonFields(common.getReferencedColumns(), accepted, false);
+                List<ColumnRef> outputs = commonFields(common.getOutputColumns(), accepted, true);
+                if (!tables.isEmpty() || !fields.isEmpty() || !outputs.isEmpty()) {
+                    result.setStatementType(StatementType.SELECT);
+                    result.setDialect(SqlDialect.UNKNOWN);
+                    result.setDialectConfidence(0.0);
+                    result.setDialectDetectionReason("Only shared SQL references retained after conflicting candidate parses");
+                    result.setInputTables(tables);
+                    result.setOutputTables(new ArrayList<>());
+                    result.setReferencedColumns(fields);
+                    result.setOutputColumns(outputs);
+                    result.setColumnLineage(new ArrayList<>());
+                    result.setColumnUsages(new ArrayList<>());
+                    return result;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static List<ColumnRef> commonFields(List<ColumnRef> fields, Map<SqlDialect, LineageResult> candidates,
+                                               boolean outputs) {
+        List<ColumnRef> common = new ArrayList<>();
+        for (ColumnRef field : fields) {
+            if (candidates.values().stream().allMatch(candidate ->
+                    (outputs ? candidate.getOutputColumns() : candidate.getReferencedColumns()).stream()
+                            .anyMatch(other -> sameColumnRef(field, other)))) common.add(field);
+        }
+        return common;
+    }
+
+    private static boolean isExplainStatement(String statement) {
+        return SqlTextNormalizer.normalize(statement).trim().matches("(?is)^EXPLAIN\\b.*");
     }
 
     private static boolean canRecoverSpark(ParseOptions options, DialectCandidate primary, LineageResult result) {
@@ -327,7 +399,41 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
         if (parser == null) {
             return LineageResult.error(dialect, "DIALECT_NOT_REGISTERED", "No parser registered for dialect: " + dialect);
         }
-        return parser.parse(sql, options, context);
+        LineageResult result = parser.parse(SqlTextNormalizer.normalize(sql, dialect), options, context);
+        if (isExplainStatement(sql) && context != null
+                && (context.getDefaultCatalog() != null || context.getDefaultSchema() != null)) {
+            applyExplainNamespace(result, context);
+        }
+        return result;
+    }
+
+    private static void applyExplainNamespace(LineageResult result, ParseContext context) {
+        // Some dialect visitors do not consume ParseContext defaults. EXPLAIN is
+        // analyzed in the current session namespace, just like its inner query.
+        // Copy result nodes so speculative trials cannot mutate session definitions.
+        Function<TableRef, TableRef> table = ref -> {
+            if (ref == null) return null;
+            String catalog = ref.getCatalog() == null ? context.getDefaultCatalog() : ref.getCatalog();
+            String schema = ref.getSchema();
+            if (schema == null && ref.getCatalog() == null) schema = context.getDefaultSchema();
+            return new TableRef(catalog, schema, ref.getName());
+        };
+        Function<ColumnRef, ColumnRef> column = ref -> ref == null ? null : new ColumnRef(table.apply(ref.getTable()), ref.getName());
+        result.setInputTables(result.getInputTables().stream().map(table).collect(Collectors.toList()));
+        result.setOutputTables(result.getOutputTables().stream().map(table).collect(Collectors.toList()));
+        result.setReferencedColumns(result.getReferencedColumns().stream().map(column).collect(Collectors.toList()));
+        result.setOutputColumns(result.getOutputColumns().stream().map(column).collect(Collectors.toList()));
+        result.setColumnUsages(result.getColumnUsages().stream()
+                .map(usage -> new ColumnUsage(usage.getType(), column.apply(usage.getColumn()))).collect(Collectors.toList()));
+        List<ColumnLineage> lineages = new ArrayList<>();
+        for (ColumnLineage original : result.getColumnLineage()) {
+            ColumnLineage copy = new ColumnLineage();
+            copy.setTarget(column.apply(original.getTarget()));
+            copy.setSources(original.getSources().stream().map(column).collect(Collectors.toList()));
+            copy.setExpression(original.getExpression());
+            lineages.add(copy);
+        }
+        result.setColumnLineage(lineages);
     }
 
     private List<String> splitScript(String script, ParseOptions options, DialectCandidate scriptCandidate) {

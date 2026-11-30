@@ -24,6 +24,8 @@ import java.util.Set;
 
 class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
     private final LineageResult result;
+    private final List<SourceColumn> referenceCandidates = new ArrayList<>();
+    private final List<String> outputColumnNames = new ArrayList<>();
     private final ParseContext context;
     private final Set<TableRef> inputTables = new LinkedHashSet<>();
     private final Set<TableRef> outputTables = new LinkedHashSet<>();
@@ -1239,7 +1241,11 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
             HiveParser.SelectItemContext item = items.get(i);
             if (item instanceof HiveParser.SelectExpressionContext) {
                 HiveParser.SelectExpressionContext selected = (HiveParser.SelectExpressionContext) item;
+                if (!containsSubquery(selected.expression())) {
+                    referenceCandidates.addAll(sourceColumns(selected.expression()));
+                }
                 Projection projection = projection(selected, i);
+                outputColumnNames.add(projection == null ? selected.expression().getText() : projection.targetColumn);
                 if (projection == null && ctx == setBranchSelect) {
                     HiveParser.ExpressionContext expression = selected.expression();
                     projection = new Projection(sourceColumns(expression), "_c" + i, expression.getText(), i);
@@ -1416,6 +1422,9 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
         if (result.getOutputTables().isEmpty()) {
             result.setOutputTables(new ArrayList<>(outputTables));
         }
+        LineageModelUtils.recordProjectionReferences(result, referenceCandidates, outputColumnNames,
+                source -> columnRefs(Collections.singletonList(source)),
+                source -> source.qualifier == null ? source.name : source.qualifier + "." + source.name);
     }
 
     private HiveLineageVisitor branchVisitor() {

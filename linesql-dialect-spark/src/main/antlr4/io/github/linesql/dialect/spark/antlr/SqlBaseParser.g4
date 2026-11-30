@@ -398,9 +398,11 @@ statement
     | COMMENT ON TABLE identifierReference COLUMN
         LEFT_PAREN columns=columnCommentList RIGHT_PAREN               #commentColumn
     | COMMENT ON COLUMN columnComment                                  #commentColumn
+    | REFRESH EXTERNAL TABLE identifierReference
+        (PARTITION LEFT_PAREN stringLit (COMMA stringLit)* RIGHT_PAREN)? #refreshExternalTable
     | REFRESH TABLE identifierReference                                #refreshTable
     | REFRESH FUNCTION identifierReference                             #refreshFunction
-    | REFRESH (stringLit | .*?)                                        #refreshResource
+    | REFRESH stringLit                                                #refreshResource
     | CACHE LAZY? TABLE identifierReference
         (OPTIONS options=propertyList)? (AS? query)?                   #cacheTable
     | UNCACHE TABLE (IF EXISTS)? identifierReference                   #uncacheTable

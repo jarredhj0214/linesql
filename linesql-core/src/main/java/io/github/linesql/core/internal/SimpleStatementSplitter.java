@@ -128,7 +128,8 @@ public class SimpleStatementSplitter implements StatementSplitter {
         boolean postgresCopyData = postgresAtomic && script.contains("\\.");
         boolean checkPostgresClient = postgresAtomic && POSTGRES_CLIENT_SCRIPT.matcher(script).find();
         Matcher postgresCommand = POSTGRES_CLIENT_COMMAND.matcher(script);
-        boolean nestedComments = sqlServer || dialect == SqlDialect.POSTGRESQL;
+        boolean nestedComments = sqlServer || dialect == SqlDialect.POSTGRESQL
+                || dialect == SqlDialect.SPARK || dialect == SqlDialect.HIVE || dialect == SqlDialect.UNKNOWN;
         boolean mysql = dialect == SqlDialect.MYSQL;
         boolean checkMySqlDelimiters = (mysql || dialect == SqlDialect.UNKNOWN || dialect == SqlDialect.OCEANBASE)
                 && MYSQL_DELIMITER_SCRIPT_LINE.matcher(script).find();

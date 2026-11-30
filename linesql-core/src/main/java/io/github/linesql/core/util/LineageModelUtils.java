@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.function.Supplier;
+import java.util.function.Function;
 
 public final class LineageModelUtils {
     private LineageModelUtils() {
@@ -30,6 +31,8 @@ public final class LineageModelUtils {
         target.setOutputTables(source.getOutputTables());
         target.setColumnLineage(source.getColumnLineage());
         target.setColumnUsages(source.getColumnUsages());
+        target.setReferencedColumns(source.getReferencedColumns());
+        target.setOutputColumns(source.getOutputColumns());
     }
 
     public static ColumnLineage columnLineage(TableRef targetTable,
@@ -171,11 +174,54 @@ public final class LineageModelUtils {
     }
 
     public static void mergeColumnUsages(LineageResult target, LineageResult source) {
+        target.setReferencedColumns(mergeReferencedColumns(target.getReferencedColumns(), source.getReferencedColumns()));
         Map<String, ColumnUsage> usages = columnUsageMap(target);
         for (ColumnUsage usage : source.getColumnUsages()) {
             usages.put(columnUsageIdentity(usage), usage);
         }
         target.setColumnUsages(new ArrayList<ColumnUsage>(usages.values()));
+    }
+
+    /** Preserve SQL references even when a projection cannot be represented as lineage. */
+    public static <T> void recordProjectionReferences(LineageResult result, List<T> candidates,
+                                                      List<String> outputNames,
+                                                      Function<T, List<ColumnRef>> resolve,
+                                                      Function<T, String> rawName) {
+        List<ColumnRef> references = new ArrayList<>(result.getReferencedColumns());
+        for (ColumnLineage lineage : result.getColumnLineage()) references.addAll(lineage.getSources());
+        for (ColumnUsage usage : result.getColumnUsages()) references.add(usage.getColumn());
+        for (T source : candidates) {
+            List<ColumnRef> resolved = resolve.apply(source);
+            if (resolved == null || resolved.isEmpty()) {
+                references.add(new ColumnRef(null, rawName.apply(source)));
+            } else {
+                references.addAll(resolved);
+            }
+        }
+        result.setReferencedColumns(mergeReferencedColumns(Collections.emptyList(), references));
+        List<ColumnRef> outputs = new ArrayList<>();
+        if (outputNames.isEmpty()) {
+            for (ColumnLineage lineage : result.getColumnLineage()) outputs.add(lineage.getTarget());
+        } else {
+            // Projection aliases are not necessarily physical target column names
+            // (INSERT INTO t(a) SELECT source AS b). Only lineage establishes that mapping.
+            for (String name : outputNames) outputs.add(new ColumnRef(null, name));
+        }
+        result.setOutputColumns(outputs);
+    }
+
+    private static List<ColumnRef> mergeReferencedColumns(List<ColumnRef> first, List<ColumnRef> second) {
+        Map<String, ColumnRef> columns = new LinkedHashMap<>();
+        for (List<ColumnRef> group : java.util.Arrays.asList(first, second)) for (ColumnRef column : group) {
+            TableRef table = column.getTable();
+            String key = table == null ? "null;" : exactPart(table.getCatalog()) + exactPart(table.getSchema()) + exactPart(table.getName());
+            columns.putIfAbsent(key + exactPart(column.getName()), column);
+        }
+        return new ArrayList<>(columns.values());
+    }
+
+    private static String exactPart(String value) {
+        return value == null ? "-1:" : value.length() + ":" + value;
     }
 
     public static String columnUsageKey(ColumnUsage usage) {

@@ -26,6 +26,8 @@ import java.util.Set;
 
 class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
     private final LineageResult result;
+    private final List<SourceColumn> referenceCandidates = new ArrayList<>();
+    private final List<String> outputColumnNames = new ArrayList<>();
     private final Set<TableRef> inputTables = new LinkedHashSet<>();
     private final Set<TableRef> outputTables = new LinkedHashSet<>();
     private final Map<String, TableRef> tableAliases = new LinkedHashMap<>();
@@ -1607,7 +1609,11 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
             MySqlParser.SelectItemContext item = items.get(i);
             if (item instanceof MySqlParser.SelectExpressionContext) {
                 MySqlParser.SelectExpressionContext selected = (MySqlParser.SelectExpressionContext) item;
+                if (!containsSubquery(selected.expression())) {
+                    referenceCandidates.addAll(sourceColumns(selected.expression()));
+                }
                 Projection projection = projection(selected, i, ctx == positionalWriteSelect && i < insertTargetColumns.size());
+                outputColumnNames.add(projection == null ? selected.expression().getText() : projection.targetColumn);
                 if (projection == null && ctx == positionalOutputSelect) {
                     MySqlParser.ExpressionContext expression = selected.expression();
                     projection = new Projection(sourceColumns(expression), expression.getText(),
@@ -1834,6 +1840,9 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
         if (result.getOutputTables().isEmpty()) {
             result.setOutputTables(new ArrayList<>(outputTables));
         }
+        LineageModelUtils.recordProjectionReferences(result, referenceCandidates, outputColumnNames,
+                source -> columnRefs(Collections.singletonList(source)),
+                source -> source.qualifier == null ? source.name : source.qualifier + "." + source.name);
     }
 
     private TableRef firstOutputTable() {
@@ -2898,6 +2907,9 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
                 ? unqualifiedName(sourceColumns.get(0).name)
                 : null;
         if (sourceColumns.isEmpty() && ctx.alias == null) {
+            if (containsSystemVariable(ctx.expression())) {
+                return new Projection(sourceColumns, expression, expression, ctx.expression(), ordinal);
+            }
             return null;
         }
         String targetColumn = directColumn;
@@ -2916,6 +2928,16 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
         List<SourceColumn> sourceColumns = new ArrayList<>();
         sourceColumns.add(new SourceColumn(qualifier, "*"));
         return new Projection(sourceColumns, "*", expression, null, ordinal);
+    }
+
+    private static boolean containsSystemVariable(ParseTree tree) {
+        if (tree instanceof MySqlParser.SystemVariableReferenceContext) {
+            return true;
+        }
+        for (int i = 0; i < tree.getChildCount(); i++) {
+            if (containsSystemVariable(tree.getChild(i))) return true;
+        }
+        return false;
     }
 
     private void addNamedWindowSourceColumns(ParseTree tree, List<SourceColumn> sourceColumns) {

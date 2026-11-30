@@ -799,7 +799,6 @@ commentStatement
 explainStatement
     : EXPLAIN (PLAN FOR)? statement
     | EXPLAIN explainDetailList statement
-    | EXPLAIN .+?
     ;
 
 explainDetailList

@@ -1,0 +1,68 @@
+package io.github.linesql.cli;
+
+import io.github.linesql.core.LineSql;
+import io.github.linesql.core.model.*;
+import org.junit.Test;
+import java.util.*;
+import static org.junit.Assert.*;
+
+public class SqlManagementIntegrationTest {
+    private void noErrors(LineageResult result) {
+        assertTrue(result.getDialect() + ": " + result.getDiagnostics(), result.getDiagnostics().stream().noneMatch(d -> d.getSeverity() == DiagnosticSeverity.ERROR));
+    }
+
+    @Test
+    public void extractsInnerExplainQueryAndRetainsDialectSpecificOptions() {
+        for (String prefix : new String[]{"EXPLAIN ", "EXPLAIN FORMATTED ", "EXPLAIN EXTENDED ", "EXPLAIN PLAN FOR ", "EXPLAIN VERBOSE "}) {
+            LineageResult result = LineSql.parse(prefix + "WITH t AS (SELECT id FROM ods.orders) SELECT id AS order_id FROM t");
+            noErrors(result);
+            assertEquals("orders", result.getInputTables().get(0).getName());
+            assertEquals("order_id", result.getOutputColumns().get(0).getName());
+            assertFalse(result.getColumnLineage().isEmpty());
+        }
+    }
+
+    @Test
+    public void recoversExplainInsideMultiStatementScriptsWithoutLosingNamespace() {
+        List<LineageResult> results = LineSql.parseScript("USE ods; EXPLAIN PLAN FOR SELECT id FROM orders; EXPLAIN VERBOSE SELECT id FROM orders");
+        assertEquals(3, results.size());
+        for (LineageResult result : results.subList(1, 3)) {
+            noErrors(result);
+            assertEquals("ods", result.getInputTables().get(0).getSchema());
+            assertFalse(result.getColumnLineage().isEmpty());
+        }
+    }
+
+    @Test
+    public void rejectsOpaqueExplainAndMalformedRefreshInsteadOfSilentlyAcceptingThem() {
+        for (String sql : new String[]{"EXPLAIN ) c ON c.id = a.id", "EXPLAIN SELECT id FROM (", "REFRESH TABLE TABLE db.t", "REFRESH TABLE db.t SELECT id FROM db.other"}) {
+            LineageResult result = LineSql.parse(sql);
+            assertTrue(sql, result.getDiagnostics().stream().anyMatch(d -> d.getSeverity() == DiagnosticSeverity.ERROR));
+        }
+    }
+
+    @Test
+    public void extractsRefreshTableWithoutTreatingItAsAWrite() {
+        for (String sql : new String[]{"REFRESH TABLE cat.db.orders", "REFRESH EXTERNAL TABLE cat.db.orders", "REFRESH EXTERNAL TABLE cat.db.orders PARTITION ('dt=2026-11-19')"}) {
+            LineageResult result = LineSql.parse(sql);
+            noErrors(result);
+            assertEquals(StatementType.READ_METADATA, result.getStatementType());
+            assertEquals("orders", result.getInputTables().get(0).getName());
+            assertTrue(result.getOutputTables().isEmpty());
+            assertTrue(result.getColumnLineage().isEmpty());
+        }
+    }
+
+    @Test
+    public void sharesCatalogDefaultsAndSchemaAcrossAutomaticallyDetectedStatements() {
+        ParseContext context = new ParseContext();
+        for (String sql : new String[]{"CREATE CATALOG c WITH ('type'='hive', 'default-database'='initial')", "USE CATALOG c", "USE next_db"}) {
+            noErrors(LineSql.parse(sql, ParseOptions.defaults(), context));
+        }
+        LineageResult result = LineSql.parse("EXPLAIN SELECT id FROM orders", ParseOptions.defaults(), context);
+        noErrors(result);
+        assertEquals("c", result.getInputTables().get(0).getCatalog());
+        assertEquals("next_db", result.getInputTables().get(0).getSchema());
+        assertNull(LineSql.parse("SELECT id FROM orders").getInputTables().get(0).getCatalog());
+    }
+}

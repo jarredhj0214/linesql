@@ -311,6 +311,7 @@ primaryExpression
     | QUESTION                                                       #parameterMarker
     | identifier                                                     #columnReference
     | userVariable                                                   #variableReference
+    | systemVariable                                                 #systemVariableReference
     | number                                                         #numberLiteral
     | string                                                         #stringLiteral
     | identifier string                                             #typedStringLiteral
@@ -1184,7 +1185,7 @@ setStatement
     ;
 
 setAssignment
-    : (identifier | userVariable) EQ expression
+    : (identifier | userVariable | systemVariable) EQ expression
     ;
 
 commentStatement
@@ -1424,6 +1425,10 @@ identifier
 
 userVariable
     : USER_VARIABLE
+    ;
+
+systemVariable
+    : AT_AT (identifier DOT)? identifier
     ;
 
 strictIdentifier

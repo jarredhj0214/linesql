@@ -28,6 +28,8 @@ import java.util.Set;
 
 class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
     private final LineageResult result;
+    private final List<SourceColumn> referenceCandidates = new ArrayList<>();
+    private final List<String> outputColumnNames = new ArrayList<>();
     private final Set<TableRef> inputTables = new LinkedHashSet<>();
     private final Set<TableRef> outputTables = new LinkedHashSet<>();
     private final Map<String, TableRef> tableAliases = new LinkedHashMap<>();
@@ -1903,7 +1905,11 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             if (item instanceof StarRocksParser.SelectExpressionContext) {
                 StarRocksParser.SelectExpressionContext selected = (StarRocksParser.SelectExpressionContext) item;
                 boolean positional = ctx == positionalInsertSelect && i < insertTargetColumns.size();
+                if (!containsSubquery(selected.expression())) {
+                    referenceCandidates.addAll(sourceColumns(selected.expression()));
+                }
                 Projection projection = projection(selected, i, positional);
+                outputColumnNames.add(projection == null ? selected.expression().getText() : projection.targetColumn);
                 if (projection == null && ctx == setBranchSelect) {
                     StarRocksParser.ExpressionContext expression = selected.expression();
                     projection = new Projection(sourceColumns(expression), expression.getText(), expression.getText(), i);
@@ -2044,6 +2050,9 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         if (result.getOutputTables().isEmpty()) {
             result.setOutputTables(new ArrayList<>(outputTables));
         }
+        LineageModelUtils.recordProjectionReferences(result, referenceCandidates, outputColumnNames,
+                source -> columnRefs(Collections.singletonList(source), new LinkedHashSet<String>()),
+                source -> source.qualifier == null ? source.name : source.qualifier + "." + source.name);
     }
 
     private void addInputTable(TableRef table, boolean visibleRelation) {
@@ -3197,6 +3206,9 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
                 ? unqualifiedName(sourceColumns.get(0).name)
                 : null;
         if (sourceColumns.isEmpty() && ctx.alias == null) {
+            if (containsSystemVariable(ctx.expression())) {
+                return new Projection(sourceColumns, expression, expression, ordinal);
+            }
             return null;
         }
         String targetColumn = ctx.alias == null
@@ -3209,6 +3221,16 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             return null;
         }
         return new Projection(sourceColumns, targetColumn, expression, ordinal);
+    }
+
+    private static boolean containsSystemVariable(ParseTree tree) {
+        if (tree instanceof StarRocksParser.SystemVariableReferenceContext) {
+            return true;
+        }
+        for (int i = 0; i < tree.getChildCount(); i++) {
+            if (containsSystemVariable(tree.getChild(i))) return true;
+        }
+        return false;
     }
 
     private String inferredSingleSourceTarget(

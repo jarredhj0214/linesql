@@ -311,6 +311,7 @@ STRUCT: S T R U C T;
 
 DOLLAR_QUOTED_STRING: '$$' .*? '$$';
 IDENTIFIER: [a-zA-Z_$-￿] [a-zA-Z0-9_$-￿]*;
+AT_AT: '@@';
 USER_VARIABLE
     : '@' ([a-zA-Z_$-￿] [a-zA-Z0-9_$-￿]*
           | '\'' ('\\' . | '\'\'' | ~['\\])* '\''

@@ -356,6 +356,7 @@ primaryExpression
     | primaryExpression DOT identifier                                #dereference
     | identifier                                                     #columnReference
     | USER_VARIABLE                                                  #userVariable
+    | systemVariable                                                 #systemVariableReference
     | number                                                         #numberLiteral
     | HEX_LITERAL                                                    #hexLiteral
     | BIT_LITERAL                                                    #bitLiteral
@@ -1022,6 +1023,11 @@ setElement
 setVariable
     : identifier
     | USER_VARIABLE
+    | systemVariable
+    ;
+
+systemVariable
+    : AT_AT (identifier DOT)? identifier
     ;
 
 setValue

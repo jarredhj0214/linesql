@@ -30,6 +30,8 @@ import java.util.Set;
 class PostgreSqlLineageVisitor extends PostgreSqlParserBaseVisitor<Void> {
     private static final String EXCLUDED_RELATION = "$on_conflict_excluded";
     private final LineageResult result;
+    private final List<SourceColumn> referenceCandidates = new ArrayList<>();
+    private final List<String> outputColumnNames = new ArrayList<>();
     private final Set<TableRef> inputTables = new LinkedHashSet<>();
     private final Set<TableRef> outputTables = new LinkedHashSet<>();
     private final Map<String, TableRef> tableAliases = new LinkedHashMap<>();
@@ -2541,7 +2543,11 @@ class PostgreSqlLineageVisitor extends PostgreSqlParserBaseVisitor<Void> {
         for (PostgreSqlParser.SelectItemContext item : ctx.selectItemList().selectItem()) {
             if (item instanceof PostgreSqlParser.SelectExpressionContext) {
                 PostgreSqlParser.SelectExpressionContext select = (PostgreSqlParser.SelectExpressionContext) item;
+                if (!containsSubquery(select.expression())) {
+                    referenceCandidates.addAll(sourceColumns(select.expression()));
+                }
                 Projection projection = projection(select, ordinal);
+                outputColumnNames.add(projection == null ? select.expression().getText() : projection.targetColumn);
                 if (projection == null && ctx == positionalSelect) {
                     PostgreSqlParser.ExpressionContext expression = select.expression();
                     projection = new Projection(sourceColumns(expression), defaultSetColumnName(expression),
@@ -2997,6 +3003,9 @@ class PostgreSqlLineageVisitor extends PostgreSqlParserBaseVisitor<Void> {
         if (temporaryViewToRegister != null) {
             rememberTemporaryView(temporaryViewToRegister);
         }
+        LineageModelUtils.recordProjectionReferences(result, referenceCandidates, outputColumnNames,
+                source -> columnRefs(Collections.singletonList(source)),
+                source -> source.qualifier == null ? source.name : source.qualifier + "." + source.name);
     }
 
     private Map<String, LineageResult> temporaryViews() {

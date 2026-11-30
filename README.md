@@ -88,7 +88,7 @@ System.out.println(result.getColumnLineage());    // ods.users.id -> ads.user_su
 <dependency>
     <groupId>io.github.jarredhj0214</groupId>
     <artifactId>linesql-all</artifactId>
-    <version>1.4.0</version>
+    <version>1.4.1</version>
 </dependency>
 ```
 
@@ -100,7 +100,7 @@ LineSQL is designed around these constraints:
 
 - **Automatic dialect detection**: `LineSql.parse(sql)` is the default entry point.
 - **Lineage-first output**: table lineage, column lineage, and clause-level column usages are part of the public model.
-- **Graceful degradation**: return table lineage and diagnostics when column lineage is partial.
+- **Graceful degradation**: keep table references, `referencedColumns`, `outputColumns`, and diagnostics when complete column lineage is unavailable. Unresolved field ownership remains unassigned.
 - **Script-friendly parsing**: bad statements should not block the rest of a script.
 - **JVM-native integration**: suitable for Java catalog, governance, metadata, quality, and impact-analysis services.
 
@@ -142,7 +142,7 @@ The core contract is simple:
 
 LineSQL 1.0 is the first stable release line for the public API and lineage result model. Dialect coverage is still expanded case by case, and every user-visible claim is backed by SQL case files and manifest assertions.
 
-Current version: [1.4.0](docs/releases/1.4.0.md)
+Current version: [1.4.1](docs/releases/1.4.1.md)
 
 Java compatibility:
 
@@ -197,7 +197,7 @@ Most applications can depend on `linesql-all`. It brings in the public API and a
 <dependency>
     <groupId>io.github.jarredhj0214</groupId>
     <artifactId>linesql-all</artifactId>
-    <version>1.4.0</version>
+    <version>1.4.1</version>
 </dependency>
 ```
 
@@ -207,13 +207,13 @@ For smaller deployments, use `linesql-core` plus only the dialect modules you ne
 <dependency>
     <groupId>io.github.jarredhj0214</groupId>
     <artifactId>linesql-core</artifactId>
-    <version>1.4.0</version>
+    <version>1.4.1</version>
 </dependency>
 
 <dependency>
     <groupId>io.github.jarredhj0214</groupId>
     <artifactId>linesql-dialect-spark</artifactId>
-    <version>1.4.0</version>
+    <version>1.4.1</version>
 </dependency>
 ```
 
@@ -383,14 +383,14 @@ Build the CLI:
 Run with auto detection:
 
 ```bash
-java -jar linesql-cli/target/linesql-cli-1.4.0.jar \
+java -jar linesql-cli/target/linesql-cli-1.4.1.jar \
   "insert overwrite table ads.user_summary select id from ods.users"
 ```
 
 Run with explicit dialect:
 
 ```bash
-java -jar linesql-cli/target/linesql-cli-1.4.0.jar \
+java -jar linesql-cli/target/linesql-cli-1.4.1.jar \
   --dialect HIVE \
   "select id from ods.users"
 ```

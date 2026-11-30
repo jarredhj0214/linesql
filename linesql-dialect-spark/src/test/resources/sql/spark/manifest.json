@@ -2925,7 +2925,7 @@
       ],
       "outputTables": [],
       "expectedDiagnostics": [
-        "COLUMN_LINEAGE_NOT_IMPLEMENTED"
+        "COLUMN_LINEAGE_EXTERNAL_SCRIPT"
       ],
       "description": "TRANSFORM query source table lineage with column lineage degradation"
     },

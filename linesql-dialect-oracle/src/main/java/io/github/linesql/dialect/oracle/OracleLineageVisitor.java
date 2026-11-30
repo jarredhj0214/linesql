@@ -42,6 +42,8 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
     private static final Pattern STRING_ARGUMENT_PATTERN = Pattern.compile("'([^']*)'");
 
     private final LineageResult result;
+    private final List<SourceColumn> referenceCandidates = new ArrayList<>();
+    private final List<String> outputColumnNames = new ArrayList<>();
     private final Set<TableRef> inputTables = new LinkedHashSet<>();
     private final Set<TableRef> outputTables = new LinkedHashSet<>();
     private final Map<String, TableRef> tableAliases = new LinkedHashMap<>();
@@ -1439,7 +1441,11 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
             if (item instanceof OracleParser.SelectExpressionContext) {
                 OracleParser.SelectExpressionContext selected = (OracleParser.SelectExpressionContext) item;
                 boolean positional = ctx == positionalInsertSelect && i < insertTargetColumns.size();
+                if (!containsSubquery(selected.expression())) {
+                    referenceCandidates.addAll(sourceColumns(selected.expression()));
+                }
                 Projection projection = projection(selected, i, positional);
+                outputColumnNames.add(projection == null ? selected.expression().getText() : projection.targetColumn);
                 if (projection == null && ctx == setBranchSelect) {
                     OracleParser.ExpressionContext expression = selected.expression();
                     projection = new Projection(sourceColumns(expression), expression.getText(), expression.getText(), i);
@@ -1782,6 +1788,9 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
         if (result.getOutputTables().isEmpty()) {
             result.setOutputTables(new ArrayList<>(outputTables));
         }
+        LineageModelUtils.recordProjectionReferences(result, referenceCandidates, outputColumnNames,
+                source -> columnRefs(Collections.singletonList(source)),
+                source -> source.qualifier == null ? source.name : source.qualifier + "." + source.name);
     }
 
     private TableRef firstOutputTable() {

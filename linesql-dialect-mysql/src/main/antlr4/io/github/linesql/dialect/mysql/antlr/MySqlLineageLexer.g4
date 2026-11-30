@@ -454,6 +454,7 @@ ZEROFILL: Z E R O F I L L;
 IDENTIFIER: [a-zA-Z_$-￿] [a-zA-Z0-9_$-￿]*;
 BACKQUOTED_IDENTIFIER: '`' ('``' | ~'`')* '`';
 TEMPLATE_VARIABLE: '$' '{' ~[}\r\n]+ '}';
+AT_AT: '@@';
 USER_VARIABLE: '@' [a-zA-Z0-9_$]+;
 AT_SIGN: '@';
 HEX_LITERAL: [xX] '\'' [0-9a-fA-F]* '\'' | '0' [xX] [0-9a-fA-F]+;

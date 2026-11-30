@@ -14,6 +14,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public class SimpleDialectDetector implements DialectDetector {
+    private static final Pattern MYSQL_SYSTEM_VARIABLE = Pattern.compile(
+            "(?:\\b(?:select|distinct|where|and|or|when|then|else|set)\\s+|[,(=+*/<>-]\\s*)@@");
     static final double GENERIC_SPARK_CONFIDENCE = 0.50;
 
     private static final String TOP_COUNT = "\\(\\s*(?:[0-9]+(?:\\.[0-9]+)?|@[\\p{L}_$][\\p{L}\\p{N}_$]*)\\s*\\)";
@@ -755,6 +757,7 @@ public class SimpleDialectDetector implements DialectDetector {
         boolean strongSparkSignal = normalized.contains("${") || normalized.contains("#day#")
                 || hasStrongSparkSignal(relationSyntax);
         boolean sparkSignal = strongSparkSignal || hasGeneralSparkSignal(relationSyntax);
+        boolean mysqlSystemVariable = MYSQL_SYSTEM_VARIABLE.matcher(unquotedSyntax).find();
         boolean weakMySqlExpressionSignal = unquotedSyntax.matches("(?s).*\\bdiv\\b.*")
                 || unquotedSyntax.matches("(?s).*\\bmod\\b.*")
                 || unquotedSyntax.matches("(?s).*\\blimit\\s+\\d+\\s*,\\s*\\d+.*");
@@ -798,6 +801,9 @@ public class SimpleDialectDetector implements DialectDetector {
                 || (unquotedSyntax.contains("->") && containsSignatureOutsideQuotes(MYSQL_JSON_ARROW_OR_QUOTE, normalized))
                 || (!sparkSignal && weakMySqlExpressionSignal)) {
             candidates.add(candidate(SqlDialect.MYSQL, 0.97, "MySQL-specific write, DML, LOAD, JSON, or LIMIT syntax"));
+        }
+        if (mysqlSystemVariable && candidates.stream().noneMatch(candidate -> candidate.getDialect() == SqlDialect.MYSQL)) {
+            candidates.add(candidate(SqlDialect.MYSQL, 0.85, "MySQL-compatible system variable expression"));
         }
         if ((normalized.contains("oceanbase") && containsSignatureOutsideQuotes(OCEANBASE_SYSTEM_SCHEMA_OR_QUOTE, normalized))
                 || OCEANBASE_READ_CONSISTENCY.matcher(unquotedSyntax).find()) {

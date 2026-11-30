@@ -33,6 +33,9 @@ final class SparkPartialLineageExtractor {
 
     private static StatementType detectStatementType(String sql) {
         String lower = sql.trim().toLowerCase(Locale.ROOT);
+        if (lower.startsWith("explain")) {
+            return StatementType.READ_METADATA;
+        }
         if (lower.startsWith("insert")) {
             return StatementType.INSERT;
         }

@@ -70,6 +70,8 @@ class SqlServerLineageVisitor extends SqlServerParserBaseVisitor<Void> {
     }
 
     private final LineageResult result;
+    private final List<SourceColumn> referenceCandidates = new ArrayList<>();
+    private final List<String> outputColumnNames = new ArrayList<>();
     private final ParseContext context;
     private final Set<TableRef> inputTables = new LinkedHashSet<>();
     private final Set<TableRef> outputTables = new LinkedHashSet<>();
@@ -1850,7 +1852,11 @@ class SqlServerLineageVisitor extends SqlServerParserBaseVisitor<Void> {
             if (item instanceof SqlServerParser.SelectExpressionContext) {
                 SqlServerParser.SelectExpressionContext selected = (SqlServerParser.SelectExpressionContext) item;
                 boolean positional = ctx == positionalInsertSelect && i < insertTargetColumns.size();
+                if (!containsSubquery(selected.expression())) {
+                    referenceCandidates.addAll(sourceColumns(selected.expression()));
+                }
                 Projection projection = projection(selected, i, positional);
+                outputColumnNames.add(projection == null ? selected.expression().getText() : projection.targetColumn);
                 if (projection == null && ctx == setBranchSelect) {
                     SqlServerParser.ExpressionContext expression = selected.expression();
                     projection = new Projection(sourceColumns(expression), "(No column name)", expression.getText(), i);
@@ -2092,6 +2098,9 @@ class SqlServerLineageVisitor extends SqlServerParserBaseVisitor<Void> {
         if (result.getOutputTables().isEmpty()) {
             result.setOutputTables(new ArrayList<>(outputTables));
         }
+        LineageModelUtils.recordProjectionReferences(result, referenceCandidates, outputColumnNames,
+                source -> columnRefs(Collections.singletonList(source)),
+                source -> source.qualifier == null ? source.name : source.qualifier + "." + source.name);
     }
 
     private TableRef firstOutputTable() {

@@ -1,6 +1,10 @@
 package io.github.linesql.core.internal;
 
 import io.github.linesql.core.model.LineageResult;
+import io.github.linesql.core.model.TableRef;
+import io.github.linesql.core.model.ColumnRef;
+import io.github.linesql.core.model.ColumnLineage;
+import io.github.linesql.core.util.LineageModelUtils;
 import io.github.linesql.core.model.ParseContext;
 import io.github.linesql.core.model.ParseOptions;
 import io.github.linesql.core.model.SqlDialect;
@@ -16,6 +20,38 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 public class DefaultSqlLineageParserTest {
+    @Test
+    public void explainNamespaceDefaultsCopyReferencesAndPreserveExplicitNamespaces() {
+        TableRef unqualified = new TableRef(null, null, "orders");
+        TableRef explicit = new TableRef("other_catalog", "other_db", "events");
+        ColumnRef source = new ColumnRef(unqualified, "id");
+        ColumnLineage edge = LineageModelUtils.columnLineage(new ColumnRef(null, "order_id"), Collections.singletonList(source), "id");
+        FakeParser oracle = new FakeParser(SqlDialect.ORACLE) {
+            @Override
+            public LineageResult parse(String sql, ParseOptions options, ParseContext context) {
+                LineageResult result = new LineageResult();
+                result.setStatementType(StatementType.READ_METADATA);
+                result.setInputTables(Arrays.asList(unqualified, explicit));
+                result.setColumnLineage(Collections.singletonList(edge));
+                result.setReferencedColumns(Collections.singletonList(source));
+                return result;
+            }
+        };
+        DefaultSqlLineageParser parser = new DefaultSqlLineageParser(Collections.singletonList(oracle), new SimpleDialectDetector(), Collections::singletonList);
+        ParseContext context = new ParseContext();
+        context.setDefaultCatalog("catalog");
+        context.setDefaultSchema("ods");
+        LineageResult result = parser.parseStatement("EXPLAIN PLAN FOR SELECT id FROM orders", SqlDialect.ORACLE, ParseOptions.defaults(), context);
+        assertEquals("ods", result.getInputTables().get(0).getSchema());
+        assertEquals("catalog", result.getReferencedColumns().get(0).getTable().getCatalog());
+        assertEquals("ods", result.getColumnLineage().get(0).getSources().get(0).getTable().getSchema());
+        assertEquals(explicit, result.getInputTables().get(1));
+        assertEquals(null, unqualified.getSchema());
+        assertEquals(null, source.getTable().getCatalog());
+        assertEquals(null, edge.getSources().get(0).getTable().getSchema());
+        assertEquals(null, result.getColumnLineage().get(0).getTarget().getTable());
+    }
+
     @Test
     public void appliesDetectedDialectMetadataToResult() {
         DefaultSqlLineageParser parser = new DefaultSqlLineageParser(

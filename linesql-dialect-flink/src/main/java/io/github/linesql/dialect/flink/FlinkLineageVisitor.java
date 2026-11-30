@@ -27,6 +27,8 @@ import java.util.Set;
 
 class FlinkLineageVisitor extends FlinkParserBaseVisitor<Void> {
     private final LineageResult result;
+    private final List<SourceColumn> referenceCandidates = new ArrayList<>();
+    private final List<String> outputColumnNames = new ArrayList<>();
     private final Set<TableRef> inputTables = new LinkedHashSet<>();
     private final Set<TableRef> outputTables = new LinkedHashSet<>();
     private final Map<String, TableRef> tableAliases = new LinkedHashMap<>();
@@ -1888,6 +1890,9 @@ class FlinkLineageVisitor extends FlinkParserBaseVisitor<Void> {
         if (result.getOutputTables().isEmpty()) {
             result.setOutputTables(new ArrayList<>(outputTables));
         }
+        LineageModelUtils.recordProjectionReferences(result, referenceCandidates, outputColumnNames,
+                source -> columnRefs(Collections.singletonList(source)),
+                source -> source.qualifier == null ? source.name : source.qualifier + "." + source.name);
     }
 
     private Void addAlteredTable(FlinkParser.MultipartIdentifierContext ctx) {
@@ -3613,7 +3618,11 @@ class FlinkLineageVisitor extends FlinkParserBaseVisitor<Void> {
             if (item instanceof FlinkParser.SelectExpressionContext) {
                 FlinkParser.SelectExpressionContext selected = (FlinkParser.SelectExpressionContext) item;
                 boolean positional = ctx == positionalInsertSelect && i < insertTargetColumns.size();
+                if (!containsSubquery(selected.expression())) {
+                    referenceCandidates.addAll(sourceColumns(selected.expression()));
+                }
                 Projection projection = projection(selected, i, positional);
+                outputColumnNames.add(projection == null ? selected.expression().getText() : projection.targetColumn);
                 if (projection == null && ctx == positionalProjectionSelect) {
                     FlinkParser.ExpressionContext expression = selected.expression();
                     projection = new Projection(sourceColumns(expression), "EXPR$" + i, expression.getText(), i);

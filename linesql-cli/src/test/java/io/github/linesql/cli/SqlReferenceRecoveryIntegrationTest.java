@@ -1,0 +1,65 @@
+package io.github.linesql.cli;
+
+import io.github.linesql.core.LineSql;
+import io.github.linesql.core.model.*;
+import org.junit.Test;
+import java.util.*;
+import java.util.stream.Collectors;
+import static org.junit.Assert.*;
+
+public class SqlReferenceRecoveryIntegrationTest {
+    @Test
+    public void automaticallyRecoversOrderedAggregateWithoutChoosingAnExecutionDialect() {
+        String sql = "SELECT ARRAY_JOIN(ARRAY_AGG(CAST(v AS STRING) ORDER BY v ASC), ',') AS values "
+                + "FROM (SELECT 2 AS v UNION ALL SELECT 1 AS v) t";
+        LineageResult result = LineSql.parse(sql);
+        assertEquals(StatementType.SELECT, result.getStatementType());
+        assertTrue(result.getDiagnostics().stream().noneMatch(d -> d.getSeverity() == DiagnosticSeverity.ERROR));
+        assertEquals(SqlDialect.UNKNOWN, result.getDialect());
+        assertEquals("values", result.getOutputColumns().get(0).getName());
+        assertEquals("DIALECT_AMBIGUOUS_SHARED_LINEAGE", result.getDiagnostics().get(0).getCode());
+    }
+
+    @Test
+    public void returnsSqlReferencesAcrossRegisteredDialectsEvenWithoutCompleteLineage() {
+        for (SqlDialect dialect : new SqlDialect[]{SqlDialect.SPARK, SqlDialect.MYSQL, SqlDialect.STARROCKS,
+                SqlDialect.POSTGRESQL, SqlDialect.FLINK, SqlDialect.HIVE, SqlDialect.ORACLE, SqlDialect.SQLSERVER}) {
+            LineageResult result = LineSql.parse("SELECT id + amount FROM ods.orders", dialect);
+            assertEquals(dialect.toString(), StatementType.SELECT, result.getStatementType());
+            assertEquals(dialect.toString(), "orders", result.getInputTables().get(0).getName());
+            Set<String> fields = result.getReferencedColumns().stream().map(ColumnRef::getName).collect(Collectors.toSet());
+            assertTrue(dialect.toString(), fields.containsAll(Arrays.asList("id", "amount")));
+            assertFalse(dialect.toString(), result.getOutputColumns().isEmpty());
+        }
+    }
+
+    @Test
+    public void leavesAmbiguousFieldOwnershipUnassigned() {
+        LineageResult result = LineSql.parse("SELECT id + amount FROM ods.a a JOIN ods.b b ON a.id = b.id", SqlDialect.SPARK);
+        assertEquals(2, result.getInputTables().size());
+        assertTrue(result.getReferencedColumns().stream().anyMatch(c -> "amount".equals(c.getName()) && c.getTable() == null));
+        assertTrue(result.getColumnLineage().isEmpty());
+        assertFalse(result.getOutputColumns().isEmpty());
+    }
+
+    @Test
+    public void keepsProjectionAliasesSeparateFromPhysicalInsertTargets() {
+        LineageResult result = LineSql.parse("INSERT INTO mart.target (target_id) SELECT id AS source_alias FROM ods.source", SqlDialect.SPARK);
+        assertTrue(result.getDiagnostics().isEmpty());
+        assertEquals("source_alias", result.getOutputColumns().get(0).getName());
+        assertNull(result.getOutputColumns().get(0).getTable());
+        assertEquals("target_id", result.getColumnLineage().get(0).getTarget().getName());
+        assertEquals("target", result.getColumnLineage().get(0).getTarget().getTable().getName());
+    }
+
+    @Test
+    public void handlesCommentsAndNewlinesWithoutDiscardingAFollowingQuery() {
+        List<LineageResult> results = LineSql.parseScript("-- 参数\r\nSET 'table.exec.sink.not-null-enforcer' = 'drop';\n"
+                + "-- SQL\nSELECT/* comment */id FROM ods.events; -- tail");
+        assertEquals(2, results.size());
+        assertEquals(StatementType.CONTROL, results.get(0).getStatementType());
+        assertEquals("events", results.get(1).getInputTables().get(0).getName());
+        assertFalse(results.get(1).getReferencedColumns().isEmpty());
+        assertTrue(results.stream().allMatch(r -> r.getDiagnostics().stream().noneMatch(d -> d.getSeverity() == DiagnosticSeverity.ERROR)));
+    }
+}
