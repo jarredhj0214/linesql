@@ -18,6 +18,30 @@ import static org.junit.Assert.assertTrue;
 
 public class IndependentSqlAnalysisTest {
     @Test
+    public void autodetectsMultipleNamedPartitionsInAStarRocksRead() {
+        String sql = "SELECT SUM(amount) AS total FROM lake.sales.orders PARTITION (p1, p2) WHERE day > 0";
+        LineageResult result = LineSql.parse(sql);
+
+        assertEquals(SqlDialect.STARROCKS, result.getDialect());
+        assertEquals(new TableRef("lake", "sales", "orders"), result.getInputTables().get(0));
+        assertEquals("amount", result.getColumnLineage().get(0).getSources().get(0).getName());
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertEquals(SqlDialect.ORACLE, LineSql.parse("SELECT id FROM sales.orders PARTITION (p1)").getDialect());
+    }
+
+    @Test
+    public void autodetectsSparkStackWithMultipleAliasesDespiteMysqlArithmetic() {
+        String sql = "WITH labels AS (SELECT STACK(2, 1, 'one', 2, 'two') AS (id, label)) "
+                + "SELECT e.id DIV 2 AS bucket, l.label FROM app.events e JOIN labels l ON e.id = l.id";
+        LineageResult result = LineSql.parse(sql);
+
+        assertEquals(SqlDialect.SPARK, result.getDialect());
+        assertEquals(new TableRef(null, "app", "events"), result.getInputTables().get(0));
+        assertEquals("id", result.getColumnLineage().get(0).getSources().get(0).getName());
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+    }
+
+    @Test
     public void autodetectsSparkCteReadAfterMysqlFailsOnDashComments() {
         String sql = "WITH input AS (SELECT id DIV 2 AS bucket FROM app.users) "
                 + "--comment\nSELECT bucket FROM input";

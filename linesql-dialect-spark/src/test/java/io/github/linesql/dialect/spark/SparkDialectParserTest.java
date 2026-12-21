@@ -26,6 +26,21 @@ import static org.junit.Assert.assertTrue;
 
 public class SparkDialectParserTest {
     @Test
+    public void doesNotReportPartialLineageWhenBothDerivedJoinInputsResolve() {
+        LineageResult result = LineSql.parse("SELECT (hits - prior_hits) / NULLIF(prior_hits, 0) AS rate, hits "
+                + "FROM (SELECT COUNT(DISTINCT id) AS hits FROM app.events) current_window "
+                + "JOIN (SELECT COUNT(DISTINCT id) AS prior_hits FROM app.events) previous_window",
+                SqlDialect.SPARK);
+
+        assertEquals(2, result.getColumnLineage().size());
+        assertEquals("rate", result.getColumnLineage().get(0).getTarget().getName());
+        assertEquals(Arrays.asList("app.events.id", "app.events.id"),
+                result.getColumnLineage().get(0).getSources().stream()
+                        .map(SparkDialectParserTest::columnName).collect(Collectors.toList()));
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+    }
+
+    @Test
     public void expandsUnnamedExpressionsThroughDerivedStars() {
         assertDerivedProjectionLineage("WITH c AS (SELECT id, price * qty FROM app.orders), "
                         + "d AS (SELECT * FROM c) SELECT * FROM d", "price*qty", "id");

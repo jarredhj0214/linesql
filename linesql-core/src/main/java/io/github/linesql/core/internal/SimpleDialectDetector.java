@@ -110,6 +110,13 @@ public class SimpleDialectDetector implements DialectDetector {
     private static final String POSTGRES_NAME = "[\\p{L}_][\\p{L}\\p{N}_$]*";
     private static final String POSTGRES_RELATION =
             POSTGRES_NAME + "(?:\\s*\\.\\s*" + POSTGRES_NAME + ")*";
+    private static final Pattern STARROCKS_RELATION_PARTITION_LIST = Pattern.compile(
+            "\\b(?:from|join)\\s+" + POSTGRES_RELATION
+                    + "\\s+partition\\s*\\(\\s*" + POSTGRES_NAME
+                    + "(?:\\s*,\\s*" + POSTGRES_NAME + ")+\\s*\\)");
+    private static final Pattern SPARK_STACK_WITH_COLUMN_ALIASES = Pattern.compile(
+            "\\bselect\\s+stack\\s*\\(\\s*[0-9]+\\s*,[^();]*\\)"
+                    + "\\s+as\\s*\\(\\s*" + POSTGRES_NAME + "\\s*,\\s*" + POSTGRES_NAME);
     private static final Pattern STARROCKS_TEMPORARY_PARTITION = Pattern.compile(
             "\\b(?:from|join|into|overwrite)\\s+(?:table\\s+)?[a-z_][\\w$]*"
                     + "(?:\\s*\\.\\s*[a-z_][\\w$]*)*\\s+temporary\\s+partition\\s*\\("
@@ -1116,6 +1123,10 @@ public class SimpleDialectDetector implements DialectDetector {
                 && STARROCKS_TEMPORARY_PARTITION.matcher(
                         QUOTED_IDENTIFIER.matcher(relationSyntax).replaceAll("quoted_identifier")).find()) {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.99, "StarRocks temporary partition syntax"));
+        } else if (unquotedSyntax.contains("partition")
+                && STARROCKS_RELATION_PARTITION_LIST.matcher(
+                        QUOTED_IDENTIFIER.matcher(relationSyntax).replaceAll("quoted_identifier")).find()) {
+            candidates.add(candidate(SqlDialect.STARROCKS, 0.96, "StarRocks relation with multiple named partitions"));
         } else if (STARROCKS_BLACKHOLE_INSERT.matcher(unquotedSyntax).find()
                 || STARROCKS_ASSERT_ROWS.matcher(unquotedSyntax).find()) {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.99, "StarRocks BLACKHOLE or ASSERT_ROWS syntax"));
@@ -1329,6 +1340,10 @@ public class SimpleDialectDetector implements DialectDetector {
             candidates.add(candidate(SqlDialect.SPARK, 0.99, "Spark BIN BY range syntax"));
         } else if (sparkAsofJoin) {
             candidates.add(candidate(SqlDialect.SPARK, 0.99, "Spark ASOF JOIN MATCH_CONDITION syntax"));
+        } else if (unquotedSyntax.contains("stack")
+                && SPARK_STACK_WITH_COLUMN_ALIASES.matcher(
+                        QUOTED_IDENTIFIER.matcher(relationSyntax).replaceAll("quoted_identifier")).find()) {
+            candidates.add(candidate(SqlDialect.SPARK, 0.99, "Spark STACK with multiple output aliases"));
         } else if (sparkSignal) {
             candidates.add(candidate(
                     SqlDialect.SPARK,

@@ -53,6 +53,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     private int visibleRelationCount;
     private int selectExpressionCount;
     private int skippedProjectionCount;
+    private int unresolvedProjectionCount;
     private int queryDepth;
     private boolean preserveProjectionPositions;
     private boolean correlatedScope;
@@ -142,7 +143,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             if (!branch.outputTables.isEmpty()) {
                 branchLineage.addAll(branch.result.getColumnLineage());
                 selectExpressionCount += branch.selectExpressionCount;
-                skippedProjectionCount += Math.max(branch.skippedProjectionCount,
+                skippedProjectionCount += Math.max(branch.skippedProjectionCount + branch.unresolvedProjectionCount,
                         branch.projections.size() - branch.result.getColumnLineage().size());
             }
         }
@@ -2552,7 +2553,8 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         refreshColumnLineage();
         if (selectExpressionCount > 0
                 && !result.getColumnLineage().isEmpty()
-                && (skippedProjectionCount > 0 || projections.size() > result.getColumnLineage().size())) {
+                && (skippedProjectionCount > 0 || unresolvedProjectionCount > 0
+                        || projections.size() > result.getColumnLineage().size())) {
             result.getDiagnostics().add(Diagnostic.warning(
                     "COLUMN_LINEAGE_PARTIAL",
                     "Spark column lineage was partially extracted; some projections are not supported yet."));
@@ -3010,6 +3012,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     }
 
     private void refreshColumnLineage() {
+        unresolvedProjectionCount = 0;
         if (suppressColumnLineage || projections.isEmpty()) {
             if (hasExternalScript(result)) result.getColumnLineage().clear();
             return;
@@ -3025,11 +3028,11 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             }
             List<ColumnRef> sources = columnRefs(projection);
             if (sources == null) {
+                unresolvedProjectionCount++;
                 sources = strictPartialColumnRefs(projection.sourceColumns);
                 if (sources.isEmpty() && !preserveProjectionPositions) {
                     continue;
                 }
-                skippedProjectionCount++;
             }
             String targetColumn = targetColumn(projection, projection.ordinal);
             ColumnLineage lineage = new ColumnLineage();
