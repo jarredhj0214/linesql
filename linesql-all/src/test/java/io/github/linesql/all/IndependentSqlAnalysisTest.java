@@ -1,6 +1,8 @@
 package io.github.linesql.all;
 
 import io.github.linesql.core.LineSql;
+import io.github.linesql.core.model.ColumnUsageType;
+import io.github.linesql.core.model.DiagnosticSeverity;
 import io.github.linesql.core.model.LineageResult;
 import io.github.linesql.core.model.ParseContext;
 import io.github.linesql.core.model.ParseOptions;
@@ -17,6 +19,25 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 public class IndependentSqlAnalysisTest {
+    @Test
+    public void preservesAgreedOutputLineageWhenFallbackDialectsDisagreeOnOrderByOrdinalUsage() {
+        String date = "SUBSTR(CAST(create_time AS VARCHAR), 1, 10)";
+        String sql = "SELECT " + date + " AS \"创建日期\", activity_code AS \"活动代码\", "
+                + "COUNT(DISTINCT user_id) AS \"用户数\" FROM app.events WHERE dt = '2026-01-01' "
+                + "GROUP BY " + date + ", activity_code ORDER BY 1 DESC";
+        LineageResult result = LineSql.parse(sql);
+
+        assertEquals(SqlDialect.UNKNOWN, result.getDialect());
+        assertEquals(3, result.getColumnLineage().size());
+        assertEquals("create_time", result.getColumnLineage().get(0).getSources().get(0).getName());
+        assertEquals("activity_code", result.getColumnLineage().get(1).getSources().get(0).getName());
+        assertEquals("user_id", result.getColumnLineage().get(2).getSources().get(0).getName());
+        assertTrue(result.getColumnUsages().stream().anyMatch(u -> u.getType() == ColumnUsageType.WHERE));
+        assertFalse(result.getColumnUsages().stream().anyMatch(u -> u.getType() == ColumnUsageType.ORDER_BY));
+        assertTrue(result.getDiagnostics().stream().anyMatch(d -> "DIALECT_AMBIGUOUS_SHARED_LINEAGE".equals(d.getCode())));
+        assertFalse(result.getDiagnostics().stream().anyMatch(d -> d.getSeverity() == DiagnosticSeverity.ERROR));
+    }
+
     @Test
     public void autodetectsStarRocksOrderedArrayAggregationWithColumnInterval() {
         String sql = "WITH events AS (SELECT id, DATE_ADD(event_date, INTERVAL e.day_offset DAY) AS shifted_date "

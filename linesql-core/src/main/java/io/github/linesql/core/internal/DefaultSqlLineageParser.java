@@ -213,15 +213,25 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
                                 || trial.getStatementType() == StatementType.READ_METADATA)))
                         && trial.getInputTables().equals(common.getInputTables())
                         && trial.getOutputTables().equals(common.getOutputTables())
-                        && sameColumnLineage(trial.getColumnLineage(), common.getColumnLineage())
-                        && sameColumnUsages(trial.getColumnUsages(), common.getColumnUsages()));
+                        && sameColumnLineage(trial.getColumnLineage(), common.getColumnLineage()));
             if (agrees) {
+                boolean sameUsages = accepted.values().stream().allMatch(trial ->
+                        sameColumnUsages(trial.getColumnUsages(), common.getColumnUsages()));
+                if (!sameUsages) {
+                    List<ColumnUsage> usages = new ArrayList<>(common.getColumnUsages());
+                    usages.removeIf(usage -> accepted.values().stream().anyMatch(trial ->
+                            trial.getColumnUsages().stream().noneMatch(other -> sameColumnUsage(usage, other))));
+                    common.setColumnUsages(usages);
+                    common.setReferencedColumns(commonFields(common.getReferencedColumns(), accepted, false));
+                }
                 if (explainedRead) common.setStatementType(StatementType.READ_METADATA);
                 common.setDialect(SqlDialect.UNKNOWN);
                 common.setDialectConfidence(0.5);
-                common.setDialectDetectionReason("Equivalent read lineage across candidate dialects: " + accepted.keySet());
+                common.setDialectDetectionReason("Shared read lineage across candidate dialects: " + accepted.keySet());
+                String evidence = sameUsages ? " agree on read lineage"
+                        : " agree on output lineage and only shared column usages were retained";
                 common.getDiagnostics().add(Diagnostic.warning("DIALECT_AMBIGUOUS_SHARED_LINEAGE",
-                        "Candidate dialects " + accepted.keySet() + " agree on read lineage; no execution dialect was selected."));
+                        "Candidate dialects " + accepted.keySet() + evidence + "; no execution dialect was selected."));
                 return common;
             }
             result.getDiagnostics().add(Diagnostic.error("DIALECT_AMBIGUOUS",
@@ -391,12 +401,15 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
         for (int i = 0; i < first.size(); i++) {
             ColumnUsage left = first.get(i);
             ColumnUsage right = second.get(i);
-            if (left.getType() != right.getType()
-                    || !sameColumnRef(left.getColumn(), right.getColumn())) {
+            if (!sameColumnUsage(left, right)) {
                 return false;
             }
         }
         return true;
+    }
+
+    private static boolean sameColumnUsage(ColumnUsage left, ColumnUsage right) {
+        return left.getType() == right.getType() && sameColumnRef(left.getColumn(), right.getColumn());
     }
 
     private static boolean sameColumnLineage(List<ColumnLineage> first, List<ColumnLineage> second) {
