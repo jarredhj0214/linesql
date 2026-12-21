@@ -26,6 +26,34 @@ import static org.junit.Assert.assertTrue;
 
 public class SparkDialectParserTest {
     @Test
+    public void resolvesUnqualifiedColumnUsingEvidenceFromQualifiedSparkProjections() {
+        LineageResult result = LineSql.parse(
+                "SELECT c.domain_id AS domain_id, COALESCE(s.service_domain_id, domain_id) AS service_domain_id "
+                        + "FROM app.clients c LEFT JOIN app.services s ON c.id = s.client_id", SqlDialect.SPARK);
+
+        assertEquals(2, result.getColumnLineage().size());
+        assertEquals(Arrays.asList("app.services.service_domain_id", "app.clients.domain_id"),
+                result.getColumnLineage().get(1).getSources().stream()
+                        .map(SparkDialectParserTest::columnName).collect(Collectors.toList()));
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+    }
+
+    @Test
+    public void leavesUnqualifiedSparkProjectionPartialWhenBothJoinedInputsExposeTheColumn() {
+        LineageResult result = LineSql.parse(
+                "SELECT c.domain_id AS client_domain, s.domain_id AS service_domain, "
+                        + "COALESCE(s.service_domain_id, domain_id) AS resolved_domain "
+                        + "FROM app.clients c LEFT JOIN app.services s ON c.id = s.client_id", SqlDialect.SPARK);
+
+        assertEquals(3, result.getColumnLineage().size());
+        assertEquals(Collections.singletonList("app.services.service_domain_id"),
+                result.getColumnLineage().get(2).getSources().stream()
+                        .map(SparkDialectParserTest::columnName).collect(Collectors.toList()));
+        assertTrue(result.getDiagnostics().stream()
+                .anyMatch(diagnostic -> "COLUMN_LINEAGE_PARTIAL".equals(diagnostic.getCode())));
+    }
+
+    @Test
     public void doesNotReportPartialLineageWhenBothDerivedJoinInputsResolve() {
         LineageResult result = LineSql.parse("SELECT (hits - prior_hits) / NULLIF(prior_hits, 0) AS rate, hits "
                 + "FROM (SELECT COUNT(DISTINCT id) AS hits FROM app.events) current_window "

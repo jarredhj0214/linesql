@@ -76,6 +76,9 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
 
     void finalizeResult() {
         flushPendingColumnUsages();
+        for (Projection projection : projections) {
+            recordQualifiedColumnHints(projection.sourceColumns, true);
+        }
         refreshColumnLineage();
         LineageModelUtils.recordProjectionReferences(result, referenceCandidates, outputColumnNames,
                 source -> columnRefs(Collections.singletonList(source), new LinkedHashSet<String>()),
@@ -3325,15 +3328,15 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     }
 
     private void addColumnUsages(ColumnUsageType type, List<SourceColumn> sourceColumns) {
-        recordQualifiedColumnHints(sourceColumns);
+        recordQualifiedColumnHints(sourceColumns, false);
         List<ColumnRef> refs = partialColumnRefs(sourceColumns);
         LineageModelUtils.addColumnUsages(result, type, refs);
     }
 
-    private void recordQualifiedColumnHints(List<SourceColumn> sourceColumns) {
+    private void recordQualifiedColumnHints(List<SourceColumn> sourceColumns, boolean topLevelOnly) {
         for (SourceColumn rawSourceColumn : sourceColumns) {
             SourceColumn sourceColumn = scopedSourceColumn(rawSourceColumn);
-            if (sourceColumn.qualifier == null) {
+            if (sourceColumn.qualifier == null || (topLevelOnly && sourceColumn.name.contains("."))) {
                 continue;
             }
             List<SourceColumn> singleton = new ArrayList<>();
