@@ -18,6 +18,31 @@ import static org.junit.Assert.assertTrue;
 
 public class IndependentSqlAnalysisTest {
     @Test
+    public void mysqlResolvesRoleAsAColumnThroughACte() {
+        ParsedSql parsed = LineSql.parseSyntax(
+                "WITH projected AS (SELECT t.*, role FROM app.users t) SELECT role FROM projected",
+                SqlDialect.MYSQL);
+        assertTrue(parsed.getDiagnostics().toString(), parsed.isSuccess());
+
+        LineageResult lineage = LineSql.analyze(parsed);
+        assertEquals(new TableRef(null, "app", "users"), lineage.getInputTables().get(0));
+        assertEquals("role", lineage.getColumnLineage().get(0).getSources().get(0).getName());
+        assertEquals(new TableRef(null, "app", "users"),
+                lineage.getColumnLineage().get(0).getSources().get(0).getTable());
+    }
+
+    @Test
+    public void leadingBomPreservesSyntaxAndLineage() {
+        String sql = "\uFEFFSELECT id FROM app.users";
+        ParsedSql parsed = LineSql.parseSyntax(sql, SqlDialect.SPARK);
+        assertTrue(parsed.getDiagnostics().toString(), parsed.isSuccess());
+        assertEquals(1, parsed.getSyntaxTree().getStart().getStartIndex());
+        assertEquals(new TableRef(null, "app", "users"),
+                LineSql.parse(sql).getInputTables().get(0));
+        assertEquals(1, LineSql.parseScriptSyntax(sql + ";", SqlDialect.SPARK).size());
+    }
+
+    @Test
     public void everyBundledDialectExposesSyntaxAndConsumesItForLineage() {
         for (SqlDialect dialect : new SqlDialect[] {
                 SqlDialect.SPARK, SqlDialect.HIVE, SqlDialect.FLINK, SqlDialect.STARROCKS, SqlDialect.MYSQL,

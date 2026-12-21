@@ -39,13 +39,21 @@ public final class SqlTextNormalizer {
         return candidates.isEmpty() ? SqlDialect.UNKNOWN : candidates.get(0).getDialect();
     }
 
+    /** Masks a leading byte order mark without shifting parser offsets. */
+    public static String maskLeadingBom(String sql) {
+        if (sql != null && sql.startsWith("\uFEFF")) {
+            return " " + sql.substring(1);
+        }
+        return sql;
+    }
+
     private static String mask(String sql, SqlDialect dialect, boolean preserveHints) {
         return mask(sql, dialect, preserveHints, true);
     }
 
     private static String mask(String sql, SqlDialect dialect, boolean preserveHints, boolean preserveExecutable) {
         if (sql == null) return "";
-        StringBuilder out = new StringBuilder(sql);
+        StringBuilder out = new StringBuilder(maskLeadingBom(sql));
         boolean mysql = dialect == SqlDialect.MYSQL || dialect == SqlDialect.OCEANBASE;
         boolean hashComments = mysql || dialect == SqlDialect.STARROCKS;
         boolean nested = dialect == SqlDialect.SPARK || dialect == SqlDialect.HIVE

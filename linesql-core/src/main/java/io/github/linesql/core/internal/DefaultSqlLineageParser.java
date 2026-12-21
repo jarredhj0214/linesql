@@ -56,6 +56,7 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
 
     @Override
     public List<LineageResult> parseScript(String script, ParseOptions options, ParseContext context) {
+        script = SqlTextNormalizer.maskLeadingBom(script);
         List<LineageResult> results = new ArrayList<>();
         DialectCandidate scriptCandidate = selectScriptDialect(script, options);
         List<String> statements = splitScript(script, options, scriptCandidate);
@@ -441,7 +442,7 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
     public ParsedSql parseSyntax(String sql, SqlDialect dialect, ParseOptions options) {
         DialectParser parser = parsers.get(dialect);
         if (parser instanceof SplitDialectParser) {
-            return ((SplitDialectParser) parser).parseSyntax(sql, options);
+            return ((SplitDialectParser) parser).parseSyntax(SqlTextNormalizer.maskLeadingBom(sql), options);
         }
         List<Diagnostic> diagnostics = new ArrayList<>();
         diagnostics.add(Diagnostic.error("SYNTAX_PARSER_NOT_REGISTERED",
@@ -451,7 +452,7 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
 
     public List<ParsedSql> parseScriptSyntax(String script, SqlDialect dialect, ParseOptions options) {
         List<ParsedSql> parsed = new ArrayList<>();
-        for (String statement : splitScript(script, options, null)) {
+        for (String statement : splitScript(SqlTextNormalizer.maskLeadingBom(script), options, null)) {
             parsed.add(parseSyntax(statement, dialect, options));
         }
         return parsed;
