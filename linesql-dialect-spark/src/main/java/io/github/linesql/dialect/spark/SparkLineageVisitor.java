@@ -27,6 +27,7 @@ import java.util.Objects;
 import java.util.Set;
 
 class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
+    private static final int MAX_DIAGNOSTIC_OUTPUT_COLUMNS = 10;
     private final LineageResult result;
     private final List<SourceColumn> referenceCandidates = new ArrayList<>();
     private final List<String> outputColumnNames = new ArrayList<>();
@@ -54,6 +55,8 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     private int selectExpressionCount;
     private int skippedProjectionCount;
     private int unresolvedProjectionCount;
+    private final Set<String> unresolvedOutputColumns = new LinkedHashSet<>();
+    private final Set<String> unresolvedInsertBranchColumns = new LinkedHashSet<>();
     private int queryDepth;
     private boolean preserveProjectionPositions;
     private boolean correlatedScope;
@@ -148,6 +151,9 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
                 selectExpressionCount += branch.selectExpressionCount;
                 skippedProjectionCount += Math.max(branch.skippedProjectionCount + branch.unresolvedProjectionCount,
                         branch.projections.size() - branch.result.getColumnLineage().size());
+                for (String column : branch.unresolvedOutputColumns) {
+                    addDiagnosticOutputColumn(unresolvedInsertBranchColumns, column);
+                }
             }
         }
 
@@ -2558,9 +2564,15 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
                 && !result.getColumnLineage().isEmpty()
                 && (skippedProjectionCount > 0 || unresolvedProjectionCount > 0
                         || projections.size() > result.getColumnLineage().size())) {
-            result.getDiagnostics().add(Diagnostic.warning(
-                    "COLUMN_LINEAGE_PARTIAL",
-                    "Spark column lineage was partially extracted; some projections are not supported yet."));
+            Set<String> columns = new LinkedHashSet<>(unresolvedOutputColumns);
+            for (String column : unresolvedInsertBranchColumns) {
+                addDiagnosticOutputColumn(columns, column);
+            }
+            String message = "Spark column lineage was partially extracted.";
+            if (!columns.isEmpty()) {
+                message += " Output columns with unresolved sources include: " + String.join(", ", columns) + ".";
+            }
+            result.getDiagnostics().add(Diagnostic.warning("COLUMN_LINEAGE_PARTIAL", message));
         }
     }
 
@@ -3014,8 +3026,17 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         addInput(ctx);
     }
 
+    private static void addDiagnosticOutputColumn(Set<String> columns, String target) {
+        // Expression-derived targets can contain values from the SQL statement.
+        if (columns.size() < MAX_DIAGNOSTIC_OUTPUT_COLUMNS && target.length() <= 80
+                && target.matches("[\\p{L}_][\\p{L}\\p{N}_$]*")) {
+            columns.add(target);
+        }
+    }
+
     private void refreshColumnLineage() {
         unresolvedProjectionCount = 0;
+        unresolvedOutputColumns.clear();
         if (suppressColumnLineage || projections.isEmpty()) {
             if (hasExternalScript(result)) result.getColumnLineage().clear();
             return;
@@ -3029,15 +3050,16 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
                 }
                 continue;
             }
+            String targetColumn = targetColumn(projection, projection.ordinal);
             List<ColumnRef> sources = columnRefs(projection);
             if (sources == null) {
                 unresolvedProjectionCount++;
+                addDiagnosticOutputColumn(unresolvedOutputColumns, targetColumn);
                 sources = strictPartialColumnRefs(projection.sourceColumns);
                 if (sources.isEmpty() && !preserveProjectionPositions) {
                     continue;
                 }
             }
-            String targetColumn = targetColumn(projection, projection.ordinal);
             ColumnLineage lineage = new ColumnLineage();
             lineage.setTarget(new ColumnRef(targetTable, targetColumn));
             lineage.setSources(sources);

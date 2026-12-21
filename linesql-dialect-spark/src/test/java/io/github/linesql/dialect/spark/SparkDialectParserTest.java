@@ -26,6 +26,26 @@ import static org.junit.Assert.assertTrue;
 
 public class SparkDialectParserTest {
     @Test
+    public void namesColumnsMissingFromAnUpstreamCteProjection() {
+        String ctes = "WITH base AS (SELECT id%s FROM app.events), "
+                + "ranked AS (SELECT *, ROW_NUMBER() OVER (ORDER BY id) AS rn FROM base) ";
+        String select = "SELECT id, channel, platform FROM ranked ORDER BY rn";
+        LineageResult incomplete = LineSql.parse(String.format(ctes, "") + select, SqlDialect.SPARK);
+
+        assertEquals(1, incomplete.getColumnLineage().size());
+        assertEquals("id", incomplete.getColumnLineage().get(0).getTarget().getName());
+        assertTrue(incomplete.getDiagnostics().stream().anyMatch(diagnostic ->
+                "COLUMN_LINEAGE_PARTIAL".equals(diagnostic.getCode())
+                        && diagnostic.getMessage().contains("channel, platform")));
+
+        LineageResult complete = LineSql.parse(String.format(ctes, ", channel, platform") + select, SqlDialect.SPARK);
+        assertEquals(3, complete.getColumnLineage().size());
+        assertEquals("app.events.channel", columnName(complete.getColumnLineage().get(1).getSources().get(0)));
+        assertEquals("app.events.platform", columnName(complete.getColumnLineage().get(2).getSources().get(0)));
+        assertTrue(complete.getDiagnostics().toString(), complete.getDiagnostics().isEmpty());
+    }
+
+    @Test
     public void resolvesUnqualifiedColumnUsingEvidenceFromQualifiedSparkProjections() {
         LineageResult result = LineSql.parse(
                 "SELECT c.domain_id AS domain_id, COALESCE(s.service_domain_id, domain_id) AS service_domain_id "
