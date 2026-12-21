@@ -7,18 +7,21 @@ import io.github.linesql.core.model.ParseContext;
 import io.github.linesql.core.model.ParseOptions;
 import io.github.linesql.core.model.SqlDialect;
 import io.github.linesql.core.model.StatementType;
-import io.github.linesql.core.spi.DialectParser;
+import io.github.linesql.core.model.ParsedSql;
+import io.github.linesql.core.spi.SplitDialectParser;
 import io.github.linesql.core.util.OracleQuotedLiterals;
 import io.github.linesql.dialect.mysql.MySqlDialectParser;
 import io.github.linesql.dialect.oracle.OracleDialectParser;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 
-public class OceanBaseDialectParser implements DialectParser {
+public class OceanBaseDialectParser implements SplitDialectParser {
     public static final String COMPATIBILITY_MODE_OPTION = "oceanbase.compatibilityMode";
 
-    private final DialectParser mysqlModeParser = new MySqlDialectParser();
-    private final DialectParser oracleModeParser = new OracleDialectParser();
+    private final SplitDialectParser mysqlModeParser = new MySqlDialectParser();
+    private final SplitDialectParser oracleModeParser = new OracleDialectParser();
 
     @Override
     public SqlDialect dialect() {
@@ -26,29 +29,88 @@ public class OceanBaseDialectParser implements DialectParser {
     }
 
     @Override
+    public ParsedSql parseSyntax(String sql, ParseOptions options) {
+        String mode = compatibilityMode(options);
+        SplitDialectParser delegate = modeParser(sql, mode);
+        ParsedSql parsed = delegate.parseSyntax(sql, options);
+        if (mode == null && !parsed.isSuccess()) {
+            SplitDialectParser alternative = delegate == oracleModeParser ? mysqlModeParser : oracleModeParser;
+            ParsedSql trial = alternative.parseSyntax(sql, options);
+            if (trial.isSuccess()) {
+                delegate = alternative;
+                parsed = trial;
+            }
+        }
+        return new OceanBaseSyntax(parsed, modeDiagnostic(mode, delegate));
+    }
+
+    @Override
+    public LineageResult analyze(ParsedSql parsed, ParseOptions options, ParseContext context) {
+        if (!(parsed instanceof OceanBaseSyntax)) {
+            throw new IllegalArgumentException("Expected OceanBase syntax");
+        }
+        OceanBaseSyntax syntax = (OceanBaseSyntax) parsed;
+        SplitDialectParser delegate = syntax.delegate.getDialect() == SqlDialect.ORACLE
+                ? oracleModeParser : mysqlModeParser;
+        LineageResult result = delegate.analyze(syntax.delegate, options, context);
+        return oceanBaseResult(parsed.getSql(), result, syntax.modeDiagnostic);
+    }
+
+    private static final class OceanBaseSyntax extends ParsedSql {
+        private final ParsedSql delegate;
+        private final Diagnostic modeDiagnostic;
+
+        private OceanBaseSyntax(ParsedSql delegate, Diagnostic modeDiagnostic) {
+            super(SqlDialect.OCEANBASE, delegate.getSql(), delegate.getSyntaxTree(),
+                    syntaxDiagnostics(delegate, modeDiagnostic));
+            this.delegate = delegate;
+            this.modeDiagnostic = modeDiagnostic;
+        }
+
+        private static List<Diagnostic> syntaxDiagnostics(ParsedSql delegate, Diagnostic modeDiagnostic) {
+            List<Diagnostic> diagnostics = new ArrayList<>(delegate.getDiagnostics());
+            diagnostics.add(modeDiagnostic);
+            return diagnostics;
+        }
+    }
+
+    @Override
     public LineageResult parse(String sql, ParseOptions options, ParseContext context) {
         String explicitMode = compatibilityMode(options);
-        DialectParser delegate = "oracle".equals(explicitMode)
-                ? oracleModeParser
-                : "mysql".equals(explicitMode) ? mysqlModeParser : looksLikeOracleMode(sql) ? oracleModeParser : mysqlModeParser;
+        SplitDialectParser delegate = modeParser(sql, explicitMode);
         LineageResult result = delegate.parse(sql, options, context);
         if (explicitMode == null && hasErrors(result)) {
-            DialectParser alternative = delegate == oracleModeParser ? mysqlModeParser : oracleModeParser;
+            SplitDialectParser alternative = delegate == oracleModeParser ? mysqlModeParser : oracleModeParser;
             LineageResult alternativeResult = alternative.parse(sql, options, context);
             if (alternativeResult.getStatementType() != StatementType.UNKNOWN && !hasErrors(alternativeResult)) {
                 delegate = alternative;
                 result = alternativeResult;
             }
         }
+        return oceanBaseResult(sql, result, modeDiagnostic(explicitMode, delegate));
+    }
+
+    private SplitDialectParser modeParser(String sql, String mode) {
+        if ("oracle".equals(mode) || (mode == null && looksLikeOracleMode(sql))) {
+            return oracleModeParser;
+        }
+        return mysqlModeParser;
+    }
+
+    private static LineageResult oceanBaseResult(String sql, LineageResult result, Diagnostic diagnostic) {
         classifyOceanBaseNativeStatement(sql, result);
         result.setDialect(SqlDialect.OCEANBASE);
         result.setDialectConfidence(1.0d);
-        result.getDiagnostics().add(Diagnostic.warning(
+        result.getDiagnostics().add(diagnostic);
+        return result;
+    }
+
+    private static Diagnostic modeDiagnostic(String explicitMode, SplitDialectParser delegate) {
+        return Diagnostic.warning(
                 explicitMode == null ? "OCEANBASE_COMPATIBILITY_MODE_INFERRED" : "OCEANBASE_COMPATIBILITY_MODE_EXPLICIT",
                 "OceanBase parser used "
                         + (delegate.dialect() == SqlDialect.ORACLE ? "Oracle" : "MySQL")
-                        + " compatibility mode."));
-        return result;
+                        + " compatibility mode.");
     }
 
     private static boolean hasErrors(LineageResult result) {

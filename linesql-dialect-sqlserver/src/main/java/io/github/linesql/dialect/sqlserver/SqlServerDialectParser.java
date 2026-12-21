@@ -7,7 +7,8 @@ import io.github.linesql.core.model.ParseContext;
 import io.github.linesql.core.model.ParseOptions;
 import io.github.linesql.core.model.SqlDialect;
 import io.github.linesql.core.model.StatementType;
-import io.github.linesql.core.spi.DialectParser;
+import io.github.linesql.core.model.ParsedSql;
+import io.github.linesql.core.spi.SplitDialectParser;
 import io.github.linesql.dialect.sqlserver.antlr.SqlServerLineageLexer;
 import io.github.linesql.dialect.sqlserver.antlr.SqlServerParser;
 import org.antlr.v4.runtime.BaseErrorListener;
@@ -16,8 +17,9 @@ import org.antlr.v4.runtime.CommonTokenStream;
 import org.antlr.v4.runtime.RecognitionException;
 import org.antlr.v4.runtime.Recognizer;
 import org.antlr.v4.runtime.Token;
+import java.util.Collections;
 
-public class SqlServerDialectParser implements DialectParser {
+public class SqlServerDialectParser implements SplitDialectParser {
 
     @Override
     public SqlDialect dialect() {
@@ -25,15 +27,7 @@ public class SqlServerDialectParser implements DialectParser {
     }
 
     @Override
-    public LineageResult parse(String sql, ParseOptions options, ParseContext context) {
-        return parse(sql, context, true, -1);
-    }
-
-    private LineageResult parse(String sql, ParseContext context, boolean expandLiteralSql, int insertWidth) {
-        LineageResult result = new LineageResult();
-        result.setDialect(SqlDialect.SQLSERVER);
-        result.setDialectConfidence(1.0d);
-
+    public ParsedSql parseSyntax(String sql, ParseOptions options) {
         CollectingErrorListener errorListener = new CollectingErrorListener();
         SqlServerLineageLexer lexer = new SqlServerLineageLexer(CharStreams.fromString(sql));
         lexer.removeErrorListeners();
@@ -46,9 +40,37 @@ public class SqlServerDialectParser implements DialectParser {
 
         SqlServerParser.SingleStatementContext statement = parser.singleStatement();
         if (errorListener.hasErrors() || parser.getNumberOfSyntaxErrors() > 0) {
-            result.getDiagnostics().add(Diagnostic.error("SQLSERVER_PARSE_ERROR", errorListener.message()));
+            return new ParsedSql(dialect(), sql, null,
+                    Collections.singletonList(Diagnostic.error("SQLSERVER_PARSE_ERROR", errorListener.message())));
+        }
+        return new SqlServerSyntax(sql, statement, tokens);
+    }
+
+    private LineageResult parse(String sql, ParseContext context, boolean expandLiteralSql, int insertWidth) {
+        ParseOptions options = ParseOptions.defaults();
+        return analyze(parseSyntax(sql, options), options, context, expandLiteralSql, insertWidth);
+    }
+
+    @Override
+    public LineageResult analyze(ParsedSql parsed, ParseOptions options, ParseContext context) {
+        return analyze(parsed, options, context, true, -1);
+    }
+
+    private LineageResult analyze(ParsedSql parsed, ParseOptions options, ParseContext context,
+                                  boolean expandLiteralSql, int insertWidth) {
+        if (parsed.getDialect() != dialect()) {
+            throw new IllegalArgumentException("Parsed statement belongs to " + parsed.getDialect());
+        }
+        LineageResult result = new LineageResult();
+        result.setDialect(dialect());
+        result.setDialectConfidence(1.0d);
+        if (!parsed.isSuccess()) {
+            result.getDiagnostics().addAll(parsed.getDiagnostics());
             return result;
         }
+        SqlServerParser.SingleStatementContext statement = (SqlServerParser.SingleStatementContext) parsed.getSyntaxTree();
+        CommonTokenStream tokens = ((SqlServerSyntax) parsed).tokens;
+
 
         SqlServerParser.StatementContext body = statement.statement();
         SqlServerLineageVisitor visitor = new SqlServerLineageVisitor(result, context);
@@ -141,6 +163,15 @@ public class SqlServerDialectParser implements DialectParser {
         String text = token.getText();
         return name.equalsIgnoreCase(text) || ("[" + name + "]").equalsIgnoreCase(text)
                 || ("\"" + name + "\"").equalsIgnoreCase(text);
+    }
+
+    private static final class SqlServerSyntax extends ParsedSql {
+        private final CommonTokenStream tokens;
+
+        private SqlServerSyntax(String sql, SqlServerParser.SingleStatementContext statement, CommonTokenStream tokens) {
+            super(SqlDialect.SQLSERVER, sql, statement, Collections.emptyList());
+            this.tokens = tokens;
+        }
     }
 
     private static class CollectingErrorListener extends BaseErrorListener {

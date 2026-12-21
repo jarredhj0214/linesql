@@ -2,6 +2,7 @@ package io.github.linesql.dialect.starrocks;
 
 import io.github.linesql.core.model.ColumnLineage;
 import io.github.linesql.core.model.ColumnRef;
+import io.github.linesql.core.model.ColumnUsage;
 import io.github.linesql.core.model.ColumnUsageType;
 import io.github.linesql.core.model.Diagnostic;
 import io.github.linesql.core.model.LineageResult;
@@ -45,7 +46,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
     private final Deque<Set<String>> lambdaParameterScopes = new ArrayDeque<>();
     private final List<Projection> projections = new ArrayList<>();
     private StarRocksParser.SelectClauseContext setBranchSelect;
-    private StarRocksParser.SelectClauseContext positionalInsertSelect;
+    private StarRocksParser.SelectClauseContext positionalTargetSelect;
     private final List<String> insertTargetColumns = new ArrayList<>();
     private final List<VisibleRelation> visibleRelations = new ArrayList<>();
     private final List<PendingColumnUsage> pendingColumnUsages = new ArrayList<>();
@@ -168,6 +169,9 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
 
     @Override
     public Void visitInsertStatement(StarRocksParser.InsertStatementContext ctx) {
+        if (ctx.filesTarget() != null) {
+            warnAboutFilesSchema(ctx.filesTarget().propertyList(), "INSERT INTO FILES");
+        }
         if (ctx.ctes() != null) {
             visit(ctx.ctes());
         }
@@ -182,13 +186,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             }
         }
         if (ctx.query() != null) {
-            positionalInsertSelect = insertTargetColumns.isEmpty()
-                    ? null : explicitSelect(unwrapQueryTerm(ctx.query().queryTerm()));
-            try {
-                visit(ctx.query());
-            } finally {
-                positionalInsertSelect = null;
-            }
+            visitPositionalTargetQuery(ctx.query());
             refreshColumnLineage();
             if (target != null) {
                 retargetColumnLineage(target);
@@ -196,9 +194,44 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         } else {
             suppressColumnLineage = true;
         }
+        addInsertMergeConditionUsages(target, ctx.propertiesClause());
         result.setInputTables(new ArrayList<>(inputTables));
         result.setOutputTables(new ArrayList<>(outputTables));
         return null;
+    }
+
+    private void addInsertMergeConditionUsages(TableRef target, StarRocksParser.PropertiesClauseContext properties) {
+        if (target == null || properties == null) {
+            return;
+        }
+        for (StarRocksParser.PropertyContext property : properties.propertyList().property()) {
+            String option = cleanPropertyValue(property.getChild(0).getText());
+            if (!"merge_condition".equalsIgnoreCase(option)) {
+                continue;
+            }
+            String column = cleanPropertyValue(property.getChild(2).getText());
+            if (column.isEmpty()) {
+                continue;
+            }
+            List<ColumnRef> compared = new ArrayList<>();
+            compared.add(new ColumnRef(target, column));
+            for (ColumnLineage lineage : result.getColumnLineage()) {
+                if (column.equalsIgnoreCase(lineage.getTarget().getName())) {
+                    compared.addAll(lineage.getSources());
+                }
+            }
+            LineageModelUtils.addColumnUsages(result, ColumnUsageType.MERGE_WHEN, compared);
+        }
+    }
+
+    private void visitPositionalTargetQuery(StarRocksParser.QueryContext query) {
+        positionalTargetSelect = insertTargetColumns.isEmpty()
+                ? null : selectClause(unwrapQueryTerm(query.queryTerm()));
+        try {
+            visit(query);
+        } finally {
+            positionalTargetSelect = null;
+        }
     }
 
     @Override
@@ -1081,14 +1114,18 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
     public Void visitCreateTableStatement(StarRocksParser.CreateTableStatementContext ctx) {
         if (ctx.source != null) {
             result.setStatementType(StatementType.CREATE_TABLE_LIKE);
-            outputTables.add(tableRef(ctx.target));
-            inputTables.add(tableRef(ctx.source));
+            TableRef target = tableRef(ctx.target);
+            TableRef source = tableRef(ctx.source);
+            outputTables.add(target);
+            inputTables.add(source);
+            registerLikeSchema(source, target, ctx.IF() != null);
             result.setInputTables(new ArrayList<>(inputTables));
             result.setOutputTables(new ArrayList<>(outputTables));
             return null;
         }
         TableRef target = tableRef(ctx.multipartIdentifier(0));
         outputTables.add(target);
+        boolean preserveExisting = ctx.IF() != null && temporaryRelationName(target) != null;
         addTableModelColumnUsages(target, ctx.keyDesc(), ctx.distributionDesc(), ctx.orderByDesc());
         addPartitionColumnUsages(target, ctx.partitionDesc());
         addRollupColumnUsages(target, ctx.rollupClause());
@@ -1100,15 +1137,19 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         }
         if (ctx.query() != null) {
             result.setStatementType(StatementType.CREATE_TABLE_AS_SELECT);
-            visit(ctx.query());
+            visitPositionalTargetQuery(ctx.query());
             refreshColumnLineage();
             retargetColumnLineage(target);
-            registerTemporaryRelation(target);
+            if (!preserveExisting) {
+                registerTemporaryRelation(target);
+            }
         } else {
             result.setStatementType(StatementType.CREATE_TABLE);
             result.setColumnLineage(readGeneratedColumnLineage(ctx.tableElementList(), target));
             addTableElementIndexColumnUsages(target, ctx.tableElementList());
-            registerTableSchema(target, ctx.tableElementList());
+            if (!preserveExisting) {
+                registerTableSchema(target, ctx.tableElementList());
+            }
         }
         result.setInputTables(new ArrayList<>(inputTables));
         result.setOutputTables(new ArrayList<>(outputTables));
@@ -1130,10 +1171,12 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
                 insertTargetColumns.add(cleanIdentifier(column.identifier()));
             }
         }
-        visit(ctx.query());
+        visitPositionalTargetQuery(ctx.query());
         refreshColumnLineage();
         retargetColumnLineage(target);
-        registerTemporaryRelation(target);
+        if (ctx.IF() == null || temporaryRelationName(target) == null) {
+            registerTemporaryRelation(target);
+        }
         if (ctx.MATERIALIZED() != null) {
             addMaterializedViewModelColumnUsages(target, ctx.materializedViewOption());
         }
@@ -1153,16 +1196,21 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
     public Void visitAlterViewStatement(StarRocksParser.AlterViewStatementContext ctx) {
         TableRef target = tableRef(ctx.multipartIdentifier());
         outputTables.add(target);
+        if (ctx.query() == null) {
+            result.setOutputTables(new ArrayList<>(outputTables));
+            return null;
+        }
         if (ctx.alterViewColumnList() != null) {
             for (StarRocksParser.AlterViewColumnContext column : ctx.alterViewColumnList().alterViewColumn()) {
                 insertTargetColumns.add(cleanIdentifier(column.identifier()));
             }
         }
-        visit(ctx.query());
+        visitPositionalTargetQuery(ctx.query());
         refreshColumnLineage();
         retargetColumnLineage(target);
         result.setInputTables(new ArrayList<>(inputTables));
         result.setOutputTables(new ArrayList<>(outputTables));
+        registerTemporaryRelation(target);
         return null;
     }
 
@@ -1193,7 +1241,9 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
 
     @Override
     public Void visitDropTableStatement(StarRocksParser.DropTableStatementContext ctx) {
-        outputTables.add(tableRef(ctx.multipartIdentifier()));
+        TableRef target = tableRef(ctx.multipartIdentifier());
+        forgetRelation(target);
+        outputTables.add(target);
         result.setOutputTables(new ArrayList<>(outputTables));
         return null;
     }
@@ -1206,7 +1256,9 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
 
     @Override
     public Void visitDropViewStatement(StarRocksParser.DropViewStatementContext ctx) {
-        outputTables.add(tableRef(ctx.multipartIdentifier()));
+        TableRef target = tableRef(ctx.multipartIdentifier());
+        forgetRelation(target);
+        outputTables.add(target);
         result.setOutputTables(new ArrayList<>(outputTables));
         return null;
     }
@@ -1300,7 +1352,9 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         result.setStatementType(StatementType.RENAME_TABLE);
         TableRef source = tableRef(ids.get(0));
         inputTables.add(source);
-        outputTables.add(tableInSourceNamespace(source, ids.get(1)));
+        TableRef target = tableInSourceNamespace(source, ids.get(1));
+        outputTables.add(target);
+        renameKnownRelation(source, target);
         result.setInputTables(new ArrayList<>(inputTables));
         result.setOutputTables(new ArrayList<>(outputTables));
         return null;
@@ -1310,8 +1364,13 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
     public Void visitAlterTableSwap(StarRocksParser.AlterTableSwapContext ctx) {
         List<StarRocksParser.MultipartIdentifierContext> ids = ctx.multipartIdentifier();
         TableRef source = tableRef(ids.get(0));
+        TableRef target = tableInSourceNamespace(source, ids.get(1));
         outputTables.add(source);
-        outputTables.add(tableInSourceNamespace(source, ids.get(1)));
+        outputTables.add(target);
+        LineageResult knownSource = forgetRelation(source);
+        LineageResult knownTarget = forgetRelation(target);
+        registerReboundRelation(knownSource, source, target);
+        registerReboundRelation(knownTarget, target, source);
         result.setOutputTables(new ArrayList<>(outputTables));
         return null;
     }
@@ -1323,6 +1382,26 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         result.setOutputTables(new ArrayList<>(outputTables));
         for (StarRocksParser.AlterTableActionContext action : ctx.alterTableAction()) {
             collectAlterTableActionLineage(table, action);
+            if (action.RENAME() != null && action.COLUMN() != null && action.identifier().size() == 2) {
+                updateKnownColumn(table, cleanIdentifier(action.identifier(0)), cleanIdentifier(action.identifier(1)));
+            } else if (action.DROP() != null && action.COLUMN() != null
+                    && action.rollupSource() == null && !action.identifier().isEmpty()) {
+                updateKnownColumn(table, cleanIdentifier(action.identifier(0)), null);
+            } else if (action.ADD() != null && action.MODIFY() == null && action.dataType() != null
+                    && action.rollupTarget() == null) {
+                addKnownColumn(table, cleanIdentifier(action.identifier(0)), action.columnPosition(),
+                        action.generatedColumn());
+            } else if (action.ADD() != null && action.tableElementList() != null && action.rollupTarget() == null) {
+                for (StarRocksParser.TableElementContext element : action.tableElementList().tableElement()) {
+                    if (element.identifier() != null) {
+                        addKnownColumn(table, cleanIdentifier(element.identifier()), null, element.generatedColumn());
+                    }
+                }
+            } else if (action.MODIFY() != null && action.fieldPath() == null
+                    && action.rollupSource() == null && action.columnPosition() != null
+                    && action.generatedColumn() == null) {
+                repositionKnownColumn(table, cleanIdentifier(action.identifier(0)), action.columnPosition());
+            }
         }
         return null;
     }
@@ -1330,6 +1409,15 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
     private void collectAlterTableActionLineage(TableRef table, StarRocksParser.AlterTableActionContext action) {
         if (action == null) {
             return;
+        }
+        if (action.partitionSpecChange() != null) {
+            LineageModelUtils.addColumnUsages(result, ColumnUsageType.TABLE_MODEL,
+                    tableModelRefs(table, sourceColumns(action.partitionSpecChange())));
+        }
+        if (action.fieldPath() != null && !action.identifier().isEmpty()) {
+            String column = cleanIdentifier(action.identifier(0));
+            LineageModelUtils.addColumnUsages(result, ColumnUsageType.TABLE_MODEL,
+                    Collections.singletonList(new ColumnRef(table, column)));
         }
         if (action.ADD() != null
                 && action.INDEX() != null
@@ -1432,7 +1520,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
                 inputTables.add(metadataTable);
                 result.setInputTables(new ArrayList<>(inputTables));
             }
-        } else if (ctx.multipartIdentifier() != null) {
+        } else if (ctx.multipartIdentifier() != null && ctx.EXPORT() == null) {
             metadataTable = showMetadataTable(ctx);
             inputTables.add(metadataTable);
             result.setInputTables(new ArrayList<>(inputTables));
@@ -1514,6 +1602,9 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         if (ctx.multipartIdentifier() != null) {
             inputTables.add(tableRef(ctx.multipartIdentifier()));
             result.setInputTables(new ArrayList<>(inputTables));
+        }
+        if (ctx.propertyList() != null) {
+            warnAboutFilesSchema(ctx.propertyList(), "DESC FILES");
         }
         return null;
     }
@@ -1610,42 +1701,118 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
     public Void visitFilesTableFunction(StarRocksParser.FilesTableFunctionContext ctx) {
         String filesName = "$files" + (visibleRelationCount + 1);
         Map<String, List<ColumnRef>> columns = new LinkedHashMap<>();
-        for (String aliasColumn : tableAliasColumns(ctx.tableAlias())) {
-            columns.put(aliasColumn.toLowerCase(Locale.ROOT),
-                    Collections.singletonList(new ColumnRef(null, filesName + "." + aliasColumn)));
+        List<String> names = tableAliasColumns(ctx.tableAlias());
+        if (names.isEmpty()) {
+            names = filesSchemaNames(ctx.propertyList());
         }
-        if (!columns.isEmpty()) {
-            String alias = tableAlias(ctx.tableAlias());
-            String derivedName = alias == null ? filesName : alias.toLowerCase(Locale.ROOT);
-            derivedColumnLineage.put(derivedName, columns);
-            addDerivedReference(derivedName, ctx.tableAlias());
-            return null;
+        for (String name : names) {
+            columns.put(name, Collections.singletonList(new ColumnRef(null, filesName + "." + name)));
         }
-        visibleRelationCount++;
-        visibleRelations.add(VisibleRelation.derived(filesName));
+        if (columns.isEmpty()) {
+            columns.put("*", Collections.singletonList(new ColumnRef(null, filesName + ".*")));
+        }
+        String alias = tableAlias(ctx.tableAlias());
+        String derivedName = alias == null ? filesName : alias.toLowerCase(Locale.ROOT);
+        derivedColumnLineage.put(derivedName, columns);
+        addDerivedReference(derivedName, ctx.tableAlias());
         return null;
+    }
+
+    private void warnAboutFilesSchema(StarRocksParser.PropertyListContext properties, String statement) {
+        for (StarRocksParser.PropertyContext property : properties.property()) {
+            if ("schema".equalsIgnoreCase(cleanPropertyValue(property.getChild(0).getText()))) {
+                result.getDiagnostics().add(Diagnostic.warning("STARROCKS_FILES_SCHEMA_UNSUPPORTED",
+                        "'schema' is not supported in " + statement + " on StarRocks 4.1.4."));
+                return;
+            }
+        }
+    }
+
+    private List<String> filesSchemaNames(StarRocksParser.PropertyListContext properties) {
+        String schema = null;
+        String pathFields = null;
+        for (StarRocksParser.PropertyContext property : properties.property()) {
+            String name = cleanPropertyValue(property.getChild(0).getText());
+            String value = cleanPropertyValue(property.getChild(2).getText());
+            if ("list_files_only".equalsIgnoreCase(name) && "true".equalsIgnoreCase(value)) {
+                return Arrays.asList("PATH", "SIZE", "IS_DIR", "MODIFICATION_TIME");
+            }
+            if ("schema".equalsIgnoreCase(name)) {
+                schema = value;
+            } else if ("columns_from_path".equalsIgnoreCase(name)) {
+                pathFields = value;
+            }
+        }
+        if (schema == null) {
+            return Collections.emptyList();
+        }
+        List<String> names = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
+        for (String name : StarRocksDialectParser.filesSchemaNames(schema)) {
+            String column = cleanIdentifier(name);
+            if (!seen.add(column.toLowerCase(Locale.ROOT))) {
+                return Collections.emptyList();
+            }
+            names.add(column);
+        }
+        if (!names.isEmpty() && pathFields != null && !pathFields.trim().isEmpty()) {
+            for (String name : pathFields.split(",", -1)) {
+                String column = name.trim();
+                if (column.isEmpty() || !seen.add(column.toLowerCase(Locale.ROOT))) {
+                    return Collections.emptyList();
+                }
+                names.add(column);
+            }
+        }
+        return names;
     }
 
     @Override
     public Void visitTableFunction(StarRocksParser.TableFunctionContext ctx) {
-        if (ctx.expressionList() == null) {
-            addOpaqueTableFunction(ctx.identifier(), ctx.tableAlias());
-            return null;
+        List<StarRocksParser.ExpressionContext> arguments = ctx.expressionList() == null
+                ? Collections.emptyList() : ctx.expressionList().expression();
+        addTableFunction(identifierParts(ctx.multipartIdentifier()), arguments, ctx.tableAlias());
+        return null;
+    }
+
+    @Override
+    public Void visitNormalizedTableFunction(StarRocksParser.NormalizedTableFunctionContext ctx) {
+        StarRocksParser.TableFunctionArgumentsContext arguments = ctx.tableFunctionArguments();
+        List<StarRocksParser.ExpressionContext> expressions = new ArrayList<>();
+        if (arguments.expressionList() != null) {
+            expressions.addAll(arguments.expressionList().expression());
+        } else {
+            for (StarRocksParser.NamedTableFunctionArgumentContext argument : arguments.namedTableFunctionArgument()) {
+                expressions.add(argument.expression());
+            }
         }
-        List<ColumnRef> sources = columnRefs(sourceColumns(ctx.expressionList()), new LinkedHashSet<>());
-        if (sources == null || sources.isEmpty()) {
-            addOpaqueTableFunction(ctx.identifier(), ctx.tableAlias());
-            return null;
+        addTableFunction(identifierParts(ctx.multipartIdentifier()), expressions, ctx.tableAlias());
+        return null;
+    }
+
+    private void addTableFunction(List<String> name, List<StarRocksParser.ExpressionContext> arguments,
+                                  StarRocksParser.TableAliasContext aliasCtx) {
+        String functionName = name.get(name.size() - 1).toLowerCase(Locale.ROOT);
+        boolean builtinUnnest = name.size() == 1 && "unnest".equals(functionName);
+        Set<SourceColumn> argumentColumns = new LinkedHashSet<>();
+        for (StarRocksParser.ExpressionContext argument : arguments) {
+            collectSourceColumns(argument, argumentColumns);
         }
-        String functionName = cleanIdentifier(ctx.identifier()).toLowerCase(Locale.ROOT);
-        String alias = tableAlias(ctx.tableAlias());
+        List<ColumnRef> sources = columnRefs(new ArrayList<>(argumentColumns), new LinkedHashSet<>());
+        boolean constantUnnest = builtinUnnest && !arguments.isEmpty() && argumentColumns.isEmpty();
+        if (sources == null || (sources.isEmpty() && !constantUnnest)) {
+            addOpaqueTableFunction(functionName, aliasCtx);
+            return;
+        }
+        String alias = tableAlias(aliasCtx);
         String derivedName = alias == null ? functionName : alias.toLowerCase(Locale.ROOT);
         Map<String, List<ColumnRef>> columns = new LinkedHashMap<>();
-        columns.put("unnest", sources);
-        columns.put(functionName, sources);
-        List<String> aliasColumns = tableAliasColumns(ctx.tableAlias());
-        List<StarRocksParser.ExpressionContext> arguments = ctx.expressionList().expression();
-        boolean positional = "unnest".equals(functionName) && aliasColumns.size() == arguments.size();
+        List<String> aliasColumns = tableAliasColumns(aliasCtx);
+        if (!builtinUnnest || aliasColumns.isEmpty()) {
+            columns.put("unnest", sources);
+            columns.put(functionName, sources);
+        }
+        boolean positional = builtinUnnest && aliasColumns.size() == arguments.size();
         for (int i = 0; i < aliasColumns.size(); i++) {
             List<ColumnRef> columnSources = positional
                     ? columnRefs(sourceColumns(arguments.get(i)), new LinkedHashSet<>())
@@ -1654,12 +1821,10 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
                     columnSources == null ? Collections.emptyList() : columnSources);
         }
         derivedColumnLineage.put(derivedName, columns);
-        addDerivedReference(derivedName, ctx.tableAlias());
-        return null;
+        addDerivedReference(derivedName, aliasCtx);
     }
 
-    private void addOpaqueTableFunction(StarRocksParser.IdentifierContext name, StarRocksParser.TableAliasContext aliasCtx) {
-        String functionName = cleanIdentifier(name).toLowerCase(Locale.ROOT);
+    private void addOpaqueTableFunction(String functionName, StarRocksParser.TableAliasContext aliasCtx) {
         String alias = tableAlias(aliasCtx);
         String derivedName = alias == null ? functionName : alias.toLowerCase(Locale.ROOT);
         String functionRelationName = "$" + functionName + (visibleRelationCount + 1);
@@ -1670,6 +1835,32 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         }
         derivedColumnLineage.put(derivedName, columns);
         addDerivedReference(derivedName, aliasCtx);
+    }
+
+    @Override
+    public Void visitInlineValues(StarRocksParser.InlineValuesContext ctx) {
+        String alias = tableAlias(ctx.tableAlias());
+        String relation = alias == null ? "$values" + visibleRelationCount : alias.toLowerCase(Locale.ROOT);
+        List<String> aliases = tableAliasColumns(ctx.tableAlias());
+        List<StarRocksParser.ValuesClauseContext> rows = ctx.valuesClause();
+        int width = rows.get(0).expressionList().expression().size();
+        Map<String, List<ColumnRef>> columns = new LinkedHashMap<>();
+        for (int i = 0; i < width; i++) {
+            Set<SourceColumn> sources = new LinkedHashSet<>();
+            for (StarRocksParser.ValuesClauseContext row : rows) {
+                List<StarRocksParser.ExpressionContext> values = row.expressionList().expression();
+                if (i < values.size()) {
+                    collectSourceColumns(values.get(i), sources);
+                    collectSubqueryInputs(values.get(i));
+                }
+            }
+            List<ColumnRef> refs = columnRefs(new ArrayList<>(sources), new LinkedHashSet<>());
+            String name = i < aliases.size() ? aliases.get(i) : "column_" + i;
+            columns.put(name, refs == null ? Collections.emptyList() : refs);
+        }
+        derivedColumnLineage.put(relation, columns);
+        addDerivedReference(relation, ctx.tableAlias());
+        return null;
     }
 
     @Override
@@ -1715,7 +1906,9 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
     @Override
     public Void visitFromClause(StarRocksParser.FromClauseContext ctx) {
         visitChildren(ctx);
-        List<StarRocksParser.RelationContext> relations = ctx.relationList().relation();
+        List<StarRocksParser.RelationContext> relations = ctx.relationList() == null
+                ? Collections.emptyList()
+                : ctx.relationList().relation();
         usingJoinColumns = relations.size() == 1
                 ? usingKeysByRelation.getOrDefault(relations.get(0), Collections.emptyMap())
                 : Collections.emptyMap();
@@ -1875,7 +2068,8 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
 
     @Override
     public Void visitQuerySpecification(StarRocksParser.QuerySpecificationContext ctx) {
-        boolean positional = ctx.selectClause() == positionalInsertSelect;
+        boolean positional = ctx.selectClause() == positionalTargetSelect
+                && result.getStatementType() == StatementType.INSERT;
         if (ctx.fromClause() == null || (!positional && !containsSubquery(ctx.selectClause()))) {
             return visitChildren(ctx);
         }
@@ -1900,17 +2094,18 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
     @Override
     public Void visitSelectClause(StarRocksParser.SelectClauseContext ctx) {
         List<StarRocksParser.SelectItemContext> items = ctx.selectItemList().selectItem();
+        boolean expandedTarget = ctx == positionalTargetSelect && hasWildcardSelectItem(items);
         for (int i = 0; i < items.size(); i++) {
             StarRocksParser.SelectItemContext item = items.get(i);
             if (item instanceof StarRocksParser.SelectExpressionContext) {
                 StarRocksParser.SelectExpressionContext selected = (StarRocksParser.SelectExpressionContext) item;
-                boolean positional = ctx == positionalInsertSelect && i < insertTargetColumns.size();
+                boolean positional = ctx == positionalTargetSelect && i < insertTargetColumns.size();
                 if (!containsSubquery(selected.expression())) {
                     referenceCandidates.addAll(sourceColumns(selected.expression()));
                 }
                 Projection projection = projection(selected, i, positional);
                 outputColumnNames.add(projection == null ? selected.expression().getText() : projection.targetColumn);
-                if (projection == null && ctx == setBranchSelect) {
+                if (projection == null && (ctx == setBranchSelect || (positional && expandedTarget))) {
                     StarRocksParser.ExpressionContext expression = selected.expression();
                     projection = new Projection(sourceColumns(expression), expression.getText(), expression.getText(), i);
                 }
@@ -1932,6 +2127,11 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         return visitChildren(ctx);
     }
 
+    private boolean hasWildcardSelectItem(List<StarRocksParser.SelectItemContext> items) {
+        return items.stream().anyMatch(item -> item instanceof StarRocksParser.SelectStarContext
+                || item instanceof StarRocksParser.SelectQualifiedStarContext);
+    }
+
     @Override
     public Void visitWhereClause(StarRocksParser.WhereClauseContext ctx) {
         addColumnUsages(ColumnUsageType.WHERE, sourceColumns(ctx.expression()));
@@ -1947,7 +2147,16 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
 
     @Override
     public Void visitGroupByClause(StarRocksParser.GroupByClauseContext ctx) {
-        addColumnUsages(ColumnUsageType.GROUP_BY, sourceColumns(ctx));
+        StarRocksParser.SelectClauseContext select =
+                ((StarRocksParser.QuerySpecificationContext) ctx.getParent()).selectClause();
+        for (StarRocksParser.GroupingElementContext element : ctx.groupingElement()) {
+            int ordinal = element.expression() == null ? -1 : projectionOrdinal(element.expression().getText());
+            if (ordinal >= 0) {
+                addProjectionUsage(select, ordinal, ColumnUsageType.GROUP_BY);
+            } else {
+                addColumnUsages(ColumnUsageType.GROUP_BY, sourceColumns(element));
+            }
+        }
         return visitChildren(ctx);
     }
 
@@ -1988,10 +2197,18 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         StarRocksParser.QueryTermContext term = ctx.getParent() instanceof StarRocksParser.QueryContext
                 ? ((StarRocksParser.QueryContext) ctx.getParent()).queryTerm() : null;
         boolean setQuery = term != null && unwrapQueryTerm(term) instanceof StarRocksParser.SetOperationContext;
+        if (ctx.orderByAll() != null && term != null) {
+            if (!setQuery) {
+                refreshColumnLineage();
+            }
+            for (ColumnLineage lineage : result.getColumnLineage()) {
+                LineageModelUtils.addColumnUsages(result, ColumnUsageType.ORDER_BY, lineage.getSources());
+            }
+        }
         for (StarRocksParser.SortItemContext sortItem : ctx.sortItem()) {
             if (setQuery) {
                 String key = sortItem.expression().getText();
-                int ordinal = sortOrdinal(key);
+                int ordinal = projectionOrdinal(key);
                 List<ColumnLineage> lineages = result.getColumnLineage();
                 if (ordinal >= 0 && ordinal < lineages.size() && lineages.size() == setOutputWidth(term)) {
                     LineageModelUtils.addColumnUsages(result, ColumnUsageType.ORDER_BY, lineages.get(ordinal).getSources());
@@ -1999,13 +2216,58 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
                     LineageModelUtils.addSetOrderByUsage(result, cleanIdentifier(key));
                 }
             } else {
-                addColumnUsages(ColumnUsageType.ORDER_BY, sourceColumns(sortItem.expression()));
+                int ordinal = term == null ? -1 : projectionOrdinal(sortItem.expression().getText());
+                if (ordinal >= 0) {
+                    addProjectionUsage(selectClause(unwrapQueryTerm(term)), ordinal, ColumnUsageType.ORDER_BY);
+                } else {
+                    addColumnUsages(ColumnUsageType.ORDER_BY, sourceColumns(sortItem.expression()));
+                }
             }
         }
         return visitChildren(ctx);
     }
 
-    private static int sortOrdinal(String expression) {
+    private void addProjectionUsage(StarRocksParser.SelectClauseContext select, int ordinal, ColumnUsageType usage) {
+        if (select == null) {
+            return;
+        }
+        Map<Integer, Projection> byPosition = new LinkedHashMap<>();
+        for (Projection projection : projections) {
+            byPosition.put(projection.ordinal, projection);
+        }
+        List<StarRocksParser.SelectItemContext> items = select.selectItemList().selectItem();
+        for (int i = 0; i < items.size(); i++) {
+            Projection projection = byPosition.get(i);
+            if (items.get(i) instanceof StarRocksParser.SelectExpressionContext) {
+                if (ordinal-- == 0) {
+                    if (projection != null) {
+                        addProjectionUsageSources(usage, columnRefs(projection));
+                    }
+                    return;
+                }
+                continue;
+            }
+            Map<String, List<ColumnRef>> columns = projection == null ? null : wildcardDerivedColumns(projection);
+            if (columns == null || columns.isEmpty() || columns.containsKey("*")) {
+                // The unresolved wildcard has unknown width, including for subsequent items.
+                return;
+            }
+            for (Map.Entry<String, List<ColumnRef>> column : columns.entrySet()) {
+                if (!isExcluded(projection, column.getKey()) && ordinal-- == 0) {
+                    addProjectionUsageSources(usage, column.getValue());
+                    return;
+                }
+            }
+        }
+    }
+
+    private void addProjectionUsageSources(ColumnUsageType usage, List<ColumnRef> sources) {
+        if (sources != null) {
+            LineageModelUtils.addColumnUsages(result, usage, sources);
+        }
+    }
+
+    private static int projectionOrdinal(String expression) {
         try {
             return Integer.parseInt(expression) - 1;
         } catch (NumberFormatException ignored) {
@@ -2184,6 +2446,19 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
     }
 
     private static StarRocksParser.SelectClauseContext explicitSelect(StarRocksParser.QueryTermContext term) {
+        StarRocksParser.SelectClauseContext select = selectClause(term);
+        if (select == null) {
+            return null;
+        }
+        for (StarRocksParser.SelectItemContext item : select.selectItemList().selectItem()) {
+            if (!(item instanceof StarRocksParser.SelectExpressionContext)) {
+                return null;
+            }
+        }
+        return select;
+    }
+
+    private static StarRocksParser.SelectClauseContext selectClause(StarRocksParser.QueryTermContext term) {
         if (!(term instanceof StarRocksParser.QueryTermDefaultContext)) {
             return null;
         }
@@ -2192,14 +2467,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         if (!(primary instanceof StarRocksParser.QueryPrimaryDefaultContext)) {
             return null;
         }
-        StarRocksParser.SelectClauseContext select =
-                ((StarRocksParser.QueryPrimaryDefaultContext) primary).querySpecification().selectClause();
-        for (StarRocksParser.SelectItemContext item : select.selectItemList().selectItem()) {
-            if (!(item instanceof StarRocksParser.SelectExpressionContext)) {
-                return null;
-            }
-        }
-        return select;
+        return ((StarRocksParser.QueryPrimaryDefaultContext) primary).querySpecification().selectClause();
     }
 
     private void addColumnUsages(ColumnUsageType type, List<SourceColumn> sourceColumns) {
@@ -2520,8 +2788,9 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             return;
         }
         List<ColumnLineage> columnLineage = new ArrayList<>();
-        for (int i = 0; i < projections.size(); i++) {
-            Projection projection = projections.get(i);
+        boolean followsWildcard = false;
+        for (Projection projection : projections) {
+            followsWildcard |= projection.wildcard;
             if (projection.wildcard && expandWildcardProjectionLineage(targetTable, projection, columnLineage)) {
                 continue;
             }
@@ -2538,33 +2807,49 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
                 }
                 sources = Collections.emptyList();
             }
-            String targetColumn = targetColumn(projection, projection.ordinal);
+            String targetColumn = followsWildcard ? projection.targetColumn : targetColumn(projection, projection.ordinal);
             columnLineage.add(LineageModelUtils.columnLineage(targetTable, targetColumn, sources, projection.expression));
         }
+        if (hasFullyExpandedTargetPositions(columnLineage)) {
+            columnLineage = LineageModelUtils.retargetColumnLineage(columnLineage, targetTable, insertTargetColumns);
+        }
         result.setColumnLineage(columnLineage);
+    }
+
+    private boolean hasFullyExpandedTargetPositions(List<ColumnLineage> lineages) {
+        if (insertTargetColumns.isEmpty() || lineages.size() != insertTargetColumns.size()) {
+            return false;
+        }
+        boolean expanded = false;
+        int width = 0;
+        for (int i = 0; i < projections.size(); i++) {
+            Projection projection = projections.get(i);
+            if (projection.ordinal != i) {
+                return false;
+            }
+            if (!projection.wildcard) {
+                width++;
+                continue;
+            }
+            Map<String, List<ColumnRef>> columns = wildcardDerivedColumns(projection);
+            if (columns == null || columns.isEmpty() || columns.containsKey("*")) {
+                return false;
+            }
+            for (String name : columns.keySet()) {
+                if (!isExcluded(projection, name)) {
+                    width++;
+                }
+            }
+            expanded = true;
+        }
+        return expanded && width == lineages.size();
     }
 
     private boolean expandWildcardProjectionLineage(
             TableRef targetTable,
             Projection projection,
             List<ColumnLineage> columnLineage) {
-        if (projection.sourceColumns.size() != 1) {
-            return false;
-        }
-        SourceColumn wildcard = projection.sourceColumns.get(0);
-        if (!"*".equals(wildcard.name)) {
-            return false;
-        }
-        String derivedName = null;
-        if (wildcard.qualifier != null) {
-            derivedName = derivedAliases.get(wildcard.qualifier.toLowerCase(Locale.ROOT));
-        } else if (visibleRelations.size() == 1 && visibleRelations.get(0).derivedName != null) {
-            derivedName = visibleRelations.get(0).derivedName;
-        }
-        if (derivedName == null) {
-            return false;
-        }
-        Map<String, List<ColumnRef>> columns = derivedColumnLineage.get(derivedName);
+        Map<String, List<ColumnRef>> columns = wildcardDerivedColumns(projection);
         if (columns == null || columns.isEmpty() || (columns.size() == 1 && columns.containsKey("*"))) {
             return false;
         }
@@ -2572,7 +2857,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             if ("*".equals(entry.getKey())) {
                 continue;
             }
-            if (projection.excludedColumns.contains(entry.getKey().toLowerCase(Locale.ROOT))) {
+            if (isExcluded(projection, entry.getKey())) {
                 continue;
             }
             columnLineage.add(LineageModelUtils.columnLineage(
@@ -2582,6 +2867,30 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
                     projection.expression));
         }
         return true;
+    }
+
+    private Map<String, List<ColumnRef>> wildcardDerivedColumns(Projection projection) {
+        if (projection.sourceColumns.size() != 1) {
+            return null;
+        }
+        SourceColumn wildcard = projection.sourceColumns.get(0);
+        if (!"*".equals(wildcard.name)) {
+            return null;
+        }
+        String derivedName = null;
+        if (wildcard.qualifier != null) {
+            derivedName = derivedAliases.get(wildcard.qualifier.toLowerCase(Locale.ROOT));
+        } else if (visibleRelations.size() == 1 && visibleRelations.get(0).derivedName != null) {
+            derivedName = visibleRelations.get(0).derivedName;
+        }
+        if (derivedName == null) {
+            return null;
+        }
+        return derivedColumnLineage.get(derivedName);
+    }
+
+    private static boolean isExcluded(Projection projection, String column) {
+        return projection.excludedColumns.contains(column.toLowerCase(Locale.ROOT));
     }
 
     private void addPivotGeneratedColumnLineage(
@@ -2596,7 +2905,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             return;
         }
         for (Map.Entry<String, List<ColumnRef>> entry : pivotColumnLineage.entrySet()) {
-            if (projection.excludedColumns.contains(entry.getKey().toLowerCase(Locale.ROOT))) {
+            if (isExcluded(projection, entry.getKey())) {
                 continue;
             }
             columnLineage.add(LineageModelUtils.columnLineage(
@@ -2810,6 +3119,10 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         List<ColumnRef> refs = new ArrayList<>();
         for (ColumnRef wildcardRef : wildcardRefs) {
             if (wildcardRef.getTable() == null) {
+                String external = wildcardRef.getName();
+                if (external.startsWith("$files") && external.endsWith(".*")) {
+                    refs.add(new ColumnRef(null, external.substring(0, external.length() - 1) + columnName));
+                }
                 continue;
             }
             if ("*".equals(wildcardRef.getName())) {
@@ -2819,6 +3132,224 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             }
         }
         return refs.isEmpty() ? null : refs;
+    }
+
+    private void registerLikeSchema(TableRef source, TableRef target, boolean ifNotExists) {
+        if (context == null) {
+            return;
+        }
+        Map<String, LineageResult> known = context.getTemporaryRelations();
+        String targetKey = relationKey(target);
+        if (ifNotExists && known.containsKey(targetKey)) {
+            return;
+        }
+        LineageResult definition = known.get(relationKey(source));
+        known.remove(targetKey);
+        if (definition == null || definition.getColumnLineage().isEmpty()) {
+            return;
+        }
+        if (definition.getStatementType() == StatementType.CREATE_TABLE) {
+            registerReboundRelation(definition, source, target);
+            return;
+        }
+        LineageResult schema = new LineageResult();
+        schema.setDialect(result.getDialect());
+        schema.setDialectConfidence(result.getDialectConfidence());
+        schema.setStatementType(StatementType.CREATE_TABLE);
+        schema.setInputTables(Collections.singletonList(target));
+        schema.setOutputTables(Collections.singletonList(target));
+        List<ColumnLineage> columns = new ArrayList<>();
+        for (ColumnLineage projection : definition.getColumnLineage()) {
+            String name = projection.getTarget().getName();
+            columns.add(LineageModelUtils.columnLineage(
+                    target, name, Collections.singletonList(new ColumnRef(target, name)), name));
+        }
+        schema.setColumnLineage(columns);
+        known.put(targetKey, schema);
+    }
+
+    private LineageResult forgetRelation(TableRef table) {
+        return context == null ? null : context.getTemporaryRelations().remove(relationKey(table));
+    }
+
+    private void renameKnownRelation(TableRef source, TableRef target) {
+        LineageResult previous = forgetRelation(source);
+        forgetRelation(target);
+        registerReboundRelation(previous, source, target);
+    }
+
+    private void registerReboundRelation(LineageResult previous, TableRef source, TableRef target) {
+        if (previous == null) {
+            return;
+        }
+        LineageResult renamed = copyResult(previous);
+        List<TableRef> inputs = new ArrayList<>();
+        for (TableRef input : previous.getInputTables()) {
+            inputs.add(source.equals(input) ? target : input);
+        }
+        renamed.setInputTables(inputs);
+        renamed.setOutputTables(Collections.singletonList(target));
+        List<ColumnLineage> columns = new ArrayList<>();
+        for (ColumnLineage lineage : previous.getColumnLineage()) {
+            List<ColumnRef> sources = new ArrayList<>();
+            for (ColumnRef column : lineage.getSources()) {
+                sources.add(rebindColumn(column, source, target));
+            }
+            columns.add(LineageModelUtils.columnLineage(
+                    target, lineage.getTarget().getName(), sources, lineage.getExpression()));
+        }
+        renamed.setColumnLineage(columns);
+        List<ColumnUsage> usages = new ArrayList<>();
+        for (ColumnUsage usage : previous.getColumnUsages()) {
+            usages.add(new ColumnUsage(usage.getType(), rebindColumn(usage.getColumn(), source, target)));
+        }
+        renamed.setColumnUsages(usages);
+        context.getTemporaryRelations().put(relationKey(target), renamed);
+    }
+
+    private static ColumnRef rebindColumn(ColumnRef column, TableRef source, TableRef target) {
+        return source.equals(column.getTable()) ? new ColumnRef(target, column.getName()) : column;
+    }
+
+    private void addKnownColumn(TableRef table, String name, StarRocksParser.ColumnPositionContext position,
+                                StarRocksParser.GeneratedColumnContext generated) {
+        if (context == null) {
+            return;
+        }
+        String key = relationKey(table);
+        LineageResult previous = context.getTemporaryRelations().get(key);
+        if (previous == null || previous.getColumnLineage().isEmpty()) {
+            return;
+        }
+        List<ColumnLineage> columns = new ArrayList<>(previous.getColumnLineage());
+        int index = position == null ? columns.size() : 0;
+        String after = position == null || position.identifier() == null ? null : cleanIdentifier(position.identifier());
+        boolean matched = after == null;
+        for (int i = 0; i < columns.size(); i++) {
+            String column = columns.get(i).getTarget().getName();
+            if ("*".equals(column) || name.equalsIgnoreCase(column)) {
+                return;
+            }
+            if (after != null && after.equalsIgnoreCase(column)) {
+                matched = true;
+                index = i + 1;
+            }
+        }
+        if (!matched) {
+            return;
+        }
+        List<ColumnRef> sources = generated == null
+                ? Collections.singletonList(new ColumnRef(table, name))
+                : resolveAddedGeneratedColumn(table, generated, columns);
+        columns.add(index, LineageModelUtils.columnLineage(table, name, sources, name));
+        LineageResult updated = copyResult(previous);
+        updated.setColumnLineage(columns);
+        if (!updated.getInputTables().contains(table) && sources.stream().anyMatch(ref -> table.equals(ref.getTable()))) {
+            updated.getInputTables().add(table);
+        }
+        context.getTemporaryRelations().put(key, updated);
+    }
+
+    private void repositionKnownColumn(TableRef table, String name, StarRocksParser.ColumnPositionContext position) {
+        if (context == null) {
+            return;
+        }
+        String key = relationKey(table);
+        LineageResult previous = context.getTemporaryRelations().get(key);
+        if (previous == null) {
+            return;
+        }
+        List<ColumnLineage> columns = new ArrayList<>(previous.getColumnLineage());
+        ColumnLineage moved = null;
+        for (ColumnLineage column : columns) {
+            if ("*".equals(column.getTarget().getName())) {
+                return;
+            }
+            if (name.equalsIgnoreCase(column.getTarget().getName())) {
+                moved = column;
+            }
+        }
+        if (moved == null) {
+            return;
+        }
+        columns.remove(moved);
+        int index = 0;
+        if (position.identifier() != null) {
+            String after = cleanIdentifier(position.identifier());
+            while (index < columns.size() && !after.equalsIgnoreCase(columns.get(index).getTarget().getName())) {
+                index++;
+            }
+            if (index == columns.size()) {
+                return;
+            }
+            index++;
+        }
+        columns.add(index, moved);
+        LineageResult updated = copyResult(previous);
+        updated.setColumnLineage(columns);
+        context.getTemporaryRelations().put(key, updated);
+    }
+
+    private List<ColumnRef> resolveAddedGeneratedColumn(
+            TableRef table, StarRocksParser.GeneratedColumnContext generated, List<ColumnLineage> columns) {
+        Set<ColumnRef> sources = new LinkedHashSet<>();
+        for (ColumnRef ref : generatedColumnSources(generated.expression(), table)) {
+            ColumnLineage known = null;
+            if (table.equals(ref.getTable())) {
+                for (ColumnLineage column : columns) {
+                    if (column.getTarget().getName().equalsIgnoreCase(ref.getName())) {
+                        known = column;
+                        break;
+                    }
+                }
+            }
+            if (known == null) {
+                sources.add(ref);
+            } else {
+                sources.addAll(known.getSources());
+            }
+        }
+        return new ArrayList<>(sources);
+    }
+
+    private void updateKnownColumn(TableRef table, String oldName, String newName) {
+        if (context == null) {
+            return;
+        }
+        String key = relationKey(table);
+        LineageResult previous = context.getTemporaryRelations().get(key);
+        if (previous == null) {
+            return;
+        }
+        LineageResult updated = copyResult(previous);
+        List<ColumnLineage> columns = new ArrayList<>();
+        for (ColumnLineage lineage : previous.getColumnLineage()) {
+            boolean matches = oldName.equalsIgnoreCase(lineage.getTarget().getName());
+            if (matches && newName == null) {
+                continue;
+            }
+            List<ColumnRef> sources = new ArrayList<>();
+            for (ColumnRef source : lineage.getSources()) {
+                sources.add(renamePhysicalColumn(source, table, oldName, newName));
+            }
+            String targetName = matches ? newName : lineage.getTarget().getName();
+            columns.add(LineageModelUtils.columnLineage(table, targetName, sources, lineage.getExpression()));
+        }
+        updated.setColumnLineage(columns);
+        List<ColumnUsage> usages = new ArrayList<>();
+        for (ColumnUsage usage : previous.getColumnUsages()) {
+            usages.add(new ColumnUsage(usage.getType(), renamePhysicalColumn(usage.getColumn(), table, oldName, newName)));
+        }
+        updated.setColumnUsages(usages);
+        context.getTemporaryRelations().put(key, updated);
+    }
+
+    private static ColumnRef renamePhysicalColumn(ColumnRef ref, TableRef table, String oldName, String newName) {
+        if (newName != null && ref.getTable() != null && relationKey(table).equals(relationKey(ref.getTable()))
+                && oldName.equalsIgnoreCase(ref.getName())) {
+            return new ColumnRef(table, newName);
+        }
+        return ref;
     }
 
     private void registerTemporaryRelation(TableRef table) {
@@ -2832,10 +3363,6 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         if (context == null || tableElements == null) {
             return;
         }
-        List<String> columnNames = declaredColumnNames(tableElements);
-        if (columnNames.isEmpty()) {
-            return;
-        }
         LineageResult schema = new LineageResult();
         schema.setDialect(result.getDialect());
         schema.setDialectConfidence(result.getDialectConfidence());
@@ -2844,23 +3371,20 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         input.add(table);
         schema.setInputTables(input);
         List<ColumnLineage> columns = new ArrayList<>();
-        for (String columnName : columnNames) {
-            List<ColumnRef> sources = new ArrayList<>();
-            sources.add(new ColumnRef(table, columnName));
-            columns.add(LineageModelUtils.columnLineage(table, columnName, sources, columnName));
-        }
-        schema.setColumnLineage(columns);
-        context.getTemporaryRelations().put(relationKey(table), schema);
-    }
-
-    private static List<String> declaredColumnNames(StarRocksParser.TableElementListContext ctx) {
-        List<String> columns = new ArrayList<>();
-        for (StarRocksParser.TableElementContext element : ctx.tableElement()) {
-            if (element.identifier() != null) {
-                columns.add(cleanIdentifier(element.identifier()));
+        for (StarRocksParser.TableElementContext element : tableElements.tableElement()) {
+            if (element.identifier() == null) {
+                continue;
             }
+            String name = cleanIdentifier(element.identifier());
+            List<ColumnRef> sources = element.generatedColumn() == null
+                    ? Collections.singletonList(new ColumnRef(table, name))
+                    : generatedColumnSources(element.generatedColumn().expression(), table);
+            columns.add(LineageModelUtils.columnLineage(table, name, sources, name));
         }
-        return columns;
+        if (!columns.isEmpty()) {
+            schema.setColumnLineage(columns);
+            context.getTemporaryRelations().put(relationKey(table), schema);
+        }
     }
 
     private String temporaryRelationName(TableRef table) {
@@ -3199,12 +3723,14 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         return ((StarRocksParser.QueryPrimaryDefaultContext) primary).querySpecification();
     }
 
-    private Projection projection(StarRocksParser.SelectExpressionContext ctx, int ordinal, boolean positionalInsert) {
+    private Projection projection(StarRocksParser.SelectExpressionContext ctx, int ordinal, boolean positionalTarget) {
         String expression = ctx.expression().getText();
         List<SourceColumn> sourceColumns = sourceColumns(ctx.expression());
-        String directColumn = sourceColumns.size() == 1 && isDirectColumnExpression(expression, sourceColumns.get(0))
-                ? unqualifiedName(sourceColumns.get(0).name)
-                : null;
+        String directColumn = null;
+        if (sourceColumns.size() == 1 && isDirectColumnExpression(expression, sourceColumns.get(0))) {
+            List<String> identifierParts = splitIdentifier(expression);
+            directColumn = identifierParts.get(identifierParts.size() - 1);
+        }
         if (sourceColumns.isEmpty() && ctx.alias == null) {
             if (containsSystemVariable(ctx.expression())) {
                 return new Projection(sourceColumns, expression, expression, ordinal);
@@ -3214,7 +3740,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         String targetColumn = ctx.alias == null
                 ? inferredSingleSourceTarget(directColumn, sourceColumns, ctx.expression())
                 : cleanIdentifier(ctx.alias);
-        if (positionalInsert && !sourceColumns.isEmpty() && targetColumn == null) {
+        if (positionalTarget && !sourceColumns.isEmpty() && targetColumn == null) {
             targetColumn = expression;
         }
         if (targetColumn == null) {
@@ -3343,50 +3869,102 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
     }
 
     private void registerPivotColumnLineage(StarRocksParser.PivotClauseContext ctx) {
-        List<String> valueNames = new ArrayList<>();
-        for (StarRocksParser.PivotValueContext value : ctx.pivotValueList().pivotValue()) {
-            valueNames.add(pivotValueName(value));
-        }
-        for (StarRocksParser.PivotAggregateContext aggregate : ctx.pivotAggregate()) {
-            List<SourceColumn> sourceColumns = aggregate.expressionList() == null
-                    ? Collections.<SourceColumn>emptyList()
-                    : sourceColumns(aggregate.expressionList());
-            List<ColumnRef> refs = columnRefs(sourceColumns, new LinkedHashSet<String>());
-            if (refs == null || refs.isEmpty()) {
-                continue;
-            }
-            String aggregateName = aggregate.identifier() == null
-                    ? cleanIdentifier(aggregate.functionName().getText())
-                    : cleanIdentifier(aggregate.identifier());
-            for (String valueName : valueNames) {
-                if (!valueName.isEmpty()) {
-                    pivotColumnLineage.put((aggregateName + "_" + valueName).toLowerCase(Locale.ROOT), refs);
+        List<StarRocksParser.PivotAggregateContext> aggregates = ctx.pivotAggregate();
+        Map<String, List<ColumnRef>> aggregateSources = new LinkedHashMap<>();
+        for (StarRocksParser.PivotAggregateContext aggregate : aggregates) {
+            String name = pivotAlias(aggregate.identifier(), aggregate.string());
+            if (aggregates.size() > 1 && name == null) {
+                name = simplePivotAggregateName(ctx, aggregate);
+                if (name == null) {
+                    continue;
                 }
             }
+            List<SourceColumn> sources = aggregate.expressionList() == null
+                    ? pivotColumnSourceColumns(ctx.pivotColumn())
+                    : sourceColumns(aggregate.expressionList());
+            List<ColumnRef> refs = columnRefs(sources, new LinkedHashSet<>());
+            if (refs != null) {
+                aggregateSources.put(name, refs);
+            }
         }
+        for (StarRocksParser.PivotValueContext value : ctx.pivotValueList().pivotValue()) {
+            String valueName = pivotValueName(value);
+            for (Map.Entry<String, List<ColumnRef>> aggregate : aggregateSources.entrySet()) {
+                String name = aggregates.size() == 1 ? valueName : valueName + "_" + aggregate.getKey();
+                pivotColumnLineage.put(name, aggregate.getValue());
+            }
+        }
+    }
+
+    private String simplePivotAggregateName(
+            StarRocksParser.PivotClauseContext pivot, StarRocksParser.PivotAggregateContext aggregate) {
+        String function = cleanIdentifier(aggregate.functionName().getText()).toLowerCase(Locale.ROOT);
+        if (aggregate.STAR() != null && "count".equals(function)) {
+            return "count(*)";
+        }
+        if (aggregate.expressionList() == null || aggregate.expressionList().expression().size() != 1) {
+            return null;
+        }
+        ParseTree expression = aggregate.expressionList().expression(0);
+        while (expression.getChildCount() == 1 && !(expression instanceof StarRocksParser.ColumnReferenceContext)) {
+            expression = expression.getChild(0);
+        }
+        if (!(expression instanceof StarRocksParser.ColumnReferenceContext)
+                && !(expression instanceof StarRocksParser.DereferenceContext)) {
+            return null;
+        }
+        List<SourceColumn> columns = sourceColumns(expression);
+        if (columns.size() != 1) {
+            return null;
+        }
+        StarRocksParser.RelationContext relation = (StarRocksParser.RelationContext) pivot.getParent();
+        String qualifier = pivotInputQualifier(relation.relationPrimary());
+        if (qualifier == null) {
+            return null;
+        }
+        String distinct = aggregate.setQuantifier() != null && aggregate.setQuantifier().DISTINCT() != null
+                ? "DISTINCT " : "";
+        return function + "(" + distinct + qualifier + "." + columns.get(0).name + ")";
+    }
+
+    private String pivotInputQualifier(StarRocksParser.RelationPrimaryContext input) {
+        if (input instanceof StarRocksParser.TableNameContext) {
+            StarRocksParser.TableNameContext tableInput = (StarRocksParser.TableNameContext) input;
+            TableRef table = tableRef(tableInput.multipartIdentifier());
+            String alias = tableAlias(tableInput.tableAlias());
+            String name = alias == null ? table.getName() : alias;
+            if (cteReference(tableInput.multipartIdentifier()) != null) {
+                return name;
+            }
+            return table.getSchema() == null ? null : table.getSchema() + "." + name;
+        }
+        if (input instanceof StarRocksParser.AliasedQueryContext) {
+            return tableAlias(((StarRocksParser.AliasedQueryContext) input).tableAlias());
+        }
+        return null;
+    }
+
+    private static String pivotAlias(StarRocksParser.IdentifierContext identifier, StarRocksParser.StringContext string) {
+        if (identifier != null) {
+            return cleanIdentifier(identifier);
+        }
+        return string == null ? null : stringLiteralValue(string.getText());
     }
 
     private static String pivotValueName(StarRocksParser.PivotValueContext ctx) {
-        if (ctx.expression() != null) {
-            return cleanPivotGeneratedColumnPart(ctx.expression().getText());
+        String alias = pivotAlias(ctx.identifier(), ctx.string());
+        if (alias != null) {
+            return alias;
         }
-        if (ctx.expressionList() == null || ctx.expressionList().expression().isEmpty()) {
-            return "";
+        if (ctx.single != null) {
+            return ctx.single.getText();
         }
-        List<String> parts = new ArrayList<>();
+        List<String> values = new ArrayList<>();
+        values.add(ctx.first.getText());
         for (StarRocksParser.ExpressionContext expression : ctx.expressionList().expression()) {
-            String part = cleanPivotGeneratedColumnPart(expression.getText());
-            if (!part.isEmpty()) {
-                parts.add(part);
-            }
+            values.add(expression.getText());
         }
-        return String.join("_", parts);
-    }
-
-    private static String cleanPivotGeneratedColumnPart(String text) {
-        String literal = stringLiteralValue(text);
-        String value = literal == null ? text : literal;
-        return cleanIdentifier(value).replaceAll("[^A-Za-z0-9_]+", "_").replaceAll("^_+|_+$", "");
+        return "{" + String.join(",", values) + "}";
     }
 
     private void addScalarSubquerySourceColumns(StarRocksParser.QueryContext query, Set<SourceColumn> columns) {
@@ -3462,6 +4040,14 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
                 return;
             }
         }
+        if (tree instanceof StarRocksParser.JsonArrowColumnContext) {
+            StarRocksParser.JsonArrowColumnContext arrow = (StarRocksParser.JsonArrowColumnContext) tree;
+            String columnName = cleanIdentifier(arrow.identifier());
+            if (!isLambdaParameter(columnName) && !isConstantLambdaArgument(arrow)) {
+                columns.add(new SourceColumn(null, columnName));
+            }
+            return;
+        }
         if (tree instanceof StarRocksParser.ColumnReferenceContext) {
             StarRocksParser.ColumnReferenceContext colRef = (StarRocksParser.ColumnReferenceContext) tree;
             int tokenType = colRef.identifier().getStart().getType();
@@ -3478,12 +4064,12 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         if (tree instanceof StarRocksParser.DereferenceContext) {
             StarRocksParser.DereferenceContext deref = (StarRocksParser.DereferenceContext) tree;
             List<String> parts = collectDereferenceParts(deref);
-            if (parts.size() >= 2) {
+            if (parts.size() >= 2 && !isLambdaParameter(parts.get(0))) {
                 String qualifier = parts.size() == 2 ? parts.get(0)
                         : qualifiedTableKey(parts.subList(0, parts.size() - 1));
                 String name = parts.get(parts.size() - 1);
                 columns.add(new SourceColumn(qualifier, name));
-            } else if (parts.size() == 1) {
+            } else if (parts.isEmpty()) {
                 collectSourceColumns(deref.primaryExpression(), columns);
             }
             return;
@@ -3567,6 +4153,36 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         return value.matches("[+-]?\\d+(\\.\\d+)?");
     }
 
+    private boolean isConstantLambdaArgument(StarRocksParser.JsonArrowColumnContext arrow) {
+        ParseTree value = arrow.getParent();
+        ParseTree predicate = value.getParent();
+        ParseTree expression = predicate.getParent();
+        if (!(value instanceof StarRocksParser.ValueExpressionDefaultContext)
+                || !(predicate instanceof StarRocksParser.PredicatedExprContext)
+                || ((StarRocksParser.PredicatedExprContext) predicate).predicate() != null
+                || !(expression instanceof StarRocksParser.ExpressionContext)
+                || !(expression.getParent() instanceof StarRocksParser.ExpressionListContext)
+                || !(expression.getParent().getParent() instanceof StarRocksParser.FunctionCallContext)) {
+            return false;
+        }
+        StarRocksParser.FunctionCallContext call =
+                (StarRocksParser.FunctionCallContext) expression.getParent().getParent();
+        // StarRocks accepts a single-parameter lambda with a string body in ARRAY_MAP.
+        List<StarRocksParser.ExpressionContext> args = call.expressionList().expression();
+        return (isFunction(call, "array_map") || isFunction(call, "transform"))
+                && args.size() > 1 && (args.get(0) == expression || args.get(args.size() - 1) == expression)
+                && args.stream().noneMatch(arg -> arg != expression && isLambdaArgument(arg));
+    }
+
+    private boolean isLambdaArgument(StarRocksParser.ExpressionContext expression) {
+        ParseTree tree = expression;
+        while (tree.getChildCount() == 1) {
+            tree = tree.getChild(0);
+        }
+        return tree instanceof StarRocksParser.LambdaExpressionContext
+                || tree instanceof StarRocksParser.LambdaExpressionListContext;
+    }
+
     private void collectLambdaBody(ParseTree body, Set<String> parameters, Set<SourceColumn> columns) {
         lambdaParameterScopes.push(parameters);
         try {
@@ -3588,21 +4204,27 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
 
     private List<String> collectDereferenceParts(StarRocksParser.DereferenceContext ctx) {
         List<String> parts = new ArrayList<>();
-        ParseTree base = ctx.primaryExpression();
-        collectPrimaryParts(base, parts);
-        parts.add(cleanIdentifier(ctx.identifier()));
+        if (collectPrimaryParts(ctx.primaryExpression(), parts)) {
+            parts.add(cleanIdentifier(ctx.identifier()));
+        }
         return parts;
     }
 
-    private void collectPrimaryParts(ParseTree tree, List<String> parts) {
+    private boolean collectPrimaryParts(ParseTree tree, List<String> parts) {
         if (tree instanceof StarRocksParser.DereferenceContext) {
             StarRocksParser.DereferenceContext deref = (StarRocksParser.DereferenceContext) tree;
-            collectPrimaryParts(deref.primaryExpression(), parts);
+            if (!collectPrimaryParts(deref.primaryExpression(), parts)) {
+                return false;
+            }
             parts.add(cleanIdentifier(deref.identifier()));
-        } else if (tree instanceof StarRocksParser.ColumnReferenceContext) {
+            return true;
+        }
+        if (tree instanceof StarRocksParser.ColumnReferenceContext) {
             StarRocksParser.ColumnReferenceContext colRef = (StarRocksParser.ColumnReferenceContext) tree;
             parts.add(cleanIdentifier(colRef.identifier()));
+            return true;
         }
+        return false;
     }
 
     // ============ Utility ============

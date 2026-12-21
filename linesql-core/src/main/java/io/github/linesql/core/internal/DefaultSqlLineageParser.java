@@ -10,11 +10,13 @@ import io.github.linesql.core.model.DialectCandidate;
 import io.github.linesql.core.model.LineageResult;
 import io.github.linesql.core.model.ParseContext;
 import io.github.linesql.core.model.ParseOptions;
+import io.github.linesql.core.model.ParsedSql;
 import io.github.linesql.core.model.SqlDialect;
 import io.github.linesql.core.model.StatementType;
 import io.github.linesql.core.model.TableRef;
 import io.github.linesql.core.spi.DialectDetector;
 import io.github.linesql.core.spi.DialectParser;
+import io.github.linesql.core.spi.SplitDialectParser;
 import io.github.linesql.core.spi.StatementSplitter;
 import io.github.linesql.core.util.SqlTextNormalizer;
 
@@ -434,6 +436,34 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
             lineages.add(copy);
         }
         result.setColumnLineage(lineages);
+    }
+
+    public ParsedSql parseSyntax(String sql, SqlDialect dialect, ParseOptions options) {
+        DialectParser parser = parsers.get(dialect);
+        if (parser instanceof SplitDialectParser) {
+            return ((SplitDialectParser) parser).parseSyntax(sql, options);
+        }
+        List<Diagnostic> diagnostics = new ArrayList<>();
+        diagnostics.add(Diagnostic.error("SYNTAX_PARSER_NOT_REGISTERED",
+                "No independent syntax parser registered for dialect: " + dialect));
+        return new ParsedSql(dialect, sql, null, diagnostics);
+    }
+
+    public List<ParsedSql> parseScriptSyntax(String script, SqlDialect dialect, ParseOptions options) {
+        List<ParsedSql> parsed = new ArrayList<>();
+        for (String statement : splitScript(script, options, null)) {
+            parsed.add(parseSyntax(statement, dialect, options));
+        }
+        return parsed;
+    }
+
+    public LineageResult analyze(ParsedSql parsed, ParseOptions options, ParseContext context) {
+        DialectParser parser = parsers.get(parsed.getDialect());
+        if (parser instanceof SplitDialectParser) {
+            return ((SplitDialectParser) parser).analyze(parsed, options, context);
+        }
+        return LineageResult.error(parsed.getDialect(), "LINEAGE_ANALYZER_NOT_REGISTERED",
+                "No independent lineage analyzer registered for dialect: " + parsed.getDialect());
     }
 
     private List<String> splitScript(String script, ParseOptions options, DialectCandidate scriptCandidate) {

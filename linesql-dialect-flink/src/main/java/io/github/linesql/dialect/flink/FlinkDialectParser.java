@@ -5,7 +5,8 @@ import io.github.linesql.core.model.LineageResult;
 import io.github.linesql.core.model.ParseContext;
 import io.github.linesql.core.model.ParseOptions;
 import io.github.linesql.core.model.SqlDialect;
-import io.github.linesql.core.spi.DialectParser;
+import io.github.linesql.core.model.ParsedSql;
+import io.github.linesql.core.spi.SplitDialectParser;
 import io.github.linesql.dialect.flink.antlr.FlinkLineageLexer;
 import io.github.linesql.dialect.flink.antlr.FlinkParser;
 import org.antlr.v4.runtime.BaseErrorListener;
@@ -13,8 +14,9 @@ import org.antlr.v4.runtime.CharStreams;
 import org.antlr.v4.runtime.CommonTokenStream;
 import org.antlr.v4.runtime.RecognitionException;
 import org.antlr.v4.runtime.Recognizer;
+import java.util.Collections;
 
-public class FlinkDialectParser implements DialectParser {
+public class FlinkDialectParser implements SplitDialectParser {
 
     @Override
     public SqlDialect dialect() {
@@ -22,11 +24,7 @@ public class FlinkDialectParser implements DialectParser {
     }
 
     @Override
-    public LineageResult parse(String sql, ParseOptions options, ParseContext context) {
-        LineageResult result = new LineageResult();
-        result.setDialect(SqlDialect.FLINK);
-        result.setDialectConfidence(1.0d);
-
+    public ParsedSql parseSyntax(String sql, ParseOptions options) {
         CollectingErrorListener errorListener = new CollectingErrorListener();
         FlinkLineageLexer lexer = new FlinkLineageLexer(CharStreams.fromString(sql));
         lexer.removeErrorListeners();
@@ -38,9 +36,25 @@ public class FlinkDialectParser implements DialectParser {
 
         FlinkParser.SingleStatementContext statement = parser.singleStatement();
         if (errorListener.hasErrors() || parser.getNumberOfSyntaxErrors() > 0) {
-            result.getDiagnostics().add(Diagnostic.error("FLINK_PARSE_ERROR", errorListener.message()));
+            return new ParsedSql(dialect(), sql, null,
+                    Collections.singletonList(Diagnostic.error("FLINK_PARSE_ERROR", errorListener.message())));
+        }
+        return new ParsedSql(dialect(), sql, statement, Collections.emptyList());
+    }
+
+    @Override
+    public LineageResult analyze(ParsedSql parsed, ParseOptions options, ParseContext context) {
+        if (parsed.getDialect() != dialect()) {
+            throw new IllegalArgumentException("Parsed statement belongs to " + parsed.getDialect());
+        }
+        LineageResult result = new LineageResult();
+        result.setDialect(dialect());
+        result.setDialectConfidence(1.0d);
+        if (!parsed.isSuccess()) {
+            result.getDiagnostics().addAll(parsed.getDiagnostics());
             return result;
         }
+        FlinkParser.SingleStatementContext statement = (FlinkParser.SingleStatementContext) parsed.getSyntaxTree();
 
         FlinkLineageVisitor visitor = new FlinkLineageVisitor(result);
         visitor.setContext(context);
