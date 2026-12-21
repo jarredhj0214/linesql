@@ -1,6 +1,6 @@
 # LineSQL
 
-Turn messy production SQL into table and column lineage.
+Parse SQL and trace table and column lineage across nine dialects.
 
 [![Maven](https://github.com/jarredhj0214/linesql/actions/workflows/maven.yml/badge.svg)](https://github.com/jarredhj0214/linesql/actions/workflows/maven.yml)
 [![Maven Central](https://img.shields.io/maven-central/v/io.github.jarredhj0214/linesql-all.svg?label=Maven%20Central)](https://central.sonatype.com/artifact/io.github.jarredhj0214/linesql-all)
@@ -10,7 +10,7 @@ Turn messy production SQL into table and column lineage.
 
 LineSQL is a JVM-native, ANTLR4-based SQL lineage parser for real-world data platform SQL.
 
-It parses SQL from engines such as Spark, Hive, Flink, StarRocks, MySQL, Oracle, SQL Server, PostgreSQL, and OceanBase, then returns a unified model for table lineage, column lineage, clause-level column usage, and parser diagnostics.
+LineSQL 2.0 lets you inspect a SQL syntax tree and its diagnostics, analyze lineage from that tree, or run both steps in one call. All three workflows support Spark, Hive, Flink, StarRocks, MySQL, Oracle, SQL Server, PostgreSQL, and OceanBase.
 
 LineSQL is not a SQL execution engine, optimizer, or query planner. It is built for metadata platforms, data catalogs, governance systems, quality platforms, impact analysis, and lineage services that need practical SQL understanding inside JVM applications.
 
@@ -219,6 +219,33 @@ For smaller deployments, use `linesql-core` plus only the dialect modules you ne
 
 ## Quick Start
 
+### Parse SQL and analyze lineage separately
+
+Use `parseSyntax` with an explicit dialect to get a syntax tree and diagnostics. Pass the parsed statement to `analyze` when you need table and column lineage. You can reuse the same syntax tree with different `ParseContext` instances. Treat the tree as read-only.
+
+```java
+import io.github.linesql.core.LineSql;
+import io.github.linesql.core.model.LineageResult;
+import io.github.linesql.core.model.ParsedSql;
+import io.github.linesql.core.model.SqlDialect;
+
+ParsedSql parsed = LineSql.parseSyntax(
+    "insert into ads.user_ids (user_id) select id from ods.users",
+    SqlDialect.STARROCKS
+);
+
+if (parsed.isSuccess()) {
+    LineageResult lineage = LineSql.analyze(parsed);
+    System.out.println(lineage.getColumnLineage()); // ods.users.id -> ads.user_ids.user_id
+} else {
+    parsed.getDiagnostics().forEach(diagnostic -> System.err.println(diagnostic.getMessage()));
+}
+```
+
+For scripts, `parseScriptSyntax(script, dialect)` returns the parsed statements. Pass them to `analyzeScript(statements, context)` to analyze them in order, sharing temporary views and other session state.
+
+### Parse and analyze in one call
+
 Automatic dialect detection:
 
 ```java
@@ -374,7 +401,13 @@ Example JSON:
 
 ## CLI
 
-Build the CLI:
+[Download the LineSQL 2.0.0 CLI JAR](https://github.com/jarredhj0214/linesql/releases/download/v2.0.0/linesql-cli-2.0.0.jar) and run it with Java 8 or later.
+
+```bash
+java -jar linesql-cli-2.0.0.jar --dialect STARROCKS "select id from ods.users"
+```
+
+To build the CLI from source:
 
 ```bash
 ./scripts/mvn-jdk11 -q -pl linesql-cli -am package
