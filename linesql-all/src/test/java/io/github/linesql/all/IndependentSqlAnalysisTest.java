@@ -18,6 +18,20 @@ import static org.junit.Assert.assertTrue;
 
 public class IndependentSqlAnalysisTest {
     @Test
+    public void autodetectsStarRocksOrderedArrayAggregationWithColumnInterval() {
+        String sql = "WITH events AS (SELECT id, DATE_ADD(event_date, INTERVAL e.day_offset DAY) AS shifted_date "
+                + "FROM app.events e) SELECT ARRAY_AGG(id ORDER BY shifted_date) AS ids FROM events";
+        LineageResult result = LineSql.parse(sql);
+
+        assertEquals(SqlDialect.STARROCKS, result.getDialect());
+        assertEquals(new TableRef(null, "app", "events"), result.getInputTables().get(0));
+        assertEquals("ids", result.getColumnLineage().get(0).getTarget().getName());
+        assertTrue(result.getColumnLineage().get(0).getSources().stream()
+                .anyMatch(column -> "id".equals(column.getName())));
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+    }
+
+    @Test
     public void reportsUnclosedNestedBlockCommentInsteadOfEmptySql() {
         String sql = "/* report header \n/* section label */ SELECT id FROM app.events;";
         LineageResult auto = LineSql.parse(sql);

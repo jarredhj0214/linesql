@@ -110,6 +110,11 @@ public class SimpleDialectDetector implements DialectDetector {
     private static final String POSTGRES_NAME = "[\\p{L}_][\\p{L}\\p{N}_$]*";
     private static final String POSTGRES_RELATION =
             POSTGRES_NAME + "(?:\\s*\\.\\s*" + POSTGRES_NAME + ")*";
+    private static final Pattern ORDERED_ARRAY_AGG = Pattern.compile(
+            "\\barray_agg\\s*\\([^();]+\\border\\s+by\\b");
+    private static final Pattern MYSQL_STYLE_DATE_INTERVAL = Pattern.compile(
+            "\\b(?:date_add|date_sub|adddate|subdate)\\s*\\([^();,]+,\\s*interval\\s+"
+                    + POSTGRES_RELATION + "\\s+(?:year|quarter|month|week|day|hour|minute|second)\\s*\\)");
     private static final Pattern STARROCKS_RELATION_PARTITION_LIST = Pattern.compile(
             "\\b(?:from|join)\\s+" + POSTGRES_RELATION
                     + "\\s+partition\\s*\\(\\s*" + POSTGRES_NAME
@@ -1119,6 +1124,12 @@ public class SimpleDialectDetector implements DialectDetector {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.99, "StarRocks statement variable hint"));
         } else if (STARROCKS_RECURSION_SETTINGS.matcher(unquotedSyntax).find()) {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.99, "StarRocks recursive CTE settings"));
+        } else if (unquotedSyntax.contains("array_agg") && unquotedSyntax.contains("interval")
+                && ORDERED_ARRAY_AGG.matcher(unquotedSyntax).find()
+                && MYSQL_STYLE_DATE_INTERVAL.matcher(
+                        QUOTED_IDENTIFIER.matcher(relationSyntax).replaceAll("quoted_identifier")).find()) {
+            candidates.add(candidate(SqlDialect.STARROCKS, 0.99,
+                    "StarRocks ordered ARRAY_AGG with a MySQL-style date interval expression"));
         } else if (unquotedSyntax.contains("temporary") && unquotedSyntax.contains("partition")
                 && STARROCKS_TEMPORARY_PARTITION.matcher(
                         QUOTED_IDENTIFIER.matcher(relationSyntax).replaceAll("quoted_identifier")).find()) {

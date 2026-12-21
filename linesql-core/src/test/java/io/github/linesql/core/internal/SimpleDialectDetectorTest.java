@@ -15,6 +15,15 @@ public class SimpleDialectDetectorTest {
     private final SimpleDialectDetector detector = new SimpleDialectDetector();
 
     @Test
+    public void requiresBothActiveSignalsForStarRocksOrderedArrayAggregation() {
+        assertFalse(detector.detect("SELECT array_agg(id ORDER BY ts) FROM app.events").contains(SqlDialect.STARROCKS));
+        assertFalse(detector.detect("SELECT date_add(ts, interval e.n day) FROM app.events e "
+                + "/* array_agg(id order by ts) */").contains(SqlDialect.STARROCKS));
+        assertFalse(detector.detect("SELECT array_agg(id ORDER BY ts), 'date_add(ts, interval e.n day)' "
+                + "FROM app.events e").contains(SqlDialect.STARROCKS));
+    }
+
+    @Test
     public void detectsDialectWithLongQuotedTokens() {
         String payload = String.join("", Collections.nCopies(16000, "a"));
         String escapedQuotes = String.join("", Collections.nCopies(8000, "''"));
