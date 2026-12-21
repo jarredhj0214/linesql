@@ -3,7 +3,9 @@ package io.github.linesql.dialect.starrocks;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.linesql.core.LineSql;
+import io.github.linesql.core.internal.SimpleDialectDetector;
 import io.github.linesql.core.model.ColumnUsage;
+import io.github.linesql.core.model.DiagnosticSeverity;
 import io.github.linesql.core.model.LineageResult;
 import io.github.linesql.core.model.ParseContext;
 import io.github.linesql.core.model.ParseOptions;
@@ -29,6 +31,1055 @@ import static org.junit.Assert.assertTrue;
 
 public class StarRocksDialectParserTest {
     private final StarRocksDialectParser parser = new StarRocksDialectParser();
+
+    @Test
+    public void exportModesPreserveSelectedColumnOrderAndMetadataScopes() {
+        for (String mode : list("SYNC", "ASYNC")) {
+            LineageResult exported = parser.parse(
+                    "EXPORT TABLE sales.orders PARTITION (p1) (amount,id) TO 's3://bucket/export/' "
+                            + "WITH " + mode + " MODE PROPERTIES ('column_separator'=',') WITH BROKER broker1",
+                    ParseOptions.defaults(), new ParseContext());
+            assertTrue(exported.getDiagnostics().toString(), exported.getDiagnostics().isEmpty());
+            assertEquals(list("sales.orders"), tableNames(exported.getInputTables()));
+            assertTrue(exported.getOutputTables().isEmpty());
+            assertColumnLineage(list("amount <- sales.orders.amount", "id <- sales.orders.id"), exported);
+        }
+
+        List<LineageResult> results = LineSql.parseScript(
+                "SHOW EXPORT IN sales WHERE queryid='id' ORDER BY state LIMIT 1;"
+                        + "CANCEL EXPORT IN sales WHERE queryid='id';",
+                SqlDialect.STARROCKS);
+        assertEquals(2, results.size());
+        for (LineageResult result : results) {
+            assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+            assertTrue(result.getInputTables().isEmpty());
+            assertTrue(result.getColumnLineage().isEmpty());
+            assertTrue(result.getColumnUsages().stream().map(StarRocksDialectParserTest::columnUsageName)
+                    .anyMatch("READ_METADATA:queryid"::equals));
+        }
+    }
+
+    @Test
+    public void insertTargetListUsesExpandedProjectionPositions() {
+        LineageResult result = parser.parse(
+                "INSERT INTO ads.result (order_id, price, flag, fee_total) WITH LABEL insert_batch "
+                        + "SELECT q.* EXCLUDE (fee), 7, q.fee * 2 "
+                        + "FROM (SELECT id, fee, amount FROM sales.orders) q",
+                ParseOptions.defaults(), new ParseContext());
+
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertEquals(list("sales.orders"), tableNames(result.getInputTables()));
+        assertEquals(list("ads.result"), tableNames(result.getOutputTables()));
+        assertColumnLineage(list("ads.result.order_id <- sales.orders.id",
+                "ads.result.price <- sales.orders.amount", "ads.result.flag <- ",
+                "ads.result.fee_total <- sales.orders.fee"), result);
+    }
+
+    @Test
+    public void recordsBothSidesOfConditionalInsertComparison() {
+        LineageResult result = parser.parse(
+                "INSERT INTO ads.current_orders (id, price, ver) PROPERTIES ('merge_condition'='ver') "
+                        + "SELECT id, amount, received_version FROM sales.orders",
+                ParseOptions.defaults(), new ParseContext());
+
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertColumnLineage(list("ads.current_orders.id <- sales.orders.id",
+                "ads.current_orders.price <- sales.orders.amount",
+                "ads.current_orders.ver <- sales.orders.received_version"), result);
+        assertEquals(list("MERGE_WHEN:ads.current_orders.ver", "MERGE_WHEN:sales.orders.received_version"),
+                result.getColumnUsages().stream()
+                        .map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList()));
+    }
+
+    @Test
+    public void insertLabelsCanFollowByNameOrPrecedeAValuesColumnList() {
+        LineageResult byName = parser.parse(
+                "INSERT INTO ads.result BY NAME WITH LABEL insert_batch "
+                        + "SELECT amount AS price, id AS order_id FROM sales.orders",
+                ParseOptions.defaults(), new ParseContext());
+        assertTrue(byName.getDiagnostics().toString(), byName.getDiagnostics().isEmpty());
+        assertColumnLineage(list("ads.result.price <- sales.orders.amount",
+                "ads.result.order_id <- sales.orders.id"), byName);
+
+        LineageResult values = parser.parse(
+                "INSERT INTO ads.result WITH LABEL defaults_batch (order_id, price) VALUES (1, DEFAULT)",
+                ParseOptions.defaults(), new ParseContext());
+        assertTrue(values.getDiagnostics().toString(), values.getDiagnostics().isEmpty());
+        assertEquals(list("ads.result"), tableNames(values.getOutputTables()));
+        assertTrue(values.getInputTables().isEmpty());
+        assertTrue(values.getColumnLineage().isEmpty());
+    }
+
+    @Test
+    public void ctasAndViewColumnsMapWildcardOutputsByExpandedPosition() {
+        String query = "SELECT q.*, 7, q.amount * 2 FROM (SELECT id, amount FROM sales.orders) q";
+        List<LineageResult> results = LineSql.parseScript(
+                "CREATE TABLE ads.t (order_id, price, flag, total) AS " + query + ";"
+                        + "CREATE VIEW ads.v (order_id, price, flag, total) AS " + query + ";"
+                        + "ALTER VIEW ads.v (new_id, new_price, flag, total) AS " + query + ";"
+                        + "SELECT * FROM ads.v;",
+                SqlDialect.STARROCKS);
+        assertEquals(4, results.size());
+        for (LineageResult result : results) {
+            assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        }
+        assertColumnLineage(list("ads.t.order_id <- sales.orders.id", "ads.t.price <- sales.orders.amount",
+                "ads.t.flag <- ", "ads.t.total <- sales.orders.amount"), results.get(0));
+        assertColumnLineage(list("ads.v.order_id <- sales.orders.id", "ads.v.price <- sales.orders.amount",
+                "ads.v.flag <- ", "ads.v.total <- sales.orders.amount"), results.get(1));
+        assertColumnLineage(list("new_id <- sales.orders.id", "new_price <- sales.orders.amount",
+                "flag <- ", "total <- sales.orders.amount"), results.get(3));
+    }
+
+    @Test
+    public void cteUpdateAndDeleteResolveSourceAndTargetDependencies() {
+        List<LineageResult> results = LineSql.parseScript(
+                "WITH src AS (SELECT order_id AS id, amount AS price FROM sales.incoming) "
+                        + "UPDATE sales.current_orders SET price=src.price FROM src "
+                        + "WHERE current_orders.id=src.id;"
+                        + "WITH src AS (SELECT order_id AS id FROM sales.incoming) "
+                        + "DELETE FROM sales.current_orders USING src WHERE current_orders.id=src.id;",
+                SqlDialect.STARROCKS);
+
+        assertEquals(2, results.size());
+        for (LineageResult result : results) {
+            assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+            assertEquals(list("sales.incoming", "sales.current_orders"), tableNames(result.getInputTables()));
+            assertEquals(list("sales.current_orders"), tableNames(result.getOutputTables()));
+            assertEquals(list("WHERE:sales.current_orders.id", "WHERE:sales.incoming.order_id"),
+                    result.getColumnUsages().stream()
+                            .map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList()));
+        }
+        assertColumnLineage(list("sales.current_orders.price <- sales.incoming.amount"), results.get(0));
+        assertTrue(results.get(1).getColumnLineage().isEmpty());
+    }
+
+    @Test
+    public void scriptKeepsKnownRelationsAfterCreateIfNotExists() {
+        List<LineageResult> results = LineSql.parseScript(
+                "CREATE TABLE sales.t (id INT, price INT) DUPLICATE KEY(id);"
+                        + "CREATE TABLE IF NOT EXISTS sales.t (other INT);"
+                        + "CREATE TABLE IF NOT EXISTS sales.t AS SELECT other FROM sales.orders;"
+                        + "SELECT * FROM sales.t;"
+                        + "CREATE VIEW sales.v (price COMMENT 'column comment') COMMENT 'view comment' "
+                        + "SECURITY NONE AS SELECT price FROM sales.t;"
+                        + "CREATE VIEW IF NOT EXISTS sales.v AS SELECT other FROM sales.orders;"
+                        + "SELECT * FROM sales.v;"
+                        + "CREATE OR REPLACE VIEW sales.v AS SELECT other FROM sales.orders;"
+                        + "SELECT * FROM sales.v;",
+                SqlDialect.STARROCKS);
+
+        assertEquals(9, results.size());
+        for (LineageResult result : results) {
+            assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        }
+        assertColumnLineage(list("id <- sales.t.id", "price <- sales.t.price"), results.get(3));
+        assertColumnLineage(list("price <- sales.t.price"), results.get(6));
+        assertColumnLineage(list("other <- sales.orders.other"), results.get(8));
+    }
+
+    @Test
+    public void createTableLikeCopiesShapeAndGeneratedDefinitionsOntoTheNewPhysicalTable() {
+        List<LineageResult> results = LineSql.parseScript(
+                "CREATE TABLE sales.template (id INT, amount INT, doubled BIGINT AS (amount * 2)) DUPLICATE KEY(id);"
+                        + "CREATE TABLE sales.clone LIKE sales.template;"
+                        + "SELECT * FROM sales.clone;"
+                        + "CREATE TABLE sales.stage AS SELECT id, amount FROM sales.orders;"
+                        + "CREATE TABLE sales.empty_clone LIKE sales.stage;"
+                        + "SELECT * FROM sales.empty_clone;",
+                SqlDialect.STARROCKS);
+
+        assertEquals(6, results.size());
+        for (LineageResult result : results) {
+            assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        }
+        assertEquals(list("sales.template"), tableNames(results.get(1).getInputTables()));
+        assertColumnLineage(list("id <- sales.clone.id", "amount <- sales.clone.amount",
+                "doubled <- sales.clone.amount"), results.get(2));
+        assertEquals(list("sales.empty_clone"), tableNames(results.get(5).getInputTables()));
+        assertColumnLineage(list("id <- sales.empty_clone.id", "amount <- sales.empty_clone.amount"), results.get(5));
+    }
+
+    @Test
+    public void scriptPreservesGeneratedExpressionSourcesAfterCreateAndAlter() {
+        List<LineageResult> results = LineSql.parseScript(
+                "CREATE TABLE sales.generated (id INT, amount INT, doubled BIGINT NULL AS (amount * 2)) "
+                        + "DUPLICATE KEY(id);"
+                        + "ALTER TABLE sales.generated ADD COLUMN tripled BIGINT NULL AS (amount * 3);"
+                        + "SELECT id,doubled,tripled FROM sales.generated ORDER BY 2,3;",
+                SqlDialect.STARROCKS);
+
+        assertEquals(3, results.size());
+        for (LineageResult result : results) {
+            assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        }
+        assertColumnLineage(list("id <- sales.generated.id", "doubled <- sales.generated.amount",
+                "tripled <- sales.generated.amount"), results.get(2));
+        assertEquals(list("ORDER_BY:sales.generated.amount"), results.get(2).getColumnUsages().stream()
+                .map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList()));
+    }
+
+    @Test
+    public void scriptTracksBatchAddsAndModifiedPositionsForWildcardLineage() {
+        List<LineageResult> results = LineSql.parseScript(
+                "CREATE TABLE sales.t AS SELECT id, price FROM sales.orders;"
+                        + "ALTER TABLE sales.t ADD COLUMN (tax INT DEFAULT '4', fee INT DEFAULT '5');"
+                        + "ALTER TABLE sales.t ADD COLUMN IF NOT EXISTS price INT;"
+                        + "ALTER TABLE sales.t MODIFY COLUMN price INT AFTER fee;"
+                        + "SELECT * FROM sales.t ORDER BY 2,4;",
+                SqlDialect.STARROCKS);
+
+        assertEquals(5, results.size());
+        for (LineageResult result : results) {
+            assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        }
+        assertColumnLineage(list("id <- sales.orders.id", "tax <- sales.t.tax", "fee <- sales.t.fee",
+                "price <- sales.orders.price"), results.get(4));
+        assertEquals(list("ORDER_BY:sales.t.tax", "ORDER_BY:sales.orders.price"),
+                results.get(4).getColumnUsages().stream()
+                        .map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList()));
+    }
+
+    @Test
+    public void scriptTracksAddedColumnPositionForLaterWildcardSorting() {
+        List<LineageResult> results = LineSql.parseScript(
+                "CREATE TABLE sales.t (id BIGINT, tax BIGINT) DUPLICATE KEY(id);"
+                        + "ALTER TABLE sales.t ADD COLUMN fee BIGINT DEFAULT '8' AFTER id;"
+                        + "SELECT * FROM sales.t ORDER BY 2;",
+                SqlDialect.STARROCKS);
+
+        assertEquals(3, results.size());
+        assertTrue(results.get(2).getDiagnostics().toString(), results.get(2).getDiagnostics().isEmpty());
+        assertColumnLineage(list("id <- sales.t.id", "fee <- sales.t.fee", "tax <- sales.t.tax"), results.get(2));
+        assertEquals(list("ORDER_BY:sales.t.fee"), results.get(2).getColumnUsages().stream()
+                .map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList()));
+    }
+
+    @Test
+    public void nestedFieldChangesKeepTheOwningPhysicalColumn() {
+        for (String change : list("ADD FIELD c2.[*].v2 STRING AFTER v1",
+                "ADD FIELD c2.[*].v2 MAP<VARCHAR, INT> FIRST",
+                "DROP FIELD c2.[*].v1")) {
+            LineageResult result = parser.parse(
+                    "ALTER TABLE iceberg.sales.orders MODIFY COLUMN fx " + change,
+                    ParseOptions.defaults(), new ParseContext());
+
+            assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+            assertEquals(list("iceberg.sales.orders"), tableNames(result.getOutputTables()));
+            assertEquals(list("TABLE_MODEL:iceberg.sales.orders.fx"), result.getColumnUsages().stream()
+                    .map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList()));
+        }
+    }
+
+    @Test
+    public void icebergPartitionSpecEvolutionTracksTransformSourceColumns() {
+        List<String> clauses = list("ADD PARTITION COLUMN day(ts), bucket(id, 4)",
+                "DROP PARTITION COLUMN day(ts)", "REPLACE PARTITION COLUMN day(ts) WITH bucket(id, 4)");
+        List<List<String>> expected = java.util.Arrays.asList(
+                list("TABLE_MODEL:iceberg.sales.orders.ts", "TABLE_MODEL:iceberg.sales.orders.id"),
+                list("TABLE_MODEL:iceberg.sales.orders.ts"),
+                list("TABLE_MODEL:iceberg.sales.orders.ts", "TABLE_MODEL:iceberg.sales.orders.id"));
+        for (int i = 0; i < clauses.size(); i++) {
+            LineageResult result = parser.parse("ALTER TABLE iceberg.sales.orders " + clauses.get(i),
+                    ParseOptions.defaults(), new ParseContext());
+
+            assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+            assertEquals(StatementType.ALTER_TABLE, result.getStatementType());
+            assertEquals(list("iceberg.sales.orders"), tableNames(result.getOutputTables()));
+            assertEquals(expected.get(i), result.getColumnUsages().stream()
+                    .map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList()));
+        }
+    }
+
+    @Test
+    public void subsequentStatementsUseRenamedAndRemainingColumns() {
+        List<LineageResult> results = LineSql.parseScript(
+                "CREATE TABLE sales.t (id BIGINT, fee BIGINT, tax BIGINT) DUPLICATE KEY(id);"
+                        + "ALTER TABLE sales.t RENAME COLUMN fee TO charge;"
+                        + "ALTER TABLE sales.t DROP COLUMN tax;"
+                        + "SELECT * FROM sales.t ORDER BY 2;",
+                SqlDialect.STARROCKS);
+
+        assertEquals(4, results.size());
+        for (LineageResult result : results) {
+            assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        }
+        assertColumnLineage(list("id <- sales.t.id", "charge <- sales.t.charge"), results.get(3));
+        assertEquals(list("ORDER_BY:sales.t.charge"), results.get(3).getColumnUsages().stream()
+                .map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList()));
+    }
+
+    @Test
+    public void columnRenameRetainsCtasUpstreamColumn() {
+        List<LineageResult> results = LineSql.parseScript(
+                "CREATE TABLE sales.t AS SELECT fee FROM sales.orders;"
+                        + "ALTER TABLE sales.t RENAME COLUMN fee TO charge;"
+                        + "SELECT * FROM sales.t;",
+                SqlDialect.STARROCKS);
+
+        assertEquals(3, results.size());
+        assertColumnLineage(list("charge <- sales.orders.fee"), results.get(2));
+    }
+
+    @Test
+    public void scriptExchangesSchemasWhenTablesAreSwapped() {
+        List<LineageResult> results = LineSql.parseScript(
+                "CREATE TABLE sales.a (id BIGINT, fee BIGINT) DUPLICATE KEY(id);"
+                        + "CREATE TABLE sales.b (id BIGINT, tax BIGINT) DUPLICATE KEY(id);"
+                        + "ALTER TABLE sales.a SWAP WITH b;"
+                        + "SELECT * FROM sales.a ORDER BY 2;"
+                        + "SELECT * FROM sales.b ORDER BY 2;",
+                SqlDialect.STARROCKS);
+
+        assertEquals(5, results.size());
+        assertColumnLineage(list("id <- sales.a.id", "tax <- sales.a.tax"), results.get(3));
+        assertColumnLineage(list("id <- sales.b.id", "fee <- sales.b.fee"), results.get(4));
+        assertEquals(list("ORDER_BY:sales.a.tax"), results.get(3).getColumnUsages().stream()
+                .map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList()));
+        assertEquals(list("ORDER_BY:sales.b.fee"), results.get(4).getColumnUsages().stream()
+                .map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList()));
+    }
+
+    @Test
+    public void scriptRebindsRenamedTableSchemasAndForgetsDroppedTables() {
+        List<LineageResult> results = LineSql.parseScript(
+                "CREATE TABLE sales.t (id BIGINT, fee BIGINT) DUPLICATE KEY(id);"
+                        + "ALTER TABLE sales.t RENAME renamed;"
+                        + "SELECT * FROM sales.renamed ORDER BY 2;"
+                        + "DROP TABLE sales.renamed;"
+                        + "SELECT * FROM sales.renamed;",
+                SqlDialect.STARROCKS);
+
+        assertEquals(5, results.size());
+        for (LineageResult result : results) {
+            assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        }
+        assertColumnLineage(list("id <- sales.renamed.id", "fee <- sales.renamed.fee"), results.get(2));
+        assertEquals(list("ORDER_BY:sales.renamed.fee"), results.get(2).getColumnUsages().stream()
+                .map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList()));
+        assertColumnLineage(list("* <- sales.renamed.*"), results.get(4));
+    }
+
+    @Test
+    public void scriptPreservesCtasUpstreamSourcesWhenRenamingTheTarget() {
+        List<LineageResult> results = LineSql.parseScript(
+                "CREATE TABLE sales.stage AS SELECT id, amount FROM sales.orders WHERE paid = 1;"
+                        + "ALTER TABLE sales.stage RENAME published;"
+                        + "SELECT * FROM sales.published;",
+                SqlDialect.STARROCKS);
+
+        assertEquals(3, results.size());
+        assertTrue(results.get(2).getDiagnostics().toString(), results.get(2).getDiagnostics().isEmpty());
+        assertColumnLineage(list("id <- sales.orders.id", "amount <- sales.orders.amount"), results.get(2));
+    }
+
+    @Test
+    public void tracksViewDefinitionChangesAcrossAStarRocksScript() {
+        List<LineageResult> results = LineSql.parseScript(
+                "CREATE VIEW sales.v AS SELECT id AS key_id FROM sales.orders;"
+                        + "ALTER VIEW sales.v SET SECURITY INVOKER;"
+                        + "SELECT key_id FROM sales.v;"
+                        + "ALTER VIEW sales.v MODIFY DIALECT STARROCKS SELECT order_id AS key_id FROM sales.events;"
+                        + "SELECT key_id FROM sales.v;"
+                        + "DROP VIEW sales.v;"
+                        + "SELECT key_id FROM sales.v;",
+                SqlDialect.STARROCKS);
+
+        assertEquals(7, results.size());
+        for (LineageResult result : results) {
+            assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        }
+        assertColumnLineage(list("key_id <- sales.orders.id"), results.get(2));
+        assertColumnLineage(list("key_id <- sales.events.order_id"), results.get(4));
+        assertColumnLineage(list("key_id <- sales.v.key_id"), results.get(6));
+    }
+
+    @Test
+    public void viewOptionsTrackTheChangedViewAndKeepDialectRewriteLineage() {
+        for (String options : list("SET SECURITY INVOKER", "SET SECURITY NONE",
+                "SET PROPERTIES ('comment'='test')")) {
+            LineageResult result = parser.parse(
+                    "ALTER VIEW sales.order_view " + options, ParseOptions.defaults(), new ParseContext());
+
+            assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+            assertEquals(StatementType.ALTER_VIEW, result.getStatementType());
+            assertTrue(result.getInputTables().isEmpty());
+            assertEquals(list("sales.order_view"), tableNames(result.getOutputTables()));
+            assertTrue(result.getColumnLineage().isEmpty());
+        }
+        for (String command : list("ALTER VIEW sales.order_view ADD DIALECT STARROCKS",
+                "ALTER VIEW sales.order_view MODIFY DIALECT STARROCKS",
+                "CREATE VIEW sales.order_view SECURITY INVOKER PROPERTIES ('comment'='test') AS")) {
+            LineageResult result = parser.parse(command + " SELECT id AS order_id FROM sales.orders",
+                    ParseOptions.defaults(), new ParseContext());
+
+            assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+            assertEquals(list("sales.orders"), tableNames(result.getInputTables()));
+            assertEquals(list("sales.order_view"), tableNames(result.getOutputTables()));
+            assertColumnLineage(list("sales.order_view.order_id <- sales.orders.id"), result);
+        }
+    }
+
+    @Test
+    public void warnsAboutFilesSchemaOutsideTheReadPathAndKeepsUnloadDependencies() {
+        LineageResult desc = parser.parse(
+                "DESC FILES('path'='s3://bucket/orders.csv', 'format'='csv', 'schema'='id INT')",
+                ParseOptions.defaults(), new ParseContext());
+        LineageResult unload = parser.parse(
+                "INSERT INTO FILES('path'='s3://bucket/out/', 'format'='parquet', 'schema'='id INT') "
+                        + "SELECT id FROM sales.orders",
+                ParseOptions.defaults(), new ParseContext());
+
+        assertEquals(StatementType.READ_METADATA, desc.getStatementType());
+        assertEquals(StatementType.INSERT, unload.getStatementType());
+        for (LineageResult result : java.util.Arrays.asList(desc, unload)) {
+            assertEquals(1, result.getDiagnostics().size());
+            assertEquals("STARROCKS_FILES_SCHEMA_UNSUPPORTED", result.getDiagnostics().get(0).getCode());
+            assertEquals(DiagnosticSeverity.WARNING,
+                    result.getDiagnostics().get(0).getSeverity());
+        }
+        assertEquals(list("sales.orders"), tableNames(unload.getInputTables()));
+        assertColumnLineage(list("id <- sales.orders.id"), unload);
+    }
+
+    @Test
+    public void filesListingUsesFixedMetadataSchemaInsteadOfTheDataSchema() {
+        LineageResult result = parser.parse(
+                "SELECT * FROM FILES('path'='s3://bucket/orders', 'schema'='amount BIGINT', "
+                        + "'list_files_only'=true) ORDER BY 2",
+                ParseOptions.defaults(), new ParseContext());
+
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertTrue(result.getInputTables().isEmpty());
+        assertColumnLineage(list("PATH <- $files1.PATH", "SIZE <- $files1.SIZE",
+                "IS_DIR <- $files1.IS_DIR", "MODIFICATION_TIME <- $files1.MODIFICATION_TIME"), result);
+        assertEquals(list("ORDER_BY:$files1.SIZE"), result.getColumnUsages().stream()
+                .map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList()));
+    }
+
+    @Test
+    public void filesSchemaExpandsNestedTypesAndResolvesSortPositions() {
+        LineageResult result = parser.parse(
+                "SELECT * FROM FILES('path'='s3://bucket/orders', 'format'='parquet', "
+                        + "'schema'='id BIGINT, `net fee` DECIMAL(10,2), attrs MAP<VARCHAR, ARRAY<INT>>') ORDER BY 2",
+                ParseOptions.defaults(), new ParseContext());
+
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertTrue(result.getInputTables().isEmpty());
+        assertColumnLineage(list("id <- $files1.id", "net fee <- $files1.net fee", "attrs <- $files1.attrs"), result);
+        assertEquals(list("ORDER_BY:$files1.net fee"), result.getColumnUsages().stream()
+                .map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList()));
+    }
+
+    @Test
+    public void filesPathColumnsFollowTheExplicitFileSchema() {
+        LineageResult result = parser.parse(
+                "SELECT * FROM FILES('path'='s3://bucket/dt=20261218/region=cn/file.csv', 'format'='csv', "
+                        + "'schema'='id BIGINT, amount BIGINT', 'columns_from_path'='dt,region') ORDER BY 4",
+                ParseOptions.defaults(), new ParseContext());
+
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertColumnLineage(list("id <- $files1.id", "amount <- $files1.amount",
+                "dt <- $files1.dt", "region <- $files1.region"), result);
+        assertEquals(list("ORDER_BY:$files1.region"), result.getColumnUsages().stream()
+                .map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList()));
+    }
+
+    @Test
+    public void filesSchemaFallsBackToSymbolicColumnsWhenTheOutputShapeIsUncertain() {
+        for (String properties : list("'schema'='id BIGINT, broken', 'format'='csv'",
+                "'schema'='id BIGINT', 'columns_from_path'='id', 'format'='parquet'")) {
+            LineageResult result = parser.parse(
+                    "SELECT * FROM FILES('path'='s3://bucket/orders', " + properties + ") ORDER BY 1",
+                    ParseOptions.defaults(), new ParseContext());
+
+            assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+            assertColumnLineage(list("* <- $files1.*"), result);
+            assertTrue(result.getColumnUsages().isEmpty());
+        }
+    }
+
+    @Test
+    public void resolvesFilesFieldsWithoutAnExplicitAliasColumnList() {
+        LineageResult result = parser.parse(
+                "SELECT f.id, f.amount FROM FILES('path' = 's3://bucket/orders.csv', 'format' = 'csv') f "
+                        + "WHERE f.amount > 0",
+                ParseOptions.defaults(), new ParseContext());
+
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertTrue(result.getInputTables().isEmpty());
+        assertColumnLineage(list("id <- $files1.id", "amount <- $files1.amount"), result);
+        assertEquals(list("WHERE:$files1.amount"), result.getColumnUsages().stream()
+                .map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList()));
+    }
+
+    @Test
+    public void brokerLoadOptionsKeepFileColumnsAndFilterLineage() {
+        LineageResult result = parser.parse(
+                "LOAD LABEL sales.import_orders (DATA INFILE ('s3://bucket/orders.csv') INTO TABLE sales.orders "
+                        + "PARTITIONS ('p1') FORMAT AS CSV (skip_header=1 trim_space=true enclose='|') "
+                        + "(id, raw_amount) SET (amount = CAST(raw_amount AS BIGINT)) WHERE id > 0) WITH BROKER",
+                ParseOptions.defaults(), new ParseContext());
+
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertTrue(result.getInputTables().isEmpty());
+        assertEquals(StatementType.LOAD_DATA, result.getStatementType());
+        assertEquals(list("sales.orders"), tableNames(result.getOutputTables()));
+        assertColumnLineage(list("sales.orders.id <- $load1.id", "sales.orders.raw_amount <- $load1.raw_amount",
+                "sales.orders.amount <- $load1.raw_amount"), result);
+        assertEquals(list("WHERE:$load1.id"), result.getColumnUsages().stream()
+                .map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList()));
+    }
+
+    @Test
+    public void expandsOnlyDeclaredUnnestColumnsForSortPositions() {
+        LineageResult result = parser.parse(
+                "SELECT u.* FROM sales.orders o, TABLE(UNNEST(o.skus,o.quantities)) AS u(sku,qty) ORDER BY 2",
+                ParseOptions.defaults(), new ParseContext());
+
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertColumnLineage(list("sku <- sales.orders.skus", "qty <- sales.orders.quantities"), result);
+        assertEquals(list("ORDER_BY:sales.orders.quantities"), result.getColumnUsages().stream()
+                .map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList()));
+    }
+
+    @Test
+    public void constantUnnestDoesNotCreateExternalColumnDependencies() {
+        LineageResult result = parser.parse(
+                "SELECT u.* FROM TABLE(UNNEST([1,2], [3,4])) AS u(x,y) ORDER BY ALL",
+                ParseOptions.defaults(), new ParseContext());
+
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertTrue(result.getInputTables().isEmpty());
+        assertColumnLineage(list("x <- ", "y <- "), result);
+        assertTrue(result.getColumnUsages().isEmpty());
+    }
+
+    @Test
+    public void resolvesQualifiedFunctionArgumentsWithoutInventingTables() {
+        LineageResult result = parser.parse(
+                "SELECT util.normalize(o.note) AS label, u.token FROM sales.orders o, "
+                        + "LATERAL util.tokenize(o.note, o.locale) AS u(token)",
+                ParseOptions.defaults(), new ParseContext());
+
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertEquals(list("sales.orders"), tableNames(result.getInputTables()));
+        assertColumnLineage(list("label <- sales.orders.note", "token <- sales.orders.note, sales.orders.locale"),
+                result);
+    }
+
+    @Test
+    public void parsesSystemVariablesWithoutCreatingPhysicalColumnDependencies() {
+        LineageResult result = parser.parse(
+                "SELECT id, @@session.query_timeout AS timeout, @@global.time_zone AS tz FROM sales.orders "
+                        + "WHERE amount > @@query_timeout",
+                ParseOptions.defaults(), new ParseContext());
+        LineageResult set = parser.parse("SET @@session.query_timeout = 60",
+                ParseOptions.defaults(), new ParseContext());
+
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertColumnLineage(list("id <- sales.orders.id", "timeout <- ", "tz <- "), result);
+        assertEquals(list("WHERE:sales.orders.amount"), result.getColumnUsages().stream()
+                .map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList()));
+        assertTrue(set.getDiagnostics().toString(), set.getDiagnostics().isEmpty());
+        assertEquals(StatementType.CONTROL, set.getStatementType());
+    }
+
+    @Test
+    public void distinguishesBareSessionValuesFromQualifiedColumns() {
+        LineageResult result = parser.parse(
+                "SELECT CURRENT_DATE AS today, LOCALTIMESTAMP AS local_ts, CURRENT_USER AS owner, "
+                        + "o.current_date AS source_day, o.`current_timestamp` AS source_ts "
+                        + "FROM sales.orders o WHERE o.created_at < CURRENT_TIMESTAMP",
+                ParseOptions.defaults(), new ParseContext());
+
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertColumnLineage(list("today <- ", "local_ts <- ", "owner <- ",
+                "source_day <- sales.orders.current_date", "source_ts <- sales.orders.current_timestamp"), result);
+        assertEquals(list("WHERE:sales.orders.created_at"), result.getColumnUsages().stream()
+                .map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList()));
+    }
+
+    @Test
+    public void extractsDatetimeFunctionLineageWithoutTreatingUnitsAsColumns() {
+        LineageResult result = parser.parse(
+                "SELECT EXTRACT(YEAR FROM o.created_at) AS yr, "
+                        + "TIMESTAMPADD(DAY, o.lead_time, o.created_at) AS due, "
+                        + "TIMESTAMPDIFF(SECOND, o.created_at, o.closed_at) AS elapsed "
+                        + "FROM sales.orders o WHERE EXTRACT(MONTH FROM o.created_at) = 12",
+                ParseOptions.defaults(), new ParseContext());
+
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertColumnLineage(list("yr <- sales.orders.created_at",
+                "due <- sales.orders.lead_time, sales.orders.created_at",
+                "elapsed <- sales.orders.created_at, sales.orders.closed_at"), result);
+        assertEquals(list("WHERE:sales.orders.created_at"), result.getColumnUsages().stream()
+                .map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList()));
+    }
+
+    @Test
+    public void resolvesPivotValueAliasesAndCountStarFromThePivotKey() {
+        LineageResult result = parser.parse(
+                "SELECT first_c, first_s, `2_c` FROM sales.orders "
+                        + "PIVOT (COUNT(*) AS c, SUM(amount) AS s FOR status IN (1 AS first, 2))",
+                ParseOptions.defaults(), new ParseContext());
+
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertEquals(list("sales.orders"), tableNames(result.getInputTables()));
+        assertColumnLineage(list("first_c <- sales.orders.status", "first_s <- sales.orders.amount",
+                "2_c <- sales.orders.status"), result);
+    }
+
+    @Test
+    public void resolvesEngineGeneratedPivotNamesForSimpleUnaliasedAggregates() {
+        LineageResult result = parser.parse(
+                "SELECT `first_count(*)`, `first_sum(sales.o.amount)`, `first_avg(DISTINCT sales.o.amount)` "
+                        + "FROM sales.orders o PIVOT (COUNT(*), SUM(o.amount), AVG(DISTINCT amount) "
+                        + "FOR status IN (1 AS first))",
+                ParseOptions.defaults(), new ParseContext());
+
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertColumnLineage(list("first_count(*) <- sales.orders.status", "first_sum(sales.o.amount) <- sales.orders.amount",
+                "first_avg(DISTINCT sales.o.amount) <- sales.orders.amount"), result);
+    }
+
+    @Test
+    public void skewHintPreservesProjectionAndJoinPredicateLineage() {
+        LineageResult result = parser.parse(
+                "SELECT o.amount, p.discount FROM sales.orders o JOIN [skew|o.id(1,-2)] sales.promos p "
+                        + "ON o.id=p.order_id WHERE p.enabled=TRUE",
+                ParseOptions.defaults(), new ParseContext());
+
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertEquals(list("sales.orders", "sales.promos"), tableNames(result.getInputTables()));
+        assertColumnLineage(list("amount <- sales.orders.amount", "discount <- sales.promos.discount"), result);
+        assertEquals(list("JOIN_ON:sales.orders.id", "JOIN_ON:sales.promos.order_id", "WHERE:sales.promos.enabled"),
+                result.getColumnUsages().stream().map(StarRocksDialectParserTest::columnUsageName)
+                        .collect(Collectors.toList()));
+    }
+
+    @Test
+    public void crossWithoutJoinKeepsBothSources() {
+        LineageResult result = parser.parse(
+                "SELECT o.id, p.discount FROM sales.orders o CROSS sales.promos p",
+                ParseOptions.defaults(), new ParseContext());
+
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertEquals(list("sales.orders", "sales.promos"), tableNames(result.getInputTables()));
+        assertColumnLineage(list("id <- sales.orders.id", "discount <- sales.promos.discount"), result);
+    }
+
+    @Test
+    public void explainsDmlWithoutDroppingThePlannedDependencies() {
+        LineageResult update = parser.parse(
+                "EXPLAIN UPDATE sales.current_orders SET amount = amount + fee WHERE id = 1",
+                ParseOptions.defaults(), new ParseContext());
+        LineageResult delete = parser.parse(
+                "EXPLAIN DELETE FROM sales.current_orders WHERE id = 1",
+                ParseOptions.defaults(), new ParseContext());
+
+        for (LineageResult result : java.util.Arrays.asList(update, delete)) {
+            assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+            assertEquals(StatementType.READ_METADATA, result.getStatementType());
+            assertEquals(list("sales.current_orders"), tableNames(result.getInputTables()));
+            assertEquals(list("sales.current_orders"), tableNames(result.getOutputTables()));
+            assertEquals(list("WHERE:sales.current_orders.id"), result.getColumnUsages().stream()
+                    .map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList()));
+        }
+        assertColumnLineage(list("sales.current_orders.amount <- sales.current_orders.amount, sales.current_orders.fee"),
+                update);
+    }
+
+    @Test
+    public void explainsSchedulerAndDescribeQueryWithoutHidingDescribeTable() {
+        for (String command : list("EXPLAIN SCHEDULER", "DESCRIBE", "DESC")) {
+            LineageResult result = parser.parse(command + " SELECT id FROM sales.orders",
+                    ParseOptions.defaults(), new ParseContext());
+
+            assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+            assertEquals(StatementType.READ_METADATA, result.getStatementType());
+            assertColumnLineage(list("id <- sales.orders.id"), result);
+        }
+        LineageResult table = parser.parse("DESC sales.orders", ParseOptions.defaults(), new ParseContext());
+        assertTrue(table.getDiagnostics().toString(), table.getDiagnostics().isEmpty());
+        assertEquals(list("sales.orders"), tableNames(table.getInputTables()));
+    }
+
+    @Test
+    public void resolvesGroupByOrdinalsAndKeepsGroupingSetConstantsLiteral() {
+        LineageResult grouped = parser.parse(
+                "SELECT id, amount + fee AS total, COUNT(*) AS n FROM sales.orders GROUP BY 1,2 ORDER BY 2",
+                ParseOptions.defaults(), new ParseContext());
+        LineageResult rollup = parser.parse(
+                "SELECT COUNT(*) AS n FROM sales.orders GROUP BY ROLLUP(1)",
+                ParseOptions.defaults(), new ParseContext());
+
+        assertTrue(grouped.getDiagnostics().toString(), grouped.getDiagnostics().isEmpty());
+        assertEquals(list("GROUP_BY:sales.orders.id", "GROUP_BY:sales.orders.amount",
+                "GROUP_BY:sales.orders.fee", "ORDER_BY:sales.orders.amount", "ORDER_BY:sales.orders.fee"),
+                grouped.getColumnUsages().stream().map(StarRocksDialectParserTest::columnUsageName)
+                        .collect(Collectors.toList()));
+        assertTrue(rollup.getDiagnostics().toString(), rollup.getDiagnostics().isEmpty());
+        assertTrue(rollup.getColumnUsages().isEmpty());
+    }
+
+    @Test
+    public void autoDetectsStarRocksBlackholeAndAssertRowsWithoutMatchingStrings() {
+        assertEquals(SqlDialect.STARROCKS,
+                LineSql.parse("INSERT INTO BLACKHOLE() SELECT id FROM sales.orders").getDialect());
+        assertEquals(SqlDialect.STARROCKS,
+                LineSql.parse("SELECT q.id FROM ASSERT_ROWS (SELECT id FROM sales.orders) q").getDialect());
+        assertTrue(new SimpleDialectDetector()
+                .detect("SELECT 'FROM ASSERT_ROWS (SELECT id)'").stream()
+                .noneMatch(dialect -> dialect == SqlDialect.STARROCKS));
+    }
+
+    @Test
+    public void preservesLineageThroughAssertRowsAndNativeReadSuffixes() {
+        LineageResult result = parser.parse(
+                "SELECT q.id FROM ASSERT_ROWS (SELECT o.id FROM sales.orders o "
+                        + "[_META_, _META_] BEFORE '2000-01-01 00:00:00' WHERE o.status = 'PAID') AS q",
+                ParseOptions.defaults(), new ParseContext());
+
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertEquals(list("sales.orders"), tableNames(result.getInputTables()));
+        assertColumnLineage(list("id <- sales.orders.id"), result);
+        assertEquals(list("WHERE:sales.orders.status"), result.getColumnUsages().stream()
+                .map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList()));
+    }
+
+    @Test
+    public void namedPartitionSelectionKeepsPhysicalReadAndWriteLineage() {
+        for (String partition : list("PARTITIONS ('p0', 'p1')", "PARTITIONS p0,p1",
+                "PARTITION 'p0'", "TEMPORARY PARTITIONS (p0,p1)")) {
+            LineageResult result = parser.parse(
+                    "INSERT INTO ads.orders (id) SELECT o.order_id FROM sales.orders "
+                            + partition + " AS o WHERE o.status = 'PAID'",
+                    ParseOptions.defaults(), new ParseContext());
+
+            assertTrue(partition + ": " + result.getDiagnostics(), result.getDiagnostics().isEmpty());
+            assertEquals(list("sales.orders"), tableNames(result.getInputTables()));
+            assertEquals(list("ads.orders"), tableNames(result.getOutputTables()));
+            assertColumnLineage(list("ads.orders.id <- sales.orders.order_id"), result);
+            assertEquals(list("WHERE:sales.orders.status"), result.getColumnUsages().stream()
+                    .map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList()));
+        }
+    }
+
+    @Test
+    public void blackholeInsertKeepsReadLineageWithoutInventingATargetTable() {
+        LineageResult result = parser.parse(
+                "INSERT INTO BLACKHOLE() SELECT o.id, o.amount + o.fee AS total "
+                        + "FROM sales.orders o WHERE o.status = 'PAID'",
+                ParseOptions.defaults(), new ParseContext());
+
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertEquals(StatementType.INSERT, result.getStatementType());
+        assertEquals(list("sales.orders"), tableNames(result.getInputTables()));
+        assertTrue(result.getOutputTables().isEmpty());
+        assertColumnLineage(list("id <- sales.orders.id", "total <- sales.orders.amount, sales.orders.fee"), result);
+        assertEquals(list("WHERE:sales.orders.status"), result.getColumnUsages().stream()
+                .map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList()));
+    }
+
+    @Test
+    public void expandsInlineValuesWithDefaultAndExplicitColumnNames() {
+        LineageResult defaults = parser.parse(
+                "SELECT v.* FROM (VALUES (1, 'a'), (2, 'b')) v",
+                ParseOptions.defaults(), new ParseContext());
+        LineageResult aliased = parser.parse(
+                "SELECT v.id, v.label FROM (VALUES (1, 'a'), (2, 'b')) AS v(id, label) ORDER BY ALL",
+                ParseOptions.defaults(), new ParseContext());
+
+        assertTrue(defaults.getDiagnostics().toString(), defaults.getDiagnostics().isEmpty());
+        assertTrue(defaults.getInputTables().isEmpty());
+        assertColumnLineage(list("column_0 <- ", "column_1 <- "), defaults);
+        assertTrue(aliased.getDiagnostics().toString(), aliased.getDiagnostics().isEmpty());
+        assertTrue(aliased.getInputTables().isEmpty());
+        assertColumnLineage(list("id <- ", "label <- "), aliased);
+        assertTrue(aliased.getColumnUsages().isEmpty());
+    }
+
+    @Test
+    public void inlineValuesJoinKeepsOnlyPhysicalSources() {
+        LineageResult result = parser.parse(
+                "SELECT o.id, tags.label FROM sales.orders o "
+                        + "JOIN (VALUES (1, 'paid'), (2, 'refunded')) tags(code, label) ON o.status = tags.code",
+                ParseOptions.defaults(), new ParseContext());
+
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertEquals(list("sales.orders"), tableNames(result.getInputTables()));
+        assertColumnLineage(list("id <- sales.orders.id", "label <- "), result);
+        assertEquals(list("JOIN_ON:sales.orders.status"), result.getColumnUsages().stream()
+                .map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList()));
+    }
+
+    @Test
+    public void resolvesNormalizedUnnestOutputsByPosition() {
+        LineageResult result = parser.parse(
+                "SELECT u.sku, u.qty FROM sales.orders o, "
+                        + "TABLE(UNNEST(o.skus, o.quantities)) AS u(sku, qty)",
+                ParseOptions.defaults(), new ParseContext());
+
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertEquals(list("sales.orders"), tableNames(result.getInputTables()));
+        assertColumnLineage(list("sku <- sales.orders.skus", "qty <- sales.orders.quantities"), result);
+    }
+
+    @Test
+    public void ignoresNormalizedFunctionArgumentNamesInLineage() {
+        LineageResult result = parser.parse(
+                "SELECT u.token FROM sales.orders o, "
+                        + "TABLE(util.tokenize(input => o.note, separator = ',')) AS u(token)",
+                ParseOptions.defaults(), new ParseContext());
+
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertColumnLineage(list("token <- sales.orders.note"), result);
+    }
+
+    @Test
+    public void parsesNativeScanModifiersWithoutInventingSourceColumns() {
+        for (String modifier : list("TABLET (101, 102)", "TABLETS 101, 102", "REPLICA (201, 202)",
+                "SAMPLE", "SAMPLE('percent' = '10')", "PARTITION (p1) TABLET (101) SAMPLE")) {
+            LineageResult result = parser.parse(
+                    "SELECT o.id FROM sales.orders " + modifier + " AS o WHERE o.status = 'PAID'",
+                    ParseOptions.defaults(), new ParseContext());
+
+            assertTrue(modifier + ": " + result.getDiagnostics(), result.getDiagnostics().isEmpty());
+            assertEquals(list("sales.orders"), tableNames(result.getInputTables()));
+            assertColumnLineage(list("id <- sales.orders.id"), result);
+            assertEquals(list("WHERE:sales.orders.status"), result.getColumnUsages().stream()
+                    .map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList()));
+        }
+    }
+
+    @Test
+    public void resolvesSortPositionsAfterExpandingDerivedStarsAndExclusions() {
+        LineageResult result = parser.parse(
+                "SELECT q.* EXCLUDE (fee), q.fee * 2 AS adjusted "
+                        + "FROM (SELECT id, fee, amount FROM sales.orders) q ORDER BY 2, 3 DESC",
+                ParseOptions.defaults(), new ParseContext());
+
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertEquals(list("ORDER_BY:sales.orders.amount", "ORDER_BY:sales.orders.fee"),
+                result.getColumnUsages().stream().map(StarRocksDialectParserTest::columnUsageName)
+                        .collect(Collectors.toList()));
+    }
+
+    @Test
+    public void doesNotGuessSortPositionsAfterAnUnknownWidthStar() {
+        LineageResult result = parser.parse(
+                "SELECT id, o.*, o.fee * 2 AS adjusted FROM sales.orders o ORDER BY 1, 3",
+                ParseOptions.defaults(), new ParseContext());
+
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertEquals(list("ORDER_BY:sales.orders.id"),
+                result.getColumnUsages().stream().map(StarRocksDialectParserTest::columnUsageName)
+                        .collect(Collectors.toList()));
+    }
+
+    @Test
+    public void resolvesOrderByOrdinalFromTheSelectedExpression() {
+        LineageResult result = parser.parse(
+                "SELECT 1 AS marker, o.amount + o.fee AS total, o.id FROM sales.orders o ORDER BY 2 DESC, 1",
+                ParseOptions.defaults(), new ParseContext());
+
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertEquals(list("ORDER_BY:sales.orders.amount", "ORDER_BY:sales.orders.fee"),
+                result.getColumnUsages().stream().map(StarRocksDialectParserTest::columnUsageName)
+                        .collect(Collectors.toList()));
+    }
+
+    @Test
+    public void orderByAllRespectsExcludedColumnsInDerivedProjection() {
+        LineageResult result = parser.parse(
+                "SELECT q.* EXCLUDE (fee) FROM (SELECT id, amount, fee FROM sales.orders) q ORDER BY ALL",
+                ParseOptions.defaults(), new ParseContext());
+
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertColumnLineage(list("id <- sales.orders.id", "amount <- sales.orders.amount"), result);
+        assertEquals(list("ORDER_BY:sales.orders.id", "ORDER_BY:sales.orders.amount"),
+                result.getColumnUsages().stream().map(StarRocksDialectParserTest::columnUsageName)
+                        .collect(Collectors.toList()));
+    }
+
+    @Test
+    public void orderByAllTracksProjectionSourcesAndSkipsConstants() {
+        LineageResult result = parser.parse(
+                "SELECT o.id AS order_id, o.amount + o.fee AS total, 1 AS marker "
+                        + "FROM sales.orders o ORDER BY ALL DESC NULLS LAST LIMIT 10",
+                ParseOptions.defaults(), new ParseContext());
+
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertColumnLineage(list("order_id <- sales.orders.id",
+                "total <- sales.orders.amount, sales.orders.fee", "marker <- "), result);
+        assertEquals(list("ORDER_BY:sales.orders.id", "ORDER_BY:sales.orders.amount",
+                "ORDER_BY:sales.orders.fee"), result.getColumnUsages().stream()
+                .map(StarRocksDialectParserTest::columnUsageName)
+                .collect(Collectors.toList()));
+    }
+
+    @Test
+    public void extractsSetOrderByAllLineageEvenWhenStarRocks414RejectsExecution() {
+        LineageResult result = parser.parse(
+                "SELECT id FROM sales.orders UNION ALL SELECT id FROM sales.archived_orders ORDER BY ALL",
+                ParseOptions.defaults(), new ParseContext());
+
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertColumnLineage(list("id <- sales.orders.id, sales.archived_orders.id"), result);
+        assertEquals(list("ORDER_BY:sales.orders.id", "ORDER_BY:sales.archived_orders.id"),
+                result.getColumnUsages().stream().map(StarRocksDialectParserTest::columnUsageName)
+                        .collect(Collectors.toList()));
+    }
+
+    @Test
+    public void orderByAllKeepsWildcardSourcesInTheDocumentedAsofJoin() {
+        LineageResult result = parser.parse(
+                "SELECT * FROM holdings h ASOF LEFT JOIN prices p "
+                        + "ON h.ticker = p.ticker AND h.`when` >= p.`when` ORDER BY ALL",
+                ParseOptions.defaults(), new ParseContext());
+
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertEquals(list("holdings", "prices"), tableNames(result.getInputTables()));
+        List<String> usages = result.getColumnUsages().stream()
+                .map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList());
+        assertTrue(usages.toString(), usages.containsAll(list("JOIN_ON:holdings.ticker",
+                "JOIN_ON:prices.ticker", "JOIN_ON:holdings.when", "JOIN_ON:prices.when",
+                "ORDER_BY:holdings.*", "ORDER_BY:prices.*")));
+    }
+
+    @Test
+    public void temporalReadsKeepPhysicalTableAndColumnLineage() {
+        for (String period : list("FOR VERSION AS OF 12345", "VERSION AS OF 'release-tag'",
+                "TIMESTAMP AS OF now()", "FOR SYSTEM_TIME AS OF '2025-01-01'",
+                "FOR SYSTEM_TIME BETWEEN '2025-01-01' AND '2025-02-01'",
+                "FOR SYSTEM_TIME FROM '2025-01-01' TO '2025-02-01'", "FOR SYSTEM_TIME ALL")) {
+            LineageResult result = parser.parse(
+                    "INSERT INTO ads.order_ids (order_id) "
+                            + "SELECT o.id FROM iceberg.sales.orders " + period + " AS o WHERE o.status = 'PAID' ORDER BY ALL",
+                    ParseOptions.defaults(), new ParseContext());
+
+            assertTrue(period + ": " + result.getDiagnostics(), result.getDiagnostics().isEmpty());
+            assertEquals(StatementType.INSERT, result.getStatementType());
+            assertEquals(list("iceberg.sales.orders"), tableNames(result.getInputTables()));
+            assertEquals(list("ads.order_ids"), tableNames(result.getOutputTables()));
+            assertColumnLineage(list("ads.order_ids.order_id <- iceberg.sales.orders.id"), result);
+            assertEquals(list("WHERE:iceberg.sales.orders.status", "ORDER_BY:iceberg.sales.orders.id"),
+                    result.getColumnUsages().stream()
+                    .map(StarRocksDialectParserTest::columnUsageName)
+                    .collect(Collectors.toList()));
+        }
+    }
+
+    @Test
+    public void parsesDocumentedCastFormsWithoutTreatingTypesAsColumns() {
+        LineageResult result = parser.parse(
+                "SELECT (amount + fee)::DECIMAL(10,2)::STRING AS total, "
+                        + "CONVERT(tags, ARRAY<VARCHAR>)[1] AS first_tag "
+                        + "FROM sales.orders WHERE amount::BIGINT > 0",
+                ParseOptions.defaults(),
+                new ParseContext());
+
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertColumnLineage(list(
+                "total <- sales.orders.amount, sales.orders.fee",
+                "first_tag <- sales.orders.tags"
+        ), result);
+        assertEquals(list("WHERE:sales.orders.amount"), result.getColumnUsages().stream()
+                .map(StarRocksDialectParserTest::columnUsageName)
+                .collect(Collectors.toList()));
+    }
+
+    @Test
+    public void treatsDualAsAConstantQueryWithoutHidingQualifiedTables() {
+        LineageResult constant = parser.parse("SELECT 1::BIGINT AS id FROM DUAL",
+                ParseOptions.defaults(), new ParseContext());
+        LineageResult table = parser.parse("SELECT id FROM sales.dual",
+                ParseOptions.defaults(), new ParseContext());
+
+        assertTrue(constant.getDiagnostics().toString(), constant.getDiagnostics().isEmpty());
+        assertTrue(constant.getInputTables().isEmpty());
+        assertColumnLineage(list("id <- "), constant);
+        assertTrue(table.getDiagnostics().toString(), table.getDiagnostics().isEmpty());
+        assertColumnLineage(list("id <- sales.dual.id"), table);
+    }
+
+    @Test
+    public void parsesJsonPathsAlongsideLambdaAndTypedMapExpressions() {
+        LineageResult result = parser.parse(
+                "SELECT payload -> 'outer' -> 'sku' AS sku, "
+                        + "o.payload -> 'region' AS region, "
+                        + "ARRAY_MAP(item -> item -> 'sku', o.items) AS skus, "
+                        + "ARRAY_MAP(item -> 'fixed', o.items) AS labels, "
+                        + "MAP<VARCHAR, BIGINT>{o.code: o.amount}[o.code] AS amount "
+                        + "FROM sales.orders o WHERE o.payload -> 'paid' IS NOT NULL",
+                ParseOptions.defaults(),
+                new ParseContext());
+
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertColumnLineage(list(
+                "sku <- sales.orders.payload",
+                "region <- sales.orders.payload",
+                "skus <- sales.orders.items",
+                "labels <- sales.orders.items",
+                "amount <- sales.orders.code, sales.orders.amount"
+        ), result);
+        assertEquals(list("WHERE:sales.orders.payload"), result.getColumnUsages().stream()
+                .map(StarRocksDialectParserTest::columnUsageName)
+                .collect(Collectors.toList()));
+    }
+
+    @Test
+    public void parsesTypedArraysAndKeepsElementLineage() {
+        LineageResult result = parser.parse(
+                "SELECT ARRAY<BIGINT>[o.amount, o.fee] AS amounts, "
+                        + "ARRAY<ARRAY<INT>>[ARRAY<INT>[]] AS empty_arrays, o.array AS array_col "
+                        + "FROM sales.orders o",
+                ParseOptions.defaults(),
+                new ParseContext());
+
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertColumnLineage(list(
+                "amounts <- sales.orders.amount, sales.orders.fee",
+                "empty_arrays <- ",
+                "array_col <- sales.orders.array"
+        ), result);
+    }
+
+    @Test
+    public void parsesCompilerStylePackedArrayAggregation() {
+        LineageResult result = parser.parse(
+                "SELECT NULLIF(ARRAY_MAP(r -> r[1], "
+                        + "ARRAY_FILTER(r -> IFNULL(r[2], FALSE), "
+                        + "ARRAY_AGG(ROW(o.amount, o.paid) ORDER BY o.event_id))), []) AS paid_amounts "
+                        + "FROM sales.orders o",
+                ParseOptions.defaults(),
+                new ParseContext());
+
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertColumnLineage(list(
+                "paid_amounts <- sales.orders.amount, sales.orders.paid, sales.orders.event_id"
+        ), result);
+        assertEquals(list("ORDER_BY:sales.orders.event_id"),
+                result.getColumnUsages().stream()
+                        .map(StarRocksDialectParserTest::columnUsageName)
+                        .collect(Collectors.toList()));
+    }
+
+    @Test
+    public void excludesLambdaStructFieldsButKeepsQualifiedOuterColumns() {
+        LineageResult result = parser.parse(
+                "SELECT ARRAY_MAP(item -> item.detail.price + o.fee, o.items) AS prices, "
+                        + "o.items[o.idx].detail.price AS first_price FROM sales.orders o",
+                ParseOptions.defaults(),
+                new ParseContext());
+
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertColumnLineage(list(
+                "prices <- sales.orders.fee, sales.orders.items",
+                "first_price <- sales.orders.items, sales.orders.idx"
+        ), result);
+    }
 
     @Test
     public void intersectBindsMoreTightlyThanUnionAndMinus() {

@@ -1,0 +1,81 @@
+package io.github.linesql.all;
+
+import io.github.linesql.core.LineSql;
+import io.github.linesql.core.model.LineageResult;
+import io.github.linesql.core.model.ParseContext;
+import io.github.linesql.core.model.ParseOptions;
+import io.github.linesql.core.model.ParsedSql;
+import io.github.linesql.core.model.SqlDialect;
+import io.github.linesql.core.model.TableRef;
+import org.junit.Test;
+
+import java.util.List;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+public class IndependentSqlAnalysisTest {
+    @Test
+    public void everyBundledDialectExposesSyntaxAndConsumesItForLineage() {
+        for (SqlDialect dialect : new SqlDialect[] {
+                SqlDialect.SPARK, SqlDialect.HIVE, SqlDialect.FLINK, SqlDialect.STARROCKS, SqlDialect.MYSQL,
+                SqlDialect.ORACLE, SqlDialect.SQLSERVER, SqlDialect.POSTGRESQL, SqlDialect.OCEANBASE}) {
+            String sql = "SELECT id FROM app.users";
+            ParsedSql parsed = LineSql.parseSyntax(sql, dialect);
+            assertTrue(dialect + " " + parsed.getDiagnostics(), parsed.isSuccess());
+            assertEquals(dialect, parsed.getDialect());
+            assertEquals(sql, parsed.getSql());
+            assertEquals("SELECT", parsed.getSyntaxTree().getStart().getText());
+            LineageResult lineage = LineSql.analyze(parsed);
+            assertEquals(dialect, lineage.getDialect());
+            assertEquals(new TableRef(null, "app", "users"), lineage.getInputTables().get(0));
+            assertEquals("id", lineage.getColumnLineage().get(0).getSources().get(0).getName());
+
+            ParsedSql rejected = LineSql.parseSyntax("SELECT ( FROM", dialect);
+            assertFalse(dialect.toString(), rejected.isSuccess());
+            assertNull(rejected.getSyntaxTree());
+            assertFalse(rejected.getDiagnostics().isEmpty());
+        }
+    }
+
+    @Test
+    public void syntaxCanBeReusedWithDifferentSchemaContexts() {
+        ParsedSql parsed = LineSql.parseSyntax("SELECT id FROM orders", SqlDialect.STARROCKS);
+        ParseContext first = new ParseContext();
+        first.setDefaultSchema("sales");
+        ParseContext second = new ParseContext();
+        second.setDefaultSchema("archive");
+
+        assertEquals(new TableRef(null, "sales", "orders"), LineSql.analyze(parsed, first).getInputTables().get(0));
+        assertEquals(new TableRef(null, "archive", "orders"), LineSql.analyze(parsed, second).getInputTables().get(0));
+        assertEquals(new TableRef(null, "sales", "orders"), LineSql.analyze(parsed, first).getInputTables().get(0));
+    }
+
+    @Test
+    public void scriptAnalysisResolvesTemporaryViewsInStatementOrder() {
+        List<ParsedSql> parsed = LineSql.parseScriptSyntax(
+                "CREATE TEMPORARY VIEW active AS SELECT id FROM app.users;"
+                        + "INSERT INTO app.summary SELECT id FROM active;",
+                SqlDialect.SPARK);
+        assertEquals(2, parsed.size());
+        assertTrue(parsed.stream().allMatch(ParsedSql::isSuccess));
+
+        ParseContext context = new ParseContext();
+        assertTrue(context.getTemporaryRelations().isEmpty());
+        LineageResult insert = LineSql.analyzeScript(parsed, context).get(1);
+        assertEquals(new TableRef(null, "app", "users"), insert.getInputTables().get(0));
+        assertEquals(new TableRef(null, "app", "summary"), insert.getOutputTables().get(0));
+    }
+
+    @Test
+    public void oceanBaseOracleModeCarriesThroughToAnalysis() {
+        ParseOptions options = ParseOptions.builder().dialectOption("oceanbase.compatibilityMode", "oracle").build();
+        ParsedSql parsed = LineSql.parseSyntax("SELECT id FROM app.users WHERE ROWNUM < 10",
+                SqlDialect.OCEANBASE, options);
+        assertTrue(parsed.isSuccess());
+        assertTrue(parsed.getSyntaxTree().getClass().getName().contains("OracleParser"));
+        assertEquals(SqlDialect.OCEANBASE, LineSql.analyze(parsed).getDialect());
+    }
+}

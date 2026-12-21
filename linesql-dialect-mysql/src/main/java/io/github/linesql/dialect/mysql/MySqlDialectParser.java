@@ -7,7 +7,8 @@ import io.github.linesql.core.model.ParseOptions;
 import io.github.linesql.core.model.PreparedSql;
 import io.github.linesql.core.model.SqlDialect;
 import io.github.linesql.core.model.StatementType;
-import io.github.linesql.core.spi.DialectParser;
+import io.github.linesql.core.model.ParsedSql;
+import io.github.linesql.core.spi.SplitDialectParser;
 import io.github.linesql.core.util.MySqlPreparedSql;
 import io.github.linesql.core.util.MySqlExecutableComments;
 import io.github.linesql.dialect.mysql.antlr.MySqlLineageLexer;
@@ -25,22 +26,14 @@ import java.util.Locale;
 import java.util.Map;
 
 
-public class MySqlDialectParser implements DialectParser {
+public class MySqlDialectParser implements SplitDialectParser {
     @Override
     public SqlDialect dialect() {
         return SqlDialect.MYSQL;
     }
 
     @Override
-    public LineageResult parse(String sql, ParseOptions options, ParseContext context) {
-        return parse(sql, context, true);
-    }
-
-    private LineageResult parse(String sql, ParseContext context, boolean expandPreparedSql) {
-        LineageResult result = new LineageResult();
-        result.setDialect(SqlDialect.MYSQL);
-        result.setDialectConfidence(1.0d);
-
+    public ParsedSql parseSyntax(String sql, ParseOptions options) {
         CollectingErrorListener errorListener = new CollectingErrorListener();
         MySqlLineageLexer lexer = new MySqlLineageLexer(CharStreams.fromString(MySqlExecutableComments.unwrap(sql)));
         lexer.removeErrorListeners();
@@ -52,9 +45,35 @@ public class MySqlDialectParser implements DialectParser {
 
         MySqlParser.SingleStatementContext statement = parser.singleStatement();
         if (errorListener.hasErrors() || parser.getNumberOfSyntaxErrors() > 0) {
-            result.getDiagnostics().add(Diagnostic.error("MYSQL_PARSE_ERROR", errorListener.message()));
+            return new ParsedSql(dialect(), sql, null,
+                    Collections.singletonList(Diagnostic.error("MYSQL_PARSE_ERROR", errorListener.message())));
+        }
+        return new ParsedSql(dialect(), sql, statement, Collections.emptyList());
+    }
+
+    private LineageResult parse(String sql, ParseContext context, boolean expandPreparedSql) {
+        ParseOptions options = ParseOptions.defaults();
+        return analyze(parseSyntax(sql, options), options, context, expandPreparedSql);
+    }
+
+    @Override
+    public LineageResult analyze(ParsedSql parsed, ParseOptions options, ParseContext context) {
+        return analyze(parsed, options, context, true);
+    }
+
+    private LineageResult analyze(ParsedSql parsed, ParseOptions options, ParseContext context,
+                                  boolean expandPreparedSql) {
+        if (parsed.getDialect() != dialect()) {
+            throw new IllegalArgumentException("Parsed statement belongs to " + parsed.getDialect());
+        }
+        LineageResult result = new LineageResult();
+        result.setDialect(dialect());
+        result.setDialectConfidence(1.0d);
+        if (!parsed.isSuccess()) {
+            result.getDiagnostics().addAll(parsed.getDiagnostics());
             return result;
         }
+        MySqlParser.SingleStatementContext statement = (MySqlParser.SingleStatementContext) parsed.getSyntaxTree();
 
         Map<String, String> variables = context == null
                 ? Collections.emptyMap() : context.getSessionStringVariables(SqlDialect.MYSQL);

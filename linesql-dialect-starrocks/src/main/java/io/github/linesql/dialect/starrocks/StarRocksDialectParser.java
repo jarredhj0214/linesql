@@ -7,7 +7,8 @@ import io.github.linesql.core.model.ParseOptions;
 import io.github.linesql.core.model.PreparedSql;
 import io.github.linesql.core.model.SqlDialect;
 import io.github.linesql.core.model.StatementType;
-import io.github.linesql.core.spi.DialectParser;
+import io.github.linesql.core.model.ParsedSql;
+import io.github.linesql.core.spi.SplitDialectParser;
 import io.github.linesql.core.util.MySqlPreparedSql;
 import io.github.linesql.dialect.starrocks.antlr.StarRocksLineageLexer;
 import io.github.linesql.dialect.starrocks.antlr.StarRocksParser;
@@ -19,9 +20,12 @@ import org.antlr.v4.runtime.RecognitionException;
 import org.antlr.v4.runtime.Recognizer;
 import org.antlr.v4.runtime.misc.Interval;
 
+import java.util.Collections;
+import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
-public class StarRocksDialectParser implements DialectParser {
+public class StarRocksDialectParser implements SplitDialectParser {
 
     @Override
     public SqlDialect dialect() {
@@ -29,30 +33,42 @@ public class StarRocksDialectParser implements DialectParser {
     }
 
     @Override
-    public LineageResult parse(String sql, ParseOptions options, ParseContext context) {
-        return parse(sql, context, true);
+    public ParsedSql parseSyntax(String sql, ParseOptions options) {
+        CollectingErrorListener errorListener = new CollectingErrorListener();
+        CharStream source = CharStreams.fromString(sql);
+        StarRocksParser parser = parser(source, errorListener);
+        StarRocksParser.SingleStatementContext statement = parser.singleStatement();
+        if (errorListener.hasErrors() || parser.getNumberOfSyntaxErrors() > 0) {
+            return new ParsedSql(dialect(), sql, null,
+                    Collections.singletonList(Diagnostic.error("STARROCKS_PARSE_ERROR", errorListener.message())));
+        }
+        return new ParsedSql(dialect(), sql, statement, Collections.emptyList());
     }
 
     private LineageResult parse(String sql, ParseContext context, boolean expandPreparedSql) {
+        ParseOptions options = ParseOptions.defaults();
+        return analyze(parseSyntax(sql, options), options, context, expandPreparedSql);
+    }
+
+    @Override
+    public LineageResult analyze(ParsedSql parsed, ParseOptions options, ParseContext context) {
+        return analyze(parsed, options, context, true);
+    }
+
+    private LineageResult analyze(ParsedSql parsed, ParseOptions options, ParseContext context,
+                                  boolean expandPreparedSql) {
+        if (parsed.getDialect() != dialect()) {
+            throw new IllegalArgumentException("Parsed statement belongs to " + parsed.getDialect());
+        }
         LineageResult result = new LineageResult();
-        result.setDialect(SqlDialect.STARROCKS);
+        result.setDialect(dialect());
         result.setDialectConfidence(1.0d);
-
-        CollectingErrorListener errorListener = new CollectingErrorListener();
-        CharStream source = CharStreams.fromString(sql);
-        StarRocksLineageLexer lexer = new StarRocksLineageLexer(source);
-        lexer.removeErrorListeners();
-        lexer.addErrorListener(errorListener);
-
-        StarRocksParser parser = new StarRocksParser(new CommonTokenStream(lexer));
-        parser.removeErrorListeners();
-        parser.addErrorListener(errorListener);
-
-        StarRocksParser.SingleStatementContext statement = parser.singleStatement();
-        if (errorListener.hasErrors() || parser.getNumberOfSyntaxErrors() > 0) {
-            result.getDiagnostics().add(Diagnostic.error("STARROCKS_PARSE_ERROR", errorListener.message()));
+        if (!parsed.isSuccess()) {
+            result.getDiagnostics().addAll(parsed.getDiagnostics());
             return result;
         }
+        StarRocksParser.SingleStatementContext statement = (StarRocksParser.SingleStatementContext) parsed.getSyntaxTree();
+        CharStream source = statement.getStart().getInputStream();
 
         StarRocksLineageVisitor visitor = new StarRocksLineageVisitor(result);
         visitor.setContext(context);
@@ -63,6 +79,29 @@ public class StarRocksDialectParser implements DialectParser {
                     source, context, result);
         }
         return result;
+    }
+
+    static List<String> filesSchemaNames(String schema) {
+        CollectingErrorListener errors = new CollectingErrorListener();
+        StarRocksParser parser = parser(CharStreams.fromString(schema), errors);
+        StarRocksParser.FilesSchemaContext parsed = parser.filesSchema();
+        if (errors.hasErrors() || parser.getNumberOfSyntaxErrors() > 0) {
+            return Collections.emptyList();
+        }
+        return parsed.filesSchemaColumn().stream()
+                .map(column -> column.identifier().getText())
+                .collect(Collectors.toList());
+    }
+
+    private static StarRocksParser parser(CharStream source, CollectingErrorListener errorListener) {
+        StarRocksLineageLexer lexer = new StarRocksLineageLexer(source);
+        lexer.removeErrorListeners();
+        lexer.addErrorListener(errorListener);
+
+        StarRocksParser parser = new StarRocksParser(new CommonTokenStream(lexer));
+        parser.removeErrorListeners();
+        parser.addErrorListener(errorListener);
+        return parser;
     }
 
     private void applyPreparedStatement(StarRocksParser.PreparedStatementContext statement, CharStream source,

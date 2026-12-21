@@ -165,6 +165,45 @@ MySQL resolves recursive CTE column dependencies and preserves directional `JOIN
 
 ### StarRocks
 
+Use the [StarRocks SQL Reference](https://docs.starrocks.io/docs/sql-reference/) as the inventory of user-facing syntax, and the [StarRocks 4.1.4 FE grammar](https://github.com/StarRocks/starrocks/blob/4.1.4/fe/fe-grammar/src/main/antlr/com/starrocks/grammar/StarRocks.g4) to check grammar alternatives and token boundaries. The live 4.1 documentation can describe features ahead of that tag. Record them separately until the minimum engine version is verified.
+
+Track syntax acceptance, table and column lineage, and clause usage independently. Validate each new grammar alternative with a representative SQL example and its expected diagnostics and lineage. An upstream grammar alternative may still require engine-specific semantic validation.
+
+| Official syntax | LineSQL coverage and remaining gap |
+| --- | --- |
+| [CAST](https://docs.starrocks.io/docs/sql-reference/sql-functions/cast/) | Tested chained `::` casts with scalar targets. The live reference documents this shorthand, which is absent from the pinned 4.1.4 grammar. |
+| FE `CONVERT(expr, type)` and `FROM DUAL` | Tested conversion to an array type and table-free constant reads. |
+| FE `sortItem` and the [ASOF JOIN example](https://docs.starrocks.io/docs/sql-reference/sql-statements/table_bucket_part_index/SELECT/SELECT_JOIN/#asof-join) | LineSQL resolves `ORDER BY ALL` from projection sources, honors `EXCLUDE` on known derived outputs, and retains symbolic wildcards without schemas. Positional `ORDER BY` counts explicit projections and known derived wildcard outputs after `EXCLUDE`. An unresolved wildcard prevents positional resolution at that item and beyond. StarRocks 4.1.4 executed `ORDER BY ALL` for ordinary SELECT, but rejected it after UNION ALL and when mixed with other sort keys. |
+| [GROUP BY](https://docs.starrocks.io/docs/sql-reference/sql-statements/table_bucket_part_index/SELECT/SELECT_GROUP_BY/) positional grouping | Top-level `GROUP BY 1,2` tracks the corresponding projection sources, including expressions and known derived wildcard outputs. Numeric arguments of `ROLLUP`, `CUBE`, and `GROUPING SETS` remain literals. Verified both behaviors on the 4.1.4 engine. |
+| FE table read modifiers | Parses `TABLET`, `TABLETS`, `REPLICA`, and `SAMPLE` on native reads. Scan modifiers leave source table, projected column, and predicate lineage intact. The 4.1.4 shared-nothing regression checks actual tablet and replica IDs, accepts 10% sampling, and rejects 100%. |
+| FE normalized table functions | Parses `TABLE(function(...))`, including a qualified function name and named argument syntax. Positional `UNNEST` outputs retain per-array dependencies. Explicit aliases define the wildcard expansion and sort positions. Constant arrays yield columns with no external dependencies. Repeated default names from unaliased multiple arrays remain a limitation. Named argument labels do not become source columns. The 4.1.4 runtime regression verifies positional `TABLE(UNNEST(...))`. |
+| FE inline `VALUES` | Parses multi-row `VALUES` in FROM with default `column_0`, `column_1`, … or explicit aliases. Constant rows introduce no physical inputs or source-column dependencies, including when joined to a native table. The 4.1.4 runtime regression checks both column naming forms. |
+| FE `INSERT INTO BLACKHOLE()` | Keeps SELECT table sources, projected column dependencies, and filter usages without reporting a destination table. Verified execution on 4.1.4 shared-nothing. Auto detection recognizes `INSERT INTO BLACKHOLE()`. |
+| FE named partition selectors and [temporary partitions](https://docs.starrocks.io/docs/table_design/data_distribution/Temporary_partition/) | Parses singular and plural selectors, quoted partition names, unparenthesized name lists, and temporary partitions. The 4.1.4 shared-nothing regression verifies the selected partition's actual rows. Lineage retains the underlying table and its columns. |
+| FE read suffixes and `ASSERT_ROWS` | Parses `BEFORE '…'`, comma-separated table hints, and `ASSERT_ROWS (SELECT …)`. The 4.1.4 shared-nothing regression observed current rows for the tested native `BEFORE` read and a cardinality error when `ASSERT_ROWS` received more than one row. Table hint coverage here is verified by LineSQL regression. Auto detection recognizes the unquoted `FROM ASSERT_ROWS (SELECT …)` form. |
+| FE `EXPLAIN` wrappers | Parses `EXPLAIN UPDATE`, `EXPLAIN DELETE`, `EXPLAIN SCHEDULER`, and `DESC`/`DESCRIBE` query shorthand. Records planned DML inputs, outputs, assignments, and predicate usages under `READ_METADATA`. The 4.1.4 runtime regression confirms plans are returned and the tested table stays unchanged. |
+| FE joins and [Skew Join V2](https://docs.starrocks.io/docs/using_starrocks/skew_join_v2/) | Parses `JOIN [skew\|t.key(1,2)]` and the `CROSS` spelling without `JOIN`. Keeps both input tables and real projection and join-predicate dependencies. Both forms returned the expected rows in 4.1.4 shared-nothing. |
+| [PIVOT](https://docs.starrocks.io/docs/sql-reference/sql-statements/table_bucket_part_index/SELECT/SELECT_PIVOT/) generated names | Matches the tested 4.1.4 analyzer: one aggregate uses the pivot value or alias alone, and multiple explicitly aliased aggregates use value first (for example, `first_s`). The reference example shows aggregate first. Added tuple value aliases and `COUNT(*)` lineage from the pivot key. Unaliased `COUNT(*)` and single-column aggregates use FE-style names for known input qualifiers, including `DISTINCT`. The engine regression selects those exact names as quoted identifiers. Complex unaliased arguments still need analyzer-style expression rendering. |
+| FE date expressions and [TIMESTAMPADD](https://docs.starrocks.io/docs/sql-reference/sql-functions/date-time-functions/timestampadd/) | Parses `EXTRACT(unit FROM value)`, `TIMESTAMPADD(unit, interval, value)`, and `TIMESTAMPDIFF(unit, start, end)`. Tracks input expressions and predicate columns without including the unit as a source. 4.1.4 regression checks actual results for all three forms. |
+| FE session date/time and identity values | Bare `CURRENT_DATE`, `CURRENT_TIMESTAMP`, `LOCALTIMESTAMP`, and related values no longer look like physical columns. Qualified or quoted column names still resolve normally. Runtime regression checks date/time and identity examples with parentheses omitted. |
+| [System variables](https://docs.starrocks.io/docs/sql-reference/System_variable/) | Parses unscoped and scoped `@@` reads and `SET @@session.…`. System variable references do not become source columns. The 4.1.4 regression verifies assignment and both read spellings within one session. |
+| FE qualified function names | Parses schema-qualified scalar functions and calls in FROM, using arguments for static dependencies. The function namespace does not become an input table. Qualified functions do not inherit implicit positional mappings from built-in `UNNEST`. Verified with LineSQL regression; no UDF binaries were installed on the engine. |
+| [Broker Load CSV options](https://docs.starrocks.io/docs/sql-reference/sql-statements/loading_unloading/BROKER_LOAD/) | Parses unquoted formats, consecutive CSV options such as `skip_header`, `trim_space`, and `enclose`, and named partition selectors. File-column mappings and filter usage retain their external source references. 4.1.4 shared-nothing loaded the CSV into its selected partition via a local SeaweedFS S3 test endpoint. |
+| [FILES](https://docs.starrocks.io/docs/sql-reference/sql-functions/table-functions/files/) inferred columns | Qualified or single-relation unqualified references can resolve to symbolic `$filesN.column` even without a column alias list. Wildcards remain symbolic, including through CREATE PIPE. The 4.1.4 CSV fixture returned rows for unqualified references and rejected alias-qualified references even with an alias. LineSQL keeps qualified static lineage as a grammar-level result. An explicit `schema` string expands to an ordered inventory using the dialect type grammar, with `columns_from_path` appended. The 4.1.4 integration verifies actual file and path-derived columns. Unknown, malformed, or ambiguous schemas retain symbolic dependencies. `list_files_only=true` selects the fixed `PATH`, `SIZE`, `IS_DIR`, and `MODIFICATION_TIME` metadata schema even when a data schema is provided. LineSQL warns when `schema` appears in `DESC FILES` or an unload target, both rejected by the 4.1.4 analyzer. |
+| [ALTER VIEW](https://docs.starrocks.io/docs/sql-reference/sql-statements/View/ALTER_VIEW/) and FE view options | Supports security and property changes without inventing input columns, and tracks lineage for `ADD/MODIFY DIALECT STARROCKS` query rewrites. Subsequent statements in a script pick up rewritten definitions, retain them after metadata-only alterations, and discard them after DROP VIEW. Accepts CREATE VIEW properties after SECURITY. The 4.1.4 analyzer rejects that CREATE form on native views, while the tested ALTER options and dialect rewrite execute. |
+| [ALTER TABLE RENAME/SWAP](https://docs.starrocks.io/docs/sql-reference/sql-statements/table_bucket_part_index/ALTER_TABLE/) script state | Moves a known table schema to the new qualified name, rebinds self-references, and preserves CTAS upstream dependencies. SWAP exchanges known schemas and DROP TABLE removes the cached definition. The 4.1.4 regression checks real data after both rename and swap. |
+| ALTER TABLE column lifecycle | Known script schemas reflect ordinary and parenthesized batch `ADD COLUMN`, `MODIFY COLUMN` position changes, `RENAME COLUMN`, and base-table `DROP COLUMN` in subsequent wildcard and order-position resolution. Reordering or renaming a CTAS output retains its upstream dependency. The shared-nothing 4.1.4 fixture checks the new physical order after the schema-change task finishes. The current reference documents `ADD COLUMN IF NOT EXISTS`, which parses statically and is rejected by 4.1.4. Asynchronous engine schema-change completion is separate from static script lineage. |
+| [Iceberg partition evolution](https://docs.starrocks.io/docs/data_source/catalog/iceberg/DDL/#alter-table-to-evolve-partition-spec) | Parses `ADD`, `DROP`, and `REPLACE PARTITION COLUMN` and traces transform input columns as table-model usages. The 4.1.4 Hadoop Iceberg fixture verified ADD and DROP via SHOW CREATE TABLE, but rejected the currently documented REPLACE syntax. |
+| [Nested schema evolution](https://docs.starrocks.io/docs/data_source/catalog/iceberg/DDL/#alter-table-to-add-or-drop-a-nested-field) | Parses `ADD FIELD` with `FIRST` or `AFTER`, and `DROP FIELD`, including array element paths. Records the owning physical column as a table-model usage. The 4.1.4 native OLAP fixture applied both changes; the tested Iceberg Hadoop table rejected both as OLAP-only despite the live reference describing Iceberg support. |
+| [Generated columns](https://docs.starrocks.io/docs/sql-reference/sql-statements/generated_columns/) | Parses nullability before `AS` and keeps expression sources for subsequent reads after CREATE TABLE or ADD COLUMN. The runtime fixture checks generated values after inserting base data and after the background schema change finishes. |
+| [CREATE TABLE LIKE](https://docs.starrocks.io/docs/sql-reference/sql-statements/table_bucket_part_index/CREATE_TABLE_LIKE/) script schema | Subsequent reads can expand the known source definition under the new physical table name, including generated expressions. A CTAS template supplies shape without transferring its data lineage to the empty clone. The 4.1.4 engine regression verifies an empty clone and its generated values after inserting new data. |
+| [INSERT target positions](https://docs.starrocks.io/docs/sql-reference/sql-statements/loading_unloading/INSERT/) | With a complete projection width, explicit target lists map known wildcard expansions and `EXCLUDE` by output position in INSERT, CTAS, CREATE VIEW, and ALTER VIEW. Unknown-width wildcards prevent expanded remapping. The 4.1.4 fixture checks differently named destination columns, a constant between sourced outputs, and a label after the explicit column list or `BY NAME`. Labels before the column list also work with `VALUES` and `DEFAULT`. |
+| [CREATE VIEW](https://docs.starrocks.io/docs/sql-reference/sql-statements/View/CREATE_VIEW/) comments and conditional creation | Recognizes view and column comments before security options. When a table, CTAS target, or view is already known from the script, `IF NOT EXISTS` preserves its definition for subsequent lineage. Statement-level lineage still describes the SQL as written. The 4.1.4 shared-nothing regression verifies unchanged rows and schema after guarded creates, then verifies actual replacement with `OR REPLACE`. |
+| [EXPORT](https://docs.starrocks.io/docs/sql-reference/sql-statements/loading_unloading/unloading/EXPORT/) execution modes | Supports FE `WITH SYNC MODE` and `WITH ASYNC MODE`, plus `IN` on export job status and cancellation. Output lineage follows the requested column order. Job predicates refer to metadata. The 4.1.4 shared-nothing fixture downloads CSV from local S3 in both modes and checks the physical column order. It checks status lookups and the engine's rejection of cancellation for a finished job. |
+| [Conditional INSERT](https://docs.starrocks.io/docs/loading/Load_to_Primary_Key_tables/) | `PROPERTIES ('merge_condition'='column')` records the destination comparison column and the resolved source dependencies of its incoming value. Ordinary assignment lineage stays available. The 4.1.4 native Primary Key fixture checks that a stale update leaves existing data intact and a newer update changes it. |
+| [UPDATE](https://docs.starrocks.io/docs/sql-reference/sql-statements/table_bucket_part_index/UPDATE/) and DELETE with CTEs | Regression coverage connects the source CTE to its underlying physical columns, tracks the two sides of the filter, and maps the UPDATE assignment. The 4.1.4 native Primary Key fixture verifies changed and deleted rows after `UPDATE FROM` and `DELETE USING`. |
+| FE `queryPeriod` and [Iceberg time travel](https://docs.starrocks.io/docs/data_source/catalog/iceberg/iceberg_timetravel/) | LineSQL parses the FE period forms and records the underlying table and columns. Engine execution varies by relation type and period form. See the [4.1.4 execution matrix](#starrocks-414-execution-matrix). |
+
 | Domain | Grammar status | Table lineage | Column lineage | Column usage | Priority |
 | --- | --- | --- | --- | --- | --- |
 | Statement dispatch | PARTIAL | COVERED | PARTIAL | PARTIAL | P0 |
@@ -192,6 +231,61 @@ MySQL resolves recursive CTE column dependencies and preserves directional `JOIN
 StarRocks tracks local `ORDER BY` in `ARRAY_AGG` and `GROUP_CONCAT`, and supports positional `UNNEST` outputs from multiple arrays.
 
 StarRocks preserves configured catalog and schema through session switches, nested and recursive queries, and scalar projections. Prepared SELECT statements preserve the dependencies of their literal or direct query. Native temporary partition syntax identifies StarRocks for reads, writes and maintenance.
+
+#### StarRocks 4.1.4 execution matrix
+
+Verified with `starrocks/allin1-ubuntu:4.1.4` (`current_version() = 4.1.4-4a9848e`).
+Iceberg Hadoop and Paimon filesystem tables each had two snapshots with distinguishable rows.
+The historical timestamp was strictly between the commits. The range bounds were in 2000,
+before either table had a snapshot. Native tables were populated and read in both cluster modes.
+The shared-data fixture used one FE, one CN, and a SeaweedFS 4.58 S3-compatible default
+storage volume.
+
+| Relation tested | `VERSION AS OF` | `TIMESTAMP AS OF` / `SYSTEM_TIME AS OF` | `SYSTEM_TIME BETWEEN` / `FROM … TO` | `SYSTEM_TIME ALL` |
+| --- | --- | --- | --- | --- |
+| Shared-nothing native Duplicate Key and Primary Key | Rejected (`OLAP`) | Rejected (`OLAP`) | Rejected (`OLAP`) | Rejected (`OLAP`) |
+| Shared-data native Duplicate Key and Primary Key | Rejected (`CLOUD_NATIVE`) | Rejected (`CLOUD_NATIVE`) | Rejected (`CLOUD_NATIVE`) | Rejected (`CLOUD_NATIVE`) |
+| Ordinary view over a native table in either mode | Accepted, current view rows | Accepted, current view rows | Accepted, current view rows | Accepted, current view rows |
+| Iceberg Hadoop catalog table | Read the first snapshot | Read the first snapshot | Returned current snapshot even with an out-of-history range | Returned current snapshot |
+| Paimon filesystem catalog table | Read the first snapshot | Read the first snapshot | Returned current snapshot even with an out-of-history range | Returned current snapshot |
+
+`SYSTEM_TIME AS OF` with a timestamp before the first snapshot failed on both lake tables.
+A CTE over a native table also returned current rows with the tested `SYSTEM_TIME AS OF` clause.
+For both native key models, the same statements failed with
+`Unsupported table type for temporal clauses` in both modes. The error changed only in the
+reported table type. Ordinary `ORDER BY ALL` produced the same rows in both modes.
+The results are specific to these fixtures and do not cover other native key models or
+external catalog types.
+
+The 4.1.4 [AST builder](https://github.com/StarRocks/starrocks/blob/4.1.4/fe/fe-core/src/main/java/com/starrocks/sql/parser/AstBuilder.java)
+forms a query period from the labeled `AS OF` endpoint and maps `SYSTEM_TIME` to the timestamp type.
+LineSQL's grammar and lineage tests intentionally preserve source dependencies for FE grammar forms,
+including statements that the engine rejects or executes without applying the period.
+
+Run the engine regression against a disposable container because it creates local tables and catalogs:
+
+```sh
+docker run -d --name linesql-starrocks-414 starrocks/allin1-ubuntu:4.1.4
+# Wait until FE is accepting queries and the BE is listed as alive.
+python3 tools/starrocks-414/check_order_and_temporal.py linesql-starrocks-414
+```
+
+For shared-data, follow the [shared-data setup](https://docs.starrocks.io/docs/quick_start/shared-data/),
+pin the FE and CN to 4.1.4, and configure a default storage volume. Pass the FE container
+name (it must have the MySQL client) once a CN is alive:
+
+```sh
+python3 tools/starrocks-414/check_order_and_temporal.py linesql-414-shared-data --mode shared_data
+```
+
+The script checks the active FE mode and engine version. The shared-data run covers native
+tables and their view. To include the optional Broker Load, FILES, and EXPORT integration, start SeaweedFS within
+the disposable shared-nothing container with a bucket named `linesql`, S3 on loopback port
+8333, and test credentials `linesqltest` / `linesqltestonly`, then pass `--broker-csv`.
+The default shared-nothing run also covers scan modifiers, normalized
+`UNNEST`, inline `VALUES`, `BLACKHOLE()` writes, PIVOT output names, conditional
+writes, schema changes, and the Iceberg and Paimon fixtures.
+
 
 ### Hive
 

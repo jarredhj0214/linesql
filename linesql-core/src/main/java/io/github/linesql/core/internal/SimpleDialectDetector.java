@@ -588,6 +588,10 @@ public class SimpleDialectDetector implements DialectDetector {
     private static final Pattern STARROCKS_DOUBLE_QUOTED_CATALOG_OPTIONS = Pattern.compile(
             "^\\s*alter\\s+catalog\\s+" + SQL_IDENTIFIER
                     + "\\s+(?:comment\\s+|(?:set|reset)\\s*\\(\\s*)" + DOUBLE_QUOTED_IDENTIFIER);
+    private static final Pattern STARROCKS_BLACKHOLE_INSERT = Pattern.compile(
+            "(?:^|;)\\s*insert\\s+into\\s+blackhole\\s*\\(\\s*\\)");
+    private static final Pattern STARROCKS_ASSERT_ROWS = Pattern.compile(
+            "\\b(?:from|join)\\s+assert_rows\\s*\\(\\s*(?:select|with)\\b");
     private static final Pattern STARROCKS_BRACKET_JOIN_HINT = Pattern.compile(
             "\\bjoin\\s+\\[\\s*(?:broadcast|shuffle|bucket|colocate)\\s*\\]\\s+"
                     + SQL_IDENTIFIER + "\\s*\\.\\s*" + SQL_IDENTIFIER);
@@ -1112,6 +1116,9 @@ public class SimpleDialectDetector implements DialectDetector {
                 && STARROCKS_TEMPORARY_PARTITION.matcher(
                         QUOTED_IDENTIFIER.matcher(relationSyntax).replaceAll("quoted_identifier")).find()) {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.99, "StarRocks temporary partition syntax"));
+        } else if (STARROCKS_BLACKHOLE_INSERT.matcher(unquotedSyntax).find()
+                || STARROCKS_ASSERT_ROWS.matcher(unquotedSyntax).find()) {
+            candidates.add(candidate(SqlDialect.STARROCKS, 0.99, "StarRocks BLACKHOLE or ASSERT_ROWS syntax"));
         } else if (STARROCKS_USE_CATALOG_LITERAL.matcher(normalized).find()
                 || (containsStatementSeparator && normalized.contains("catalog")
                         && (hasStatementInScript(unwrapped, SqlDialect.STARROCKS, STARROCKS_USE_CATALOG_LITERAL)

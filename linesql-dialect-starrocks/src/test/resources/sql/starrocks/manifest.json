@@ -4238,25 +4238,25 @@
       "outputTables": [],
       "columnLineage": [
         {
-          "target": "total_amount_north",
+          "target": "'north'_total_amount",
           "sources": [
             "dwd.sales.amount"
           ]
         },
         {
-          "target": "total_amount_south",
-          "sources": [
-            "dwd.sales.amount"
-          ]
-        },
-        {
-          "target": "avg_quantity_north",
+          "target": "'north'_avg_quantity",
           "sources": [
             "dwd.sales.quantity"
           ]
         },
         {
-          "target": "avg_quantity_south",
+          "target": "'south'_total_amount",
+          "sources": [
+            "dwd.sales.amount"
+          ]
+        },
+        {
+          "target": "'south'_avg_quantity",
           "sources": [
             "dwd.sales.quantity"
           ]
@@ -4286,13 +4286,13 @@
       "outputTables": [],
       "columnLineage": [
         {
-          "target": "total_amount_north_app",
+          "target": "{'north','app'}",
           "sources": [
             "dwd.sales.amount"
           ]
         },
         {
-          "target": "total_amount_south_web",
+          "target": "{'south','web'}",
           "sources": [
             "dwd.sales.amount"
           ]
@@ -4326,13 +4326,13 @@
       "outputTables": [],
       "columnLineage": [
         {
-          "target": "sum_c1_1",
+          "target": "1_sum_c1",
           "sources": [
             "t1.c1"
           ]
         },
         {
-          "target": "avg_c2_2",
+          "target": "2_avg_c2",
           "sources": [
             "t1.c2"
           ]
@@ -4356,7 +4356,7 @@
       "outputTables": [],
       "columnLineage": [
         {
-          "target": "total_amount_north_app",
+          "target": "{'north','app'}",
           "sources": [
             "dwd.sales.amount"
           ]
@@ -7471,7 +7471,14 @@
       "statementType": "SELECT",
       "inputTables": [],
       "outputTables": [],
-      "columnLineage": [],
+      "columnLineage": [
+        {
+          "target": "*",
+          "sources": [
+            "$files1.*"
+          ]
+        }
+      ],
       "description": "StarRocks FILES table function SELECT over external files"
     },
     {
@@ -9776,7 +9783,14 @@
       "outputTables": [
         "user_behavior_replica"
       ],
-      "columnLineage": [],
+      "columnLineage": [
+        {
+          "target": "user_behavior_replica.*",
+          "sources": [
+            "$pipe1.*"
+          ]
+        }
+      ],
       "description": "StarRocks CREATE PIPE official SELECT star FROM FILES form preserves target table lineage"
     },
     {

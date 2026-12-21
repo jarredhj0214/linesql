@@ -1,4 +1,4 @@
-select total_amount_north_app
+select `{'north','app'}`
 from dwd.sales
 pivot (
   sum(amount) as total_amount

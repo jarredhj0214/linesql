@@ -140,7 +140,7 @@ excludeClause
     ;
 
 fromClause
-    : FROM relationList
+    : FROM (DUAL | relationList)
     ;
 
 relationList
@@ -156,7 +156,7 @@ pivotClause
     ;
 
 pivotAggregate
-    : functionName LPAREN setQuantifier? expressionList? RPAREN (AS? identifier)?
+    : functionName LPAREN (STAR | setQuantifier? expressionList)? RPAREN (AS? (identifier | string))?
     ;
 
 pivotColumn
@@ -169,25 +169,60 @@ pivotValueList
     ;
 
 pivotValue
-    : expression
-    | LPAREN expressionList RPAREN
+    : (LPAREN first=expression COMMA expressionList RPAREN | single=expression) (AS? (identifier | string))?
     ;
 
 relationPrimary
     : FILES LPAREN propertyList RPAREN tableAlias                    #filesTableFunction
-    | LATERAL? identifier LPAREN (expressionList | propertyList)? RPAREN tableAlias            #tableFunction
-    | multipartIdentifier tableVersionClause? tableHintClause? partitionClause? tableAlias                 #tableName
-    | LPAREN query RPAREN tableAlias                                 #aliasedQuery
+    | LATERAL? TABLE LPAREN multipartIdentifier LPAREN tableFunctionArguments RPAREN RPAREN
+      tableAlias                                                        #normalizedTableFunction
+    | LATERAL? multipartIdentifier LPAREN (expressionList | propertyList)? RPAREN tableAlias            #tableFunction
+    | multipartIdentifier queryPeriod? tableHintClause? partitionClause?
+      tabletSelection? replicaSelection? relationSample? tableAlias tableHintClause? (BEFORE string)? #tableName
+    | LPAREN VALUES valuesClause (COMMA valuesClause)* RPAREN tableAlias #inlineValues
+    | ASSERT_ROWS? LPAREN query RPAREN tableAlias                                 #aliasedQuery
     | LPAREN relation RPAREN tableAlias                              #aliasedRelation
     | LATERAL LPAREN query RPAREN tableAlias                         #lateralQuery
     ;
 
+tableFunctionArguments
+    : namedTableFunctionArgument (COMMA namedTableFunctionArgument)*
+    | expressionList
+    ;
+
+namedTableFunctionArgument
+    : identifier (FAT_ARROW | EQ) expression
+    ;
+
+tabletSelection
+    : (TABLET | TABLETS) (LPAREN integerList RPAREN | integerList)
+    ;
+
+replicaSelection
+    : REPLICA LPAREN integerList RPAREN
+    ;
+
+relationSample
+    : SAMPLE (LPAREN propertyList RPAREN)?
+    ;
+
+integerList
+    : NUMBER_LITERAL (COMMA NUMBER_LITERAL)*
+    ;
+
 joinRelation
-    : joinType? JOIN joinHint? relationPrimary joinCriteria?
+    : (joinType? JOIN | CROSS) joinHint? relationPrimary joinCriteria?
     ;
 
 joinHint
-    : LBRACKET identifier RBRACKET
+    : LBRACKET identifierList RBRACKET
+    | LBRACKET identifier BIT_OR multipartIdentifier LPAREN joinHintValue (COMMA joinHintValue)* RPAREN RBRACKET
+    ;
+
+joinHintValue
+    : (PLUS | MINUS)? number
+    | identifier? string
+    | NULL | TRUE | FALSE
     ;
 
 joinType
@@ -239,9 +274,13 @@ qualifyClause
     ;
 
 queryOrganization
-    : (ORDER BY sortItem (COMMA sortItem)*)?
+    : (ORDER BY (orderByAll | sortItem (COMMA sortItem)*))?
       (LIMIT expression (COMMA expression)?)?
       (OFFSET expression)?
+    ;
+
+orderByAll
+    : ALL (ASC | DESC)? (NULLS (FIRST | LAST))?
     ;
 
 sortItem
@@ -296,19 +335,27 @@ primaryExpression
     : CASE whenClause+ (ELSE elseExpr=expression)? END              #searchedCase
     | CASE operand=expression whenClause+ (ELSE elseExpr=expression)? END  #simpleCase
     | CAST LPAREN expression AS dataType RPAREN                      #castExpr
+    | EXTRACT LPAREN identifier FROM valueExpression RPAREN          #extractDatePart
+    | (TIMESTAMPADD | TIMESTAMPDIFF) LPAREN identifier COMMA expression COMMA expression RPAREN #timestampArithmetic
+    | CONVERT LPAREN expression COMMA dataType RPAREN                #convertExpr
+    | primaryExpression DOUBLE_COLON dataType                        #castShorthand
     | functionName LPAREN STAR RPAREN functionFilterClause? (OVER windowSpec)?             #functionCallStar
     | functionName LPAREN setQuantifier? expressionList aggregateOrderBy? (SEPARATOR expression)? RPAREN functionFilterClause? (OVER windowSpec)?  #functionCall
     | functionName LPAREN RPAREN functionFilterClause? (OVER windowSpec)?                  #functionCallEmpty
+    | identifier ARROW string                                        #jsonArrowColumn
     | identifier ARROW expression                                   #lambdaExpression
     | LPAREN identifierList RPAREN ARROW expression                  #lambdaExpressionList
     | LPAREN query RPAREN                                            #scalarSubquery
     | LPAREN expression COMMA expressionList RPAREN                  #rowExpression
     | LPAREN expression RPAREN                                       #parenthesizedExpression
-    | LBRACKET expressionList? RBRACKET                              #arrayLiteral
+    | arrayType? LBRACKET expressionList? RBRACKET                              #arrayLiteral
+    | mapType LBRACE mapEntryList? RBRACE                             #typedMapLiteral
     | identifier LBRACE mapEntryList? RBRACE                         #mapLiteral
     | primaryExpression DOT identifier                                #dereference
     | primaryExpression LBRACKET expression RBRACKET                  #subscriptExpression
+    | primaryExpression ARROW string                                 #jsonArrowExpression
     | QUESTION                                                       #parameterMarker
+    | sessionValue                                                   #sessionValueExpression
     | identifier                                                     #columnReference
     | userVariable                                                   #variableReference
     | systemVariable                                                 #systemVariableReference
@@ -320,6 +367,11 @@ primaryExpression
     | TRUE                                                           #booleanTrue
     | FALSE                                                          #booleanFalse
     | INTERVAL expression identifier                                 #intervalLiteral
+    ;
+
+sessionValue
+    : CURRENT_DATE | CURRENT_TIME | CURRENT_TIMESTAMP | LOCALTIME | LOCALTIMESTAMP
+    | CURRENT_USER | CURRENT_ROLE | CURRENT_GROUP | CURRENT_WAREHOUSE
     ;
 
 whenClause
@@ -348,7 +400,7 @@ frameBound
     ;
 
 functionName
-    : identifier
+    : multipartIdentifier
     | LEFT
     | RIGHT
     | REPLACE
@@ -379,7 +431,8 @@ mapEntry
 // ============ DML Statements ============
 
 explainStatement
-    : EXPLAIN (LOGICAL | VERBOSE | COSTS | ANALYZE)? (query | insertStatement)
+    : (EXPLAIN | DESCRIBE | DESC) (LOGICAL | VERBOSE | COSTS | ANALYZE | SCHEDULER)?
+      (query | insertStatement | updateStatement | deleteStatement)
     ;
 
 submitTaskStatement
@@ -409,12 +462,11 @@ dropTaskStatement
     ;
 
 insertStatement
-    : ctes? INSERT (INTO | OVERWRITE) TABLE? (targetTable=multipartIdentifier | filesTarget)
+    : ctes? INSERT (INTO | OVERWRITE) TABLE? (targetTable=multipartIdentifier | filesTarget | BLACKHOLE LPAREN RPAREN)
       tableVersionClause?
       insertLabelClause?
       partitionClause?
-      insertLabelClause?
-      insertColumnMapping?
+      (insertLabelClause insertColumnMapping? | insertColumnMapping insertLabelClause?)?
       propertiesClause?
       (query | VALUES valuesClause (COMMA valuesClause)*)
     ;
@@ -434,11 +486,12 @@ insertLabelClause
 
 exportTableStatement
     : EXPORT TABLE source=multipartIdentifier partitionClause? (LPAREN identifierList RPAREN)?
-      TO string propertiesClause? (WITH BROKER string? (LPAREN propertyList RPAREN)?)?
+      TO string (WITH (SYNC | ASYNC) MODE)? propertiesClause?
+      (WITH BROKER (identifier | string)? (LPAREN propertyList RPAREN)?)?
     ;
 
 cancelExportStatement
-    : CANCEL EXPORT (FROM identifier)? WHERE expression
+    : CANCEL EXPORT ((FROM | IN) multipartIdentifier)? (LIKE string | WHERE expression)?
     ;
 
 valuesClause
@@ -769,15 +822,24 @@ loadDataElement
 loadDataOption
     : COLUMNS TERMINATED BY string
     | ROWS TERMINATED BY string
-    | FORMAT AS string
+    | FORMAT AS (identifier | string) loadCsvOptions?
     | LPAREN propertyList RPAREN
     | LPAREN loadColumnList RPAREN
     | COLUMNS FROM PATH AS LPAREN identifierList RPAREN
     | whereClause
     | SET LPAREN assignmentList RPAREN
     | SET assignmentList
-    | PARTITION LPAREN identifierList RPAREN
-    | TEMPORARY PARTITION LPAREN identifierList RPAREN
+    | partitionClause
+    ;
+
+loadCsvOptions
+    : LPAREN loadCsvOption (COMMA? loadCsvOption)* RPAREN
+    ;
+
+loadCsvOption
+    : SKIP_HEADER EQ number
+    | TRIM_SPACE EQ (TRUE | FALSE)
+    | (ENCLOSE | ESCAPE) EQ string
     ;
 
 loadColumnList
@@ -863,15 +925,17 @@ engineClause
 createViewStatement
     : CREATE MATERIALIZED? (OR REPLACE)? VIEW (IF NOT EXISTS)? multipartIdentifier
       (LPAREN viewColumnList=viewColumnDefinitionList RPAREN)?
+      commentClause?
       materializedViewOption*
-      (SECURITY (NONE | INVOKER))?
+      (SECURITY (NONE | INVOKER))? propertiesClause?
       AS query
     ;
 
 alterViewStatement
     : ALTER VIEW multipartIdentifier
       (LPAREN alterViewColumnList RPAREN)?
-      (AS | (ADD | MODIFY) DIALECT) query
+      (AS | (ADD | MODIFY) DIALECT STARROCKS?) query
+    | ALTER VIEW multipartIdentifier SET (SECURITY (NONE | INVOKER) | propertiesClause)
     ;
 
 alterViewColumnList
@@ -984,13 +1048,13 @@ alterTableStatement
     ;
 
 alterTableAction
-    : ADD COLUMN? identifier dataType generatedColumn? aggregateType? columnConstraint* columnPosition? rollupTarget? propertiesClause?
+    : partitionSpecChange
+    | ADD COLUMN? (IF NOT EXISTS)? identifier dataType generatedColumn? aggregateType? columnConstraint* columnPosition? rollupTarget? propertiesClause?
     | DROP COLUMN (IF EXISTS)? identifier rollupSource?
-    | ADD COLUMNS? LPAREN tableElementList RPAREN rollupTarget? propertiesClause?
-    | ADD COLUMN? LPAREN tableElementList RPAREN rollupTarget? propertiesClause?
+    | ADD (COLUMN | COLUMNS)? (IF NOT EXISTS)? LPAREN tableElementList RPAREN rollupTarget? propertiesClause?
     | MODIFY COLUMN? identifier dataType? generatedColumn? aggregateType? columnConstraint* columnPosition? rollupSource? propertiesClause?
-    | MODIFY COLUMN? identifier ADD FIELD fieldPath dataType
-    | MODIFY COLUMN? identifier DROP FIELD fieldPath
+    | MODIFY COLUMN? identifier ADD FIELD fieldPath dataType columnPosition? propertiesClause?
+    | MODIFY COLUMN? identifier DROP FIELD fieldPath propertiesClause?
     | RENAME COLUMN identifier TO identifier
     | RENAME ROLLUP identifier identifier
     | RENAME PARTITION identifier identifier
@@ -1025,6 +1089,11 @@ alterTableAction
     | SET LPAREN propertyList RPAREN
     | COMMENT EQ? string
     | .+?
+    ;
+
+partitionSpecChange
+    : (ADD | DROP) PARTITION COLUMN expressionList
+    | REPLACE PARTITION COLUMN expression WITH expression
     ;
 
 replacementPartitionList
@@ -1096,7 +1165,7 @@ showStatement
     | SHOW LOAD (FROM identifier)? whereClause? queryOrganization
     | SHOW ALL? ROUTINE LOAD ((FOR qualifiedName) | (FROM identifier))? whereClause? queryOrganization
     | SHOW ROUTINE LOAD TASK (FROM identifier)? whereClause?
-    | SHOW EXPORT (FROM identifier)? whereClause? queryOrganization
+    | SHOW EXPORT ((FROM | IN) multipartIdentifier)? (LIKE string)? whereClause? queryOrganization
     | SHOW TRANSACTION (FROM identifier)? WHERE expression
     | SHOW ANALYZE (JOB | STATUS) whereClause? queryOrganization
     | SHOW (STATS | HISTOGRAM) META whereClause?
@@ -1218,7 +1287,7 @@ indexDefinition
     ;
 
 generatedColumn
-    : AS expression
+    : (NOT? NULL)? AS expression
     ;
 
 aggregateType
@@ -1257,7 +1326,7 @@ rollupDropDefinition
     ;
 
 rollupTarget
-    : TO identifier
+    : (TO | IN) identifier
     ;
 
 rollupSource
@@ -1333,7 +1402,23 @@ partitionValueItem
     ;
 
 partitionClause
-    : TEMPORARY? PARTITION (LPAREN partitionItemList RPAREN | identifier)
+    : TEMPORARY? (PARTITION | PARTITIONS) LPAREN partitionItemList RPAREN
+    | TEMPORARY? (PARTITION | PARTITIONS) partitionName (COMMA partitionName)*
+    ;
+
+partitionName
+    : identifier | string
+    ;
+
+queryPeriod
+    : FOR? periodType (AS OF expression
+                      | BETWEEN expression AND expression
+                      | FROM expression TO expression
+                      | ALL)
+    ;
+
+periodType
+    : SYSTEM_TIME | TIMESTAMP | VERSION
     ;
 
 tableVersionClause
@@ -1341,7 +1426,7 @@ tableVersionClause
     ;
 
 tableHintClause
-    : LBRACKET identifier RBRACKET
+    : LBRACKET identifierList RBRACKET
     ;
 
 retentionUnit
@@ -1355,7 +1440,8 @@ partitionItemList
     ;
 
 partitionItem
-    : identifier (EQ expression)?
+    : partitionName
+    | identifier EQ expression
     ;
 
 propertyList
@@ -1383,6 +1469,22 @@ everyValue
     : intervalLiteralValue
     | number
     | LPAREN (intervalLiteralValue | number) RPAREN
+    ;
+
+arrayType
+    : ARRAY LT dataType GT
+    ;
+
+mapType
+    : MAP LT dataType COMMA dataType GT
+    ;
+
+filesSchema
+    : filesSchemaColumn (COMMA filesSchemaColumn)* EOF
+    ;
+
+filesSchemaColumn
+    : identifier dataType
     ;
 
 dataType
@@ -1438,7 +1540,8 @@ strictIdentifier
     ;
 
 nonReservedKeyword
-    : ACTIVE | ADD | ADMIN | AFTER | AGGREGATE | ANALYZE | ASC | AUTHENTICATION | AUTO_INCREMENT | BACKEND | BACKUP | BASE | BEGIN | BLACKLIST | BUCKETS | BUILD | BUILTIN | CACHE | CANCEL | CAST | CHECK | COLUMN | COLUMNS | COMMENT | COMMIT | COMPUTE | CONFIG | CUMULATIVE | DATABASES | DEALLOCATE | DECOMMISSION | DEFAULT
+    : sessionValue
+    | ACTIVE | ADD | ADMIN | AFTER | AGGREGATE | ANALYZE | ASC | AUTHENTICATION | AUTO_INCREMENT | BACKEND | BACKUP | BASE | BEGIN | BLACKLIST | BUCKETS | BUILD | BUILTIN | CACHE | CANCEL | CAST | CHECK | COLUMN | COLUMNS | COMMENT | COMMIT | COMPUTE | CONFIG | CUMULATIVE | DATABASES | DEALLOCATE | DECOMMISSION | DEFAULT
     | ANTI | ANY | ASOF | BRANCH | BROKER | CONNECTION | COSTS | CURRENT | DATA | DATABASE | DAYS | DESCRIBE | DESC | DICTIONARY | DISTRIBUTED | DISTRIBUTION | DROP | DUPLICATE | DYNAMIC | END | ENGINE | ESCAPE | EXISTS | EXCLUDE | EXPLAIN | EXPORT | EXTERNAL | FALSE | FOLLOWER
     | DEFERRED | EXECUTE | DIV | MOD | FIELD | FILTER | FUNCTIONS | GRANT | GRANTS | GROUPS | IMMEDIATE | INACTIVE
     | ASYNC | BACKENDS | BITMAP_UNION | CUBE | EVERY | FIRST | FOLLOWING | FOR | FORCE | FORMAT | FRONTEND | FRONTENDS | FUNCTION | GLOBAL | GROUPING | HASH | HISTOGRAM | HLL_UNION | HOURS | IF | IMAGE | INDEX | INDEXES | INFILE | INTERVAL | JOB | KEY | KEYS | KILL | LABEL | LAST | LATERAL | LESS | LIKE | LIMIT | LOAD | LOGICAL | MATERIALIZED | MINUTES
@@ -1446,7 +1549,7 @@ nonReservedKeyword
     | OF | OFFSET | ONLY | OPTIMIZE | OUTFILE | OVER | OVERWRITE | PARTITION | PARTITIONS | PAUSE | PREPARE | PRIMARY | PROPERTIES | QUALIFY | QUOTA | SEPARATOR
     | DIALECT | NAME | PATH | PREDICATE | PRECEDING | PROC | PROCESSLIST | QUERIES | QUERY | RANDOM | RANGE | READ | RECURSIVE | REFRESH | REGEXP | RENAME | REPAIR | REPLACE | REPLACE_IF_NOT_NULL | REPLICA | REPOSITORIES | REPOSITORY | RESET | RESUME | RESTORE | RETURNS | REVOKE | RLIKE | ROLLBACK | ROLE | ROLES | ROLLUP | ROUTINE | ROW | ROWS | RUNNING | SAMPLE | SCHEDULE | SECURITY | SEMI_JOIN | SESSION | SETS | SHOW | SNAPSHOT | SOME | SQLBLACKLIST | START | STATUS | STATS | STOP | STORED | SUBMIT | SUM | SWAP | SYNC | SYSTEM | TABLE | TABLES | TASK | TRANSACTION | UNBOUNDED | USER | USERS | VARIABLES | VIEWS
     | CATALOG | CATALOGS | FILE | FILES | PIPE | PIPES | PIVOT | PROPERTY | RETRY | SUSPEND | SUSPENDED | VOLUMES | WAREHOUSE | WAREHOUSES
-    | RETAIN | SPLIT | STRUCT | TABLET | TAG | TEMPORARY | TERMINATED | THAN | TIMESTAMP | TO | TRUE | TRUNCATE | UNIQUE | USAGE | VALUE | VALUES | VERSION | VERBOSE | VIEW
+    | ARRAY | MAP | CONVERT | DUAL | BLACKHOLE | BEFORE | ASSERT_ROWS | SCHEDULER | STARROCKS | SKIP_HEADER | TRIM_SPACE | ENCLOSE | EXTRACT | TIMESTAMPADD | TIMESTAMPDIFF | SYSTEM_TIME | RETAIN | SPLIT | STRUCT | TABLET | TAG | TEMPORARY | TERMINATED | THAN | TIMESTAMP | TO | TRUE | TRUNCATE | UNIQUE | USAGE | VALUE | VALUES | VERSION | VERBOSE | VIEW
     ;
 
 number

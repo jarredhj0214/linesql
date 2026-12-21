@@ -5,7 +5,8 @@ import io.github.linesql.core.model.LineageResult;
 import io.github.linesql.core.model.ParseContext;
 import io.github.linesql.core.model.ParseOptions;
 import io.github.linesql.core.model.SqlDialect;
-import io.github.linesql.core.spi.DialectParser;
+import io.github.linesql.core.model.ParsedSql;
+import io.github.linesql.core.spi.SplitDialectParser;
 import io.github.linesql.dialect.spark.antlr.SqlBaseLexer;
 import io.github.linesql.dialect.spark.antlr.SqlBaseParser;
 import org.antlr.v4.runtime.BaseErrorListener;
@@ -15,13 +16,14 @@ import org.antlr.v4.runtime.RecognitionException;
 import org.antlr.v4.runtime.Recognizer;
 import org.antlr.v4.runtime.Token;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-public class SparkDialectParser implements DialectParser {
+public class SparkDialectParser implements SplitDialectParser {
     private static final Pattern STRING_ESCAPE = Pattern.compile(
             "\\\\(?:u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|[01][0-7]{2}|[\\s\\S])");
 
@@ -35,15 +37,7 @@ public class SparkDialectParser implements DialectParser {
     }
 
     @Override
-    public LineageResult parse(String sql, ParseOptions options, ParseContext context) {
-        return parse(sql, context, true);
-    }
-
-    private LineageResult parse(String sql, ParseContext context, boolean expandLiteralSql) {
-        LineageResult result = new LineageResult();
-        result.setDialect(SqlDialect.SPARK);
-        result.setDialectConfidence(1.0d);
-
+    public ParsedSql parseSyntax(String sql, ParseOptions options) {
         CollectingErrorListener errorListener = new CollectingErrorListener();
         String normalizedSql = normalizePlaceholders(sql);
         SqlBaseLexer lexer = new SqlBaseLexer(new UpperCaseCharStream(CharStreams.fromString(normalizedSql)));
@@ -56,10 +50,38 @@ public class SparkDialectParser implements DialectParser {
 
         SqlBaseParser.SingleStatementContext statement = parser.singleStatement();
         if (errorListener.hasErrors() || parser.getNumberOfSyntaxErrors() > 0) {
+            return new ParsedSql(dialect(), sql, null,
+                    Collections.singletonList(Diagnostic.error("SPARK_PARSE_ERROR", errorListener.message())));
+        }
+        return new ParsedSql(dialect(), sql, statement, Collections.emptyList());
+    }
+
+    private LineageResult parse(String sql, ParseContext context, boolean expandLiteralSql) {
+        ParseOptions options = ParseOptions.defaults();
+        return analyze(parseSyntax(sql, options), options, context, expandLiteralSql);
+    }
+
+    @Override
+    public LineageResult analyze(ParsedSql parsed, ParseOptions options, ParseContext context) {
+        return analyze(parsed, options, context, true);
+    }
+
+    private LineageResult analyze(ParsedSql parsed, ParseOptions options, ParseContext context,
+                                  boolean expandLiteralSql) {
+        if (parsed.getDialect() != dialect()) {
+            throw new IllegalArgumentException("Parsed statement belongs to " + parsed.getDialect());
+        }
+        LineageResult result = new LineageResult();
+        result.setDialect(dialect());
+        result.setDialectConfidence(1.0d);
+        String sql = parsed.getSql();
+        String normalizedSql = normalizePlaceholders(sql);
+        if (!parsed.isSuccess()) {
             SparkPartialLineageExtractor.extract(normalizedSql, result);
-            result.getDiagnostics().add(Diagnostic.error("SPARK_PARSE_ERROR", errorListener.message()));
+            result.getDiagnostics().addAll(parsed.getDiagnostics());
             return result;
         }
+        SqlBaseParser.SingleStatementContext statement = (SqlBaseParser.SingleStatementContext) parsed.getSyntaxTree();
 
         boolean originalLiterals = sql.equals(normalizedSql);
         Map<String, String> variables = context == null ? null : context.getSessionStringVariables(SqlDialect.SPARK);

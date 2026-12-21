@@ -1,4 +1,4 @@
-select sum_c1_1, avg_c2_2
+select `1_sum_c1`, `2_avg_c2`
 from t1
 pivot (
   sum(c1) as sum_c1,

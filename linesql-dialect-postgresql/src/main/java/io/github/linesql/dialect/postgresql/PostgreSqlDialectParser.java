@@ -7,7 +7,8 @@ import io.github.linesql.core.model.ParseOptions;
 import io.github.linesql.core.model.PreparedSql;
 import io.github.linesql.core.model.SqlDialect;
 import io.github.linesql.core.model.StatementType;
-import io.github.linesql.core.spi.DialectParser;
+import io.github.linesql.core.model.ParsedSql;
+import io.github.linesql.core.spi.SplitDialectParser;
 import io.github.linesql.core.util.LineageModelUtils;
 import io.github.linesql.dialect.postgresql.antlr.PostgreSqlLineageLexer;
 import io.github.linesql.dialect.postgresql.antlr.PostgreSqlParser;
@@ -19,28 +20,42 @@ import org.antlr.v4.runtime.RecognitionException;
 import org.antlr.v4.runtime.Recognizer;
 import org.antlr.v4.runtime.misc.Interval;
 
+import java.util.Collections;
 import java.util.Locale;
 import java.util.Map;
 
-public class PostgreSqlDialectParser implements DialectParser {
+public class PostgreSqlDialectParser implements SplitDialectParser {
     @Override
     public SqlDialect dialect() {
         return SqlDialect.POSTGRESQL;
     }
 
     @Override
-    public LineageResult parse(String sql, ParseOptions options, ParseContext context) {
-        LineageResult result = new LineageResult();
-        result.setDialect(SqlDialect.POSTGRESQL);
-        result.setDialectConfidence(1.0d);
-
+    public ParsedSql parseSyntax(String sql, ParseOptions options) {
         CollectingErrorListener errorListener = new CollectingErrorListener();
         CharStream source = CharStreams.fromString(sql);
         PostgreSqlParser.SingleStatementContext statement = parseTree(source, errorListener);
         if (errorListener.hasErrors()) {
-            result.getDiagnostics().add(Diagnostic.error("POSTGRESQL_PARSE_ERROR", errorListener.message()));
+            return new ParsedSql(dialect(), sql, null,
+                    Collections.singletonList(Diagnostic.error("POSTGRESQL_PARSE_ERROR", errorListener.message())));
+        }
+        return new ParsedSql(dialect(), sql, statement, Collections.emptyList());
+    }
+
+    @Override
+    public LineageResult analyze(ParsedSql parsed, ParseOptions options, ParseContext context) {
+        if (parsed.getDialect() != dialect()) {
+            throw new IllegalArgumentException("Parsed statement belongs to " + parsed.getDialect());
+        }
+        LineageResult result = new LineageResult();
+        result.setDialect(dialect());
+        result.setDialectConfidence(1.0d);
+        if (!parsed.isSuccess()) {
+            result.getDiagnostics().addAll(parsed.getDiagnostics());
             return result;
         }
+        PostgreSqlParser.SingleStatementContext statement = (PostgreSqlParser.SingleStatementContext) parsed.getSyntaxTree();
+        CharStream source = statement.getStart().getInputStream();
 
         PostgreSqlParser.QueryContext preparedQuery = context == null
                 ? null : preparedTableQuery(statement.statement(), context);
