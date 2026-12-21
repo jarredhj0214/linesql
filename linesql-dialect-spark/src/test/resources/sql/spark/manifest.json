@@ -2246,12 +2246,15 @@
           "sources": [
             "ods.users.id"
           ]
+        },
+        {
+          "target": "lower(name)",
+          "sources": [
+            "ods.users.name"
+          ]
         }
       ],
-      "expectedDiagnostics": [
-        "COLUMN_LINEAGE_PARTIAL"
-      ],
-      "description": "Partial column lineage warning when some projections are unsupported"
+      "description": "Unaliased expression text labels the output and preserves its input column"
     },
     {
       "id": "column_join_projection",

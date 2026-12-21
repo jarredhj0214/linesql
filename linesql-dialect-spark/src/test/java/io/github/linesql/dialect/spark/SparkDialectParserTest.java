@@ -510,6 +510,30 @@ public class SparkDialectParserTest {
     }
 
     @Test
+    public void tracesUnnamedArithmeticAndPreservesExplicitAlias() {
+        LineageResult result = LineSql.parse(
+                "SELECT id, price * qty, price + qty AS total FROM app.orders", SqlDialect.SPARK);
+
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertEquals(3, result.getColumnLineage().size());
+        assertEquals("price*qty", columnName(result.getColumnLineage().get(1).getTarget()));
+        assertEquals("app.orders.price", columnName(result.getColumnLineage().get(1).getSources().get(0)));
+        assertEquals("app.orders.qty", columnName(result.getColumnLineage().get(1).getSources().get(1)));
+        assertEquals("total", columnName(result.getColumnLineage().get(2).getTarget()));
+    }
+
+    @Test
+    public void acceptsAssignmentArgumentsInSelectHintsWithoutAddingColumnReferences() {
+        LineageResult result = LineSql.parse(
+                "SELECT /*+ SET_VAR(reader_enabled=true) */ id FROM app.orders", SqlDialect.SPARK);
+
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertEquals(1, result.getColumnLineage().size());
+        assertEquals("app.orders.id", columnName(result.getColumnLineage().get(0).getSources().get(0)));
+        assertEquals(1, result.getReferencedColumns().size());
+    }
+
+    @Test
     public void keepsPartialProjectionSourcesWhenSomeExpressionColumnsAreUnresolved() {
         LineageResult result = LineSql.parse(
                 "select case when l.label = d.feedback_tag or updater_email = 'ops' then 1 else 0 end as matched "
@@ -548,11 +572,13 @@ public class SparkDialectParserTest {
     }
 
     @Test
-    public void keepsUnaliasedFunctionExpressionUnresolvedWithoutTargetName() {
+    public void usesExpressionTextForUnaliasedFunction() {
         LineageResult result = LineSql.parse(
                 "select lower(name) from ods.users");
 
-        assertTrue(result.getColumnLineage().isEmpty());
+        assertEquals(1, result.getColumnLineage().size());
+        assertEquals("lower(name)", columnName(result.getColumnLineage().get(0).getTarget()));
+        assertEquals("ods.users.name", columnName(result.getColumnLineage().get(0).getSources().get(0)));
     }
 
     @Test
@@ -570,11 +596,14 @@ public class SparkDialectParserTest {
     }
 
     @Test
-    public void keepsUnaliasedMultiSourceExpressionUnresolvedWithoutTargetName() {
+    public void tracesAllSourcesOfUnaliasedArithmetic() {
         LineageResult result = LineSql.parse(
                 "select end_time - start_time from ods.events");
 
-        assertTrue(result.getColumnLineage().isEmpty());
+        assertEquals(1, result.getColumnLineage().size());
+        assertEquals("end_time-start_time", columnName(result.getColumnLineage().get(0).getTarget()));
+        assertEquals("ods.events.end_time", columnName(result.getColumnLineage().get(0).getSources().get(0)));
+        assertEquals("ods.events.start_time", columnName(result.getColumnLineage().get(0).getSources().get(1)));
     }
 
     @Test

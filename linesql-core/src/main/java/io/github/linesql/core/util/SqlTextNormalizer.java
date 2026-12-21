@@ -28,6 +28,18 @@ public final class SqlTextNormalizer {
         return !mask(sql, detect(sql), false).trim().isEmpty();
     }
 
+    public static boolean hasSparkOnlyDashComment(String sql) {
+        String mysql = normalize(sql, SqlDialect.MYSQL);
+        String spark = normalize(sql, SqlDialect.SPARK);
+        for (int i = 0; i + 1 < mysql.length(); i++) {
+            if (mysql.charAt(i) == '-' && mysql.charAt(i + 1) == '-'
+                    && spark.charAt(i) == ' ' && spark.charAt(i + 1) == ' ') {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public static boolean hasSemanticComments(String sql) {
         SqlDialect dialect = detect(sql);
         return !mask(sql, dialect, true, true).equals(mask(sql, dialect, false, false));

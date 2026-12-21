@@ -78,6 +78,11 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
                     candidate = fallbackCandidate;
                 }
             }
+            LineageResult sparkRead = recoverSparkReadWithDashComments(statement, options, context, candidate, result);
+            if (sparkRead != null) {
+                results.add(sparkRead);
+                continue;
+            }
             // The generic splitter can split stored routine bodies that belong to one statement.
             if (statements.size() == 1 && canRecoverSpark(options, candidate, result)) {
                 LineageResult shared = recoverSharedStatement(statement, options, context);
@@ -117,6 +122,32 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
                     .orElse(null);
         }
         return null;
+    }
+
+    private LineageResult recoverSparkReadWithDashComments(String statement, ParseOptions options, ParseContext context,
+                                                           DialectCandidate candidate, LineageResult result) {
+        if (candidate.getDialect() != SqlDialect.MYSQL || !options.getDialectHints().isEmpty()
+                || !options.isDialectDetectionEnabled() || !parsers.containsKey(SqlDialect.SPARK)
+                || result.getStatementType() != StatementType.UNKNOWN
+                || result.getDiagnostics().stream().noneMatch(d -> "MYSQL_PARSE_ERROR".equals(d.getCode()))
+                || !SqlTextNormalizer.hasSparkOnlyDashComment(statement)
+                || SqlTextNormalizer.hasSemanticComments(statement)) {
+            return null;
+        }
+
+        LineageResult trial;
+        try {
+            trial = parseStatement(statement, SqlDialect.SPARK, options, trialContext(context));
+        } catch (RuntimeException | StackOverflowError failure) {
+            return null;
+        }
+        if (trial.getStatementType() != StatementType.SELECT
+                || trial.getDiagnostics().stream().anyMatch(d -> d.getSeverity() == DiagnosticSeverity.ERROR)) {
+            return null;
+        }
+        applyDetection(trial, new DialectCandidate(SqlDialect.SPARK, 0.75,
+                "Spark read parsed with dash comments after MySQL syntax failed"));
+        return trial;
     }
 
     private LineageResult recoverSparkAlternative(String statement, ParseOptions options, ParseContext context,

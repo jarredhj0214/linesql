@@ -1759,14 +1759,15 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             if (!containsSubquery(namedExpression.expression())) {
                 referenceCandidates.addAll(sourceColumns(namedExpression.expression()));
             }
-            Projection projection = projection(namedExpression, i, positional);
+            Projection projection = projection(namedExpression, i,
+                    positional || result.getStatementType() == StatementType.SELECT);
             if (namedExpression.identifierList() != null) {
                 outputColumnNames.addAll(identifierNames(namedExpression.identifierList()));
             } else {
                 outputColumnNames.add(projection == null ? namedExpression.expression().getText() : projection.targetColumn);
             }
             if (projection != null) {
-                projection = withScalarSubquerySources(projection, namedExpression, positional);
+                projection = withScalarSubquerySources(projection, namedExpression);
                 projections.add(projection);
                 Set<String> windowReferences = new LinkedHashSet<>();
                 collectWindowReferences(namedExpression.expression(), windowReferences);
@@ -1789,9 +1790,8 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         return null;
     }
 
-    private Projection withScalarSubquerySources(Projection projection, SqlBaseParser.NamedExpressionContext ctx,
-                                                  boolean positionalInsert) {
-        if ((ctx.name == null && !positionalInsert) || !containsSubquery(ctx.expression())) {
+    private Projection withScalarSubquerySources(Projection projection, SqlBaseParser.NamedExpressionContext ctx) {
+        if (!containsSubquery(ctx.expression())) {
             return projection;
         }
         Set<SourceColumn> sources = new LinkedHashSet<>();
@@ -3811,7 +3811,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         return projection(ctx, ordinal, false);
     }
 
-    private static Projection projection(SqlBaseParser.NamedExpressionContext ctx, int ordinal, boolean positionalInsert) {
+    private static Projection projection(SqlBaseParser.NamedExpressionContext ctx, int ordinal, boolean allowExpressionTarget) {
         String expression = ctx.expression().getText();
         Projection star = starProjection(ctx.expression(), expression, ordinal);
         if (star != null) {
@@ -3823,15 +3823,18 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         String inferredColumn = sourceColumns.size() == 1
                 ? inferredSingleSourceTargetColumn(expression, sourceColumns.get(0))
                 : null;
+        if (ctx.identifierList() != null) {
+            return null;
+        }
         if (sourceColumns.isEmpty() && ctx.name == null) {
             return new Projection(sourceColumns, expression, expression, ordinal);
         }
-        if (!positionalInsert && sourceColumns.size() > 1 && ctx.name == null) {
+        if (!allowExpressionTarget && sourceColumns.size() > 1 && ctx.name == null) {
             return null;
         }
         String targetColumn = ctx.name == null ? inferredColumn : cleanIdentifier(ctx.name.getText());
         if (targetColumn == null) {
-            if (!positionalInsert) {
+            if (!allowExpressionTarget) {
                 return null;
             }
             targetColumn = expression;

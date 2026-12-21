@@ -18,6 +18,24 @@ import static org.junit.Assert.assertTrue;
 
 public class IndependentSqlAnalysisTest {
     @Test
+    public void autodetectsSparkCteReadAfterMysqlFailsOnDashComments() {
+        String sql = "WITH input AS (SELECT id DIV 2 AS bucket FROM app.users) "
+                + "--comment\nSELECT bucket FROM input";
+        LineageResult automatic = LineSql.parse(sql);
+        assertEquals(SqlDialect.SPARK, automatic.getDialect());
+        assertEquals(new TableRef(null, "app", "users"), automatic.getInputTables().get(0));
+        assertEquals("id", automatic.getColumnLineage().get(0).getSources().get(0).getName());
+        assertTrue(automatic.getDiagnostics().isEmpty());
+
+        LineageResult explicit = LineSql.parse(sql, SqlDialect.MYSQL);
+        assertEquals(SqlDialect.MYSQL, explicit.getDialect());
+        assertTrue(explicit.getDiagnostics().stream().anyMatch(d -> "MYSQL_PARSE_ERROR".equals(d.getCode())));
+        LineageResult subtraction = LineSql.parse("SELECT id DIV 2--id AS x FROM app.users");
+        assertEquals(SqlDialect.MYSQL, subtraction.getDialect());
+        assertTrue(subtraction.getDiagnostics().isEmpty());
+    }
+
+    @Test
     public void mysqlResolvesRoleAsAColumnThroughACte() {
         ParsedSql parsed = LineSql.parseSyntax(
                 "WITH projected AS (SELECT t.*, role FROM app.users t) SELECT role FROM projected",

@@ -967,7 +967,12 @@ hint
 
 hintStatement
     : hintName=simpleIdentifier
-    | hintName=simpleIdentifier LEFT_PAREN parameters+=primaryExpression (COMMA parameters+=primaryExpression)* RIGHT_PAREN
+    | hintName=simpleIdentifier LEFT_PAREN parameters+=hintParameter (COMMA parameters+=hintParameter)* RIGHT_PAREN
+    ;
+
+hintParameter
+    : primaryExpression
+    | identifier EQ expression
     ;
 
 fromClause
