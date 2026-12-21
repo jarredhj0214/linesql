@@ -59,7 +59,8 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
         script = SqlTextNormalizer.maskLeadingBom(script);
         List<LineageResult> results = new ArrayList<>();
         DialectCandidate scriptCandidate = selectScriptDialect(script, options);
-        List<String> statements = splitScript(script, options, scriptCandidate);
+        SimpleStatementSplitter.ScriptStatements split = splitScript(script, options, scriptCandidate);
+        List<String> statements = split.statements;
         for (String statement : statements) {
             DialectCandidate statementCandidate = selectStatementDialect(statement, options);
             DialectCandidate candidate = statementCandidate;
@@ -101,7 +102,23 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
             applyDetection(result, candidate);
             results.add(result);
         }
+        if (split.unterminatedCommentOffset >= 0) {
+            SqlDialect dialect = SqlDialect.UNKNOWN;
+            if (!options.getDialectHints().isEmpty()) {
+                dialect = options.getDialectHints().get(0);
+            } else if (scriptCandidate != null
+                    && scriptCandidate.getConfidence() > SimpleDialectDetector.GENERIC_SPARK_CONFIDENCE) {
+                dialect = scriptCandidate.getDialect();
+            }
+            Diagnostic diagnostic = unterminatedComment(split.unterminatedCommentOffset);
+            results.add(LineageResult.error(dialect, diagnostic.getCode(), diagnostic.getMessage()));
+        }
         return results;
+    }
+
+    private static Diagnostic unterminatedComment(int offset) {
+        return Diagnostic.error("SQL_UNTERMINATED_BLOCK_COMMENT",
+                "Unterminated SQL block comment at character offset " + offset + " (zero-based).");
     }
 
     private DialectCandidate postgresFallback(String statement, ParseOptions options, DialectCandidate candidate,
@@ -483,8 +500,13 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
 
     public List<ParsedSql> parseScriptSyntax(String script, SqlDialect dialect, ParseOptions options) {
         List<ParsedSql> parsed = new ArrayList<>();
-        for (String statement : splitScript(SqlTextNormalizer.maskLeadingBom(script), options, null)) {
+        SimpleStatementSplitter.ScriptStatements split = splitScript(SqlTextNormalizer.maskLeadingBom(script), options, null);
+        for (String statement : split.statements) {
             parsed.add(parseSyntax(statement, dialect, options));
+        }
+        if (split.unterminatedCommentOffset >= 0) {
+            parsed.add(new ParsedSql(dialect, script.substring(split.unterminatedCommentOffset), null,
+                    java.util.Collections.singletonList(unterminatedComment(split.unterminatedCommentOffset))));
         }
         return parsed;
     }
@@ -498,11 +520,12 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
                 "No independent lineage analyzer registered for dialect: " + parsed.getDialect());
     }
 
-    private List<String> splitScript(String script, ParseOptions options, DialectCandidate scriptCandidate) {
+    private SimpleStatementSplitter.ScriptStatements splitScript(String script, ParseOptions options,
+                                                                  DialectCandidate scriptCandidate) {
         if (statementSplitter.getClass() != SimpleStatementSplitter.class) {
-            return statementSplitter.split(script);
+            return new SimpleStatementSplitter.ScriptStatements(statementSplitter.split(script), -1,
+                    false, false, false, false);
         }
-        SimpleStatementSplitter splitter = (SimpleStatementSplitter) statementSplitter;
         if (!options.getDialectHints().isEmpty()) {
             SqlDialect dialect = options.getDialectHints().get(0);
             if (dialect == SqlDialect.OCEANBASE) {
@@ -516,17 +539,17 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
                     dialect = SqlDialect.ORACLE;
                 }
             }
-            return splitter.split(script, dialect);
+            return SimpleStatementSplitter.splitWithDelimiters(script, dialect);
         }
         if (scriptCandidate != null && scriptCandidate.getDialect() == SqlDialect.SQLSERVER) {
-            return splitter.splitDetectedSqlServerBatches(script);
+            return ((SimpleStatementSplitter) statementSplitter).splitDetectedSqlServerBatches(script);
         }
         if (scriptCandidate != null && scriptCandidate.getDialect() == SqlDialect.ORACLE
                 && (SimpleStatementSplitter.containsOracleSlashLine(script)
                     || SimpleStatementSplitter.isOracleBlockScript(script))) {
-            return splitter.split(script, SqlDialect.ORACLE);
+            return SimpleStatementSplitter.splitWithDelimiters(script, SqlDialect.ORACLE);
         }
-        return splitter.split(script);
+        return SimpleStatementSplitter.splitWithDelimiters(script, SqlDialect.UNKNOWN);
     }
 
     private DialectCandidate selectStatementDialect(String statement, ParseOptions options) {

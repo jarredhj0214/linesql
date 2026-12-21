@@ -95,14 +95,14 @@ public class SimpleStatementSplitter implements StatementSplitter {
         return splitWithDelimiters(script, dialect).statements;
     }
 
-    List<String> splitDetectedSqlServerBatches(String script) {
+    ScriptStatements splitDetectedSqlServerBatches(String script) {
         if (containsSqlServerGo(script)) {
             ScriptStatements batches = splitWithDelimiters(script, SqlDialect.SQLSERVER);
             if (batches.sqlServerGo) {
-                return batches.statements;
+                return batches;
             }
         }
-        return split(script);
+        return splitWithDelimiters(script, SqlDialect.UNKNOWN);
     }
 
     static String withoutPostgresCopyData(String script) {
@@ -114,7 +114,7 @@ public class SimpleStatementSplitter implements StatementSplitter {
         return sql.length() == 0 ? script : sql.toString();
     }
 
-    private static ScriptStatements splitWithDelimiters(String script, SqlDialect dialect) {
+    static ScriptStatements splitWithDelimiters(String script, SqlDialect dialect) {
         return splitWithDelimiters(script, dialect, null);
     }
 
@@ -151,6 +151,7 @@ public class SimpleStatementSplitter implements StatementSplitter {
         Matcher mysqlOpening = MYSQL_BEGIN.matcher(script).useTransparentBounds(true);
         Matcher atomicOpening = POSTGRES_ATOMIC.matcher(script).useTransparentBounds(true);
         int blockCommentDepth = 0;
+        int blockCommentStart = -1;
 
         for (int i = 0; i < script.length(); i++) {
             char c = script.charAt(i);
@@ -278,6 +279,7 @@ public class SimpleStatementSplitter implements StatementSplitter {
             }
             if (quote == 0 && c == '/' && next == '*') {
                 current.append(c).append(next);
+                blockCommentStart = i;
                 i++;
                 blockCommentDepth = 1;
                 continue;
@@ -373,7 +375,8 @@ public class SimpleStatementSplitter implements StatementSplitter {
         if (sqlWithoutCopyData != null && previousCopyEnd > 0) {
             sqlWithoutCopyData.append(script, previousCopyEnd, script.length());
         }
-        return new ScriptStatements(statements, sawGo, sawOracleSlash, sawMySqlDelimiter, sawPostgresCommand);
+        return new ScriptStatements(statements, blockCommentDepth == 0 ? -1 : blockCommentStart,
+                sawGo, sawOracleSlash, sawMySqlDelimiter, sawPostgresCommand);
     }
 
     static boolean containsMySqlDelimiterDirective(String sql) {
@@ -429,16 +432,18 @@ public class SimpleStatementSplitter implements StatementSplitter {
         return quoted || delimiter.length() == 0 ? null : delimiter.toString();
     }
 
-    private static final class ScriptStatements {
-        private final List<String> statements;
+    static final class ScriptStatements {
+        final List<String> statements;
+        final int unterminatedCommentOffset;
         private final boolean sqlServerGo;
         private final boolean oracleSlash;
         private final boolean mySqlDelimiterDirective;
         private final boolean postgresClientCommand;
 
-        private ScriptStatements(List<String> statements, boolean sqlServerGo, boolean oracleSlash,
+        ScriptStatements(List<String> statements, int unterminatedCommentOffset, boolean sqlServerGo, boolean oracleSlash,
                                  boolean mySqlDelimiterDirective, boolean postgresClientCommand) {
             this.statements = statements;
+            this.unterminatedCommentOffset = unterminatedCommentOffset;
             this.sqlServerGo = sqlServerGo;
             this.oracleSlash = oracleSlash;
             this.mySqlDelimiterDirective = mySqlDelimiterDirective;

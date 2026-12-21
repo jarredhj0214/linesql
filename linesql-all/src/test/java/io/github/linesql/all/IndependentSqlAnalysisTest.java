@@ -18,6 +18,36 @@ import static org.junit.Assert.assertTrue;
 
 public class IndependentSqlAnalysisTest {
     @Test
+    public void reportsUnclosedNestedBlockCommentInsteadOfEmptySql() {
+        String sql = "/* report header \n/* section label */ SELECT id FROM app.events;";
+        LineageResult auto = LineSql.parse(sql);
+        assertEquals(SqlDialect.UNKNOWN, auto.getDialect());
+        assertEquals("SQL_UNTERMINATED_BLOCK_COMMENT", auto.getDiagnostics().get(0).getCode());
+        assertEquals("SQL_UNTERMINATED_BLOCK_COMMENT",
+                LineSql.parse(sql, SqlDialect.SPARK).getDiagnostics().get(0).getCode());
+        assertEquals("SQL_UNTERMINATED_BLOCK_COMMENT",
+                LineSql.parseScriptSyntax(sql, SqlDialect.SPARK).get(0).getDiagnostics().get(0).getCode());
+
+        LineageResult starRocks = LineSql.parse(sql, SqlDialect.STARROCKS);
+        assertTrue(starRocks.getDiagnostics().toString(), starRocks.getDiagnostics().isEmpty());
+        assertEquals(new TableRef(null, "app", "events"), starRocks.getInputTables().get(0));
+        assertTrue(LineSql.parseScript("/* outer /* nested */ closed */", SqlDialect.SPARK).isEmpty());
+
+        LineageResult corrected = LineSql.parse(sql.replace("header", "header */"));
+        assertEquals(SqlDialect.SPARK, corrected.getDialect());
+        assertEquals(new TableRef(null, "app", "events"), corrected.getInputTables().get(0));
+        assertTrue(corrected.getDiagnostics().toString(), corrected.getDiagnostics().isEmpty());
+    }
+
+    @Test
+    public void preservesCompletedStatementsBeforeAnUnclosedBlockComment() {
+        List<LineageResult> results = LineSql.parseScript("SELECT id FROM app.events; /* unfinished", SqlDialect.SPARK);
+        assertEquals(2, results.size());
+        assertEquals(new TableRef(null, "app", "events"), results.get(0).getInputTables().get(0));
+        assertEquals("SQL_UNTERMINATED_BLOCK_COMMENT", results.get(1).getDiagnostics().get(0).getCode());
+    }
+
+    @Test
     public void autodetectsMultipleNamedPartitionsInAStarRocksRead() {
         String sql = "SELECT SUM(amount) AS total FROM lake.sales.orders PARTITION (p1, p2) WHERE day > 0";
         LineageResult result = LineSql.parse(sql);
