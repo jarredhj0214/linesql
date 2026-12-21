@@ -3527,6 +3527,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             return;
         }
         if (sourceColumn.qualifier != null || firstVisibleInputTable == null || sourceColumn.name.contains(".")
+                || (visibleRelationCount > 1 && knownVisibleRelationSchemas())
                 || usingJoinKeys.containsKey(sourceColumn.name.toLowerCase(Locale.ROOT))) {
             return;
         }
@@ -3609,6 +3610,13 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             TableRef table = defaultTable;
             if (sourceColumn.qualifier != null) {
                 table = tableAliases.get(sourceColumn.qualifier.toLowerCase(java.util.Locale.ROOT));
+            } else if (table == null && knownVisibleRelationSchemas() && !sourceColumn.name.contains(".")) {
+                List<ColumnRef> schemaRefs = uniqueSchemaColumnRefs(sourceColumn.name);
+                if (schemaRefs == null) {
+                    return null;
+                }
+                refs.addAll(schemaRefs);
+                continue;
             } else if (table == null) {
                 List<ColumnRef> hintedRefs = uniqueQualifiedColumnHint(sourceColumn.name);
                 if (hintedRefs != null) {
@@ -3749,6 +3757,66 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             }
         }
         return false;
+    }
+
+    private boolean knownVisibleRelationSchemas() {
+        if (context == null || context.getTableColumns().isEmpty()) {
+            return false;
+        }
+        for (VisibleRelation relation : visibleRelations) {
+            if (relation.table != null) {
+                if (!hasTableSchema(relation.table)) {
+                    return false;
+                }
+                continue;
+            }
+            Map<String, List<ColumnRef>> columns = derivedColumnLineage.get(relation.derivedName);
+            if (columns == null || columns.getOrDefault("*", Collections.emptyList()).stream()
+                    .anyMatch(ref -> !hasTableSchema(ref.getTable()))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean hasTableSchema(TableRef table) {
+        return table != null && context.getTableColumns().containsKey(relationKey(table));
+    }
+
+    private boolean tableHasColumn(TableRef table, String name) {
+        return context.getTableColumns().get(relationKey(table)).stream().anyMatch(name::equalsIgnoreCase);
+    }
+
+    private List<ColumnRef> uniqueSchemaColumnRefs(String name) {
+        List<ColumnRef> found = null;
+        for (VisibleRelation relation : visibleRelations) {
+            if (relation.table != null) {
+                if (tableHasColumn(relation.table, name)) {
+                    if (found != null) {
+                        return null;
+                    }
+                    found = singletonColumnRef(relation.table, name);
+                }
+                continue;
+            }
+            Map<String, List<ColumnRef>> columns = derivedColumnLineage.get(relation.derivedName);
+            List<ColumnRef> named = caseInsensitiveColumnRefs(columns, name);
+            if (named != null) {
+                if (found != null) {
+                    return null;
+                }
+                found = named;
+            }
+            for (ColumnRef wildcard : columns.getOrDefault("*", Collections.emptyList())) {
+                if (tableHasColumn(wildcard.getTable(), name)) {
+                    if (found != null) {
+                        return null;
+                    }
+                    found = singletonColumnRef(wildcard.getTable(), name);
+                }
+            }
+        }
+        return found;
     }
 
     private TableRef uniqueVisibleBaseTableForUnqualifiedColumn(SourceColumn sourceColumn) {

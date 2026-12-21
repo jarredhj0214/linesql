@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.linesql.core.LineSql;
 import io.github.linesql.core.model.ColumnUsage;
 import io.github.linesql.core.model.LineageResult;
+import io.github.linesql.core.model.ParseContext;
 import io.github.linesql.core.model.SqlDialect;
 import io.github.linesql.core.model.StatementType;
 import org.junit.Test;
@@ -25,6 +26,49 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 public class SparkDialectParserTest {
+    @Test
+    public void resolvesUnqualifiedColumnsThroughRankedDerivedStarsWithSchemas() {
+        String sql = "SELECT move_status, line_status, box_status FROM app.moves m "
+                + "JOIN (SELECT * FROM (SELECT *, ROW_NUMBER() OVER (ORDER BY id) AS rn "
+                + "FROM app.lines) ranked WHERE rn = 1) l ON m.id = l.id "
+                + "LEFT JOIN (SELECT * FROM app.boxes) b ON l.id = b.id";
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("app.moves", new LinkedHashSet<>(Arrays.asList("id", "move_status")));
+        context.getTableColumns().put("app.lines", new LinkedHashSet<>(Arrays.asList("id", "line_status")));
+        context.getTableColumns().put("app.boxes", new LinkedHashSet<>(Arrays.asList("id", "box_status")));
+
+        LineageResult result = LineSql.parse(sql, SqlDialect.SPARK, context);
+        assertEquals(Arrays.asList("app.moves.move_status", "app.lines.line_status", "app.boxes.box_status"),
+                result.getColumnLineage().stream()
+                        .map(lineage -> columnName(lineage.getSources().get(0))).collect(Collectors.toList()));
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+    }
+
+    @Test
+    public void resolvesUnqualifiedJoinColumnsOnlyWithCompleteUnambiguousSchemas() {
+        String sql = "SELECT domain_id AS domain, app_id, strategy_id, level FROM app.application, app.strategy";
+        ParseContext context = new ParseContext();
+        context.setDefaultCatalog("lake");
+        context.getTableColumns().put("lake.app.application", new LinkedHashSet<>(Arrays.asList("domain_id", "app_id")));
+
+        LineageResult incomplete = LineSql.parse(sql, SqlDialect.SPARK, context);
+        assertTrue(incomplete.getColumnLineage().isEmpty());
+
+        context.getTableColumns().put("lake.app.strategy", new LinkedHashSet<>(Arrays.asList("strategy_id", "level")));
+        LineageResult complete = LineSql.parse(sql, SqlDialect.SPARK, context);
+        assertEquals(Arrays.asList("lake.app.application.domain_id", "lake.app.application.app_id",
+                        "lake.app.strategy.strategy_id", "lake.app.strategy.level"),
+                complete.getColumnLineage().stream()
+                        .map(lineage -> columnName(lineage.getSources().get(0))).collect(Collectors.toList()));
+        assertTrue(complete.getDiagnostics().toString(), complete.getDiagnostics().isEmpty());
+
+        context.getTableColumns().get("lake.app.strategy").add("DOMAIN_ID");
+        LineageResult ambiguous = LineSql.parse(sql, SqlDialect.SPARK, context);
+        assertEquals(3, ambiguous.getColumnLineage().size());
+        assertTrue(ambiguous.getDiagnostics().stream()
+                .anyMatch(diagnostic -> "COLUMN_LINEAGE_PARTIAL".equals(diagnostic.getCode())));
+    }
+
     @Test
     public void namesColumnsMissingFromAnUpstreamCteProjection() {
         String ctes = "WITH base AS (SELECT id%s FROM app.events), "

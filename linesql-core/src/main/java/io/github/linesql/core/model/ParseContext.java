@@ -3,10 +3,12 @@ package io.github.linesql.core.model;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 
 public class ParseContext {
     private String defaultCatalog;
     private String defaultSchema;
+    private final Map<String, Set<String>> tableColumns = new LinkedHashMap<>();
     private Map<String, LineageResult> temporaryRelations = new LinkedHashMap<String, LineageResult>();
     private final Map<SqlDialect, Map<String, LineageResult>> sessionTemporaryRelations =
             new EnumMap<>(SqlDialect.class);
@@ -30,6 +32,14 @@ public class ParseContext {
 
     public void setDefaultSchema(String defaultSchema) {
         this.defaultSchema = defaultSchema;
+    }
+
+    /**
+     * Complete column names keyed by lowercase table name, including the catalog and
+     * schema when set or present in the SQL. Omit tables whose schema is unknown.
+     */
+    public Map<String, Set<String>> getTableColumns() {
+        return tableColumns;
     }
 
     public Map<String, LineageResult> getTemporaryRelations() {
