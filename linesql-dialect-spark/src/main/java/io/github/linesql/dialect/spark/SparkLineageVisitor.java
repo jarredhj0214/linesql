@@ -2688,7 +2688,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
                 () -> lineageForQueryTerm(union.right, true).getColumnLineage())) {
             return false;
         }
-        registerDerivedRelation(name, query, aliases, true);
+        registerDerivedRelation(name, query, aliases);
         return true;
     }
 
@@ -2699,14 +2699,10 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     private void registerDerivedRelation(String relationName,
                                          SqlBaseParser.QueryContext query,
                                          List<String> columnAliases) {
-        registerDerivedRelation(relationName, query, columnAliases, false);
-    }
-
-    private void registerDerivedRelation(String relationName, SqlBaseParser.QueryContext query,
-                                         List<String> columnAliases, boolean preserveProjectionPositions) {
         LineageResult relationResult = new LineageResult();
         SparkLineageVisitor relationVisitor = new SparkLineageVisitor(relationResult);
-        relationVisitor.preserveProjectionPositions = preserveProjectionPositions;
+        // Even unnamed or unresolved expressions occupy a derived output position.
+        relationVisitor.preserveProjectionPositions = true;
         relationVisitor.cteNames.addAll(cteNames);
         relationVisitor.derivedColumnLineage.putAll(derivedColumnLineage);
         relationVisitor.derivedAliases.putAll(derivedAliases);

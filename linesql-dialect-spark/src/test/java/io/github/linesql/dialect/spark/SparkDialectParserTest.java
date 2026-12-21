@@ -14,6 +14,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -23,6 +25,54 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 public class SparkDialectParserTest {
+    @Test
+    public void expandsUnnamedExpressionsThroughDerivedStars() {
+        assertDerivedProjectionLineage("WITH c AS (SELECT id, price * qty FROM app.orders), "
+                        + "d AS (SELECT * FROM c) SELECT * FROM d", "price*qty", "id");
+        assertDerivedProjectionLineage("SELECT t.* FROM (SELECT id, price * qty FROM app.orders) t",
+                "price*qty", "id");
+    }
+
+    @Test
+    public void mapsDerivedAliasesToUnnamedExpressionsByPosition() {
+        assertDerivedProjectionLineage("WITH c AS (SELECT id, price * qty FROM app.orders), "
+                        + "d(order_id, total) AS (SELECT * FROM c) SELECT order_id, total FROM d",
+                "total", "order_id");
+        assertDerivedProjectionLineage("WITH c(total, order_id) AS (SELECT price * qty, id FROM app.orders) "
+                        + "SELECT order_id, total FROM c", "total", "order_id");
+        assertDerivedProjectionLineage("SELECT t.order_id, t.total "
+                        + "FROM (SELECT id, price * qty FROM app.orders) t(order_id, total)",
+                "total", "order_id");
+    }
+
+    @Test
+    public void resolvesQualifiedUnnamedDerivedColumnToPhysicalSources() {
+        LineageResult result = LineSql.parse(
+                "SELECT t.`price*qty` FROM (SELECT price * qty FROM app.orders) t", SqlDialect.SPARK);
+
+        assertEquals(1, result.getColumnLineage().size());
+        assertEquals("price*qty", result.getColumnLineage().get(0).getTarget().getName());
+        assertEquals(Arrays.asList("app.orders.price", "app.orders.qty"),
+                result.getColumnLineage().get(0).getSources().stream()
+                        .map(SparkDialectParserTest::columnName).collect(Collectors.toList()));
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+    }
+
+    private static void assertDerivedProjectionLineage(String sql, String expressionName, String idName) {
+        LineageResult result = LineSql.parse(sql, SqlDialect.SPARK);
+
+        assertEquals(sql, 2, result.getColumnLineage().size());
+        assertEquals(sql, idName, result.getColumnLineage().get(0).getTarget().getName());
+        assertEquals(sql, Collections.singletonList("app.orders.id"),
+                result.getColumnLineage().get(0).getSources().stream()
+                        .map(SparkDialectParserTest::columnName).collect(Collectors.toList()));
+        assertEquals(sql, expressionName, result.getColumnLineage().get(1).getTarget().getName());
+        assertEquals(sql, Arrays.asList("app.orders.price", "app.orders.qty"),
+                result.getColumnLineage().get(1).getSources().stream()
+                        .map(SparkDialectParserTest::columnName).collect(Collectors.toList()));
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+    }
+
     @Test(timeout = 30000)
     public void parsesWideNestedCtesWithSharedSourceTables() {
         int width = 768;
