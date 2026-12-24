@@ -1,88 +1,58 @@
-# LineSQL
+![LineSQL — SQL parsing and column lineage for nine dialects](docs/assets/banner.svg)
 
-Parse SQL and trace table and column lineage across nine dialects.
+[**Run the example**](#run-the-example) · [**Java API**](#java-api) · [**Dialect coverage**](#dialect-coverage) · [**Output reference**](#output-reference) · [**Contributing**](#contributing)
 
-[![Maven](https://github.com/jarredhj0214/linesql/actions/workflows/maven.yml/badge.svg)](https://github.com/jarredhj0214/linesql/actions/workflows/maven.yml)
-[![Maven Central](https://img.shields.io/maven-central/v/io.github.jarredhj0214/linesql-all.svg?label=Maven%20Central)](https://central.sonatype.com/artifact/io.github.jarredhj0214/linesql-all)
-[![License](https://img.shields.io/github/license/jarredhj0214/linesql.svg)](LICENSE)
-[![Java](https://img.shields.io/badge/Java-8%2B-blue.svg)](pom.xml)
-[![ANTLR4](https://img.shields.io/badge/ANTLR-4.9.3-orange.svg)](pom.xml)
+LineSQL is a Java library and CLI for tracing SQL dependencies without executing queries. Use it to inspect a syntax tree, map source columns to outputs, or find the filters and joins that decide which rows reach a report.
 
-LineSQL is a JVM-native, ANTLR4-based SQL lineage parser for real-world data platform SQL.
+## Can a column change a report without appearing in it?
 
-LineSQL 2.0 lets you inspect a SQL syntax tree and its diagnostics, analyze lineage from that tree, or run both steps in one call. All three workflows support Spark, Hive, Flink, StarRocks, MySQL, Oracle, SQL Server, PostgreSQL, and OceanBase.
+Yes. Change which payments have `state = 'OK'` and a different set of orders can enter the report. The report contains only an order ID and a net amount. Neither output gets its value from `payments.state`.
 
-LineSQL is not a SQL execution engine, optimizer, or query planner. It is built for metadata platforms, data catalogs, governance systems, quality platforms, impact analysis, and lineage services that need practical SQL understanding inside JVM applications.
+![Solid arrows connect order fields to report values. Dashed arrows connect payment state and net amount to filters, and order keys to the join.](docs/assets/lineage.svg)
 
-If LineSQL helps your data platform work, please star the repository. Stars make it easier for more SQL cases, dialect contributors, and production feedback to find the project.
-
-## Lineage in One Glance
+This Spark SQL example has two CTEs, an unnamed calculation, and a wildcard. The CTE column list names the calculation `net` by position. LineSQL follows it through `SELECT *` to the two physical columns behind `revenue`.
 
 ```sql
-CREATE TEMPORARY VIEW active_users AS
-SELECT id, name, dt
-FROM ods.users
-WHERE status = 'ACTIVE';
-
-INSERT OVERWRITE TABLE ads.user_summary(user_id, user_name)
-SELECT id, name
-FROM active_users
-WHERE dt = '${bizdate}';
+WITH priced (oid, net) AS (
+  SELECT id, gross - discount FROM demo.orders
+), kept AS (
+  SELECT * FROM priced WHERE net > 0
+)
+INSERT OVERWRITE TABLE demo.report
+SELECT k.oid, k.net AS revenue
+FROM kept k JOIN demo.payments p ON k.oid = p.order_id
+WHERE p.state = 'OK';
 ```
 
-LineSQL resolves the temporary view and keeps the final source-to-target lineage:
+## Run the example
 
-**Table lineage**
+With Java 8 or later, save the [SQL above](docs/examples/report.sql) as `report.sql` and run these commands in the same directory. No Spark installation or database credentials are needed.
 
-```text
-ods.users -> active_users -> ads.user_summary
+```bash
+base=https://repo.maven.apache.org/maven2/io/github/jarredhj0214
+curl -fLO "$base/linesql-cli/2.0.1/linesql-cli-2.0.1.jar"
+java -jar linesql-cli-2.0.1.jar --dialect SPARK < report.sql
 ```
 
-**Column lineage**
+The CLI prints a JSON array with one result per statement. Here are the relevant fields from the [complete output](docs/examples/report.json), with the `demo` schema omitted for readability.
 
-```text
-ods.users.id   -> active_users.id   -> ads.user_summary.user_id
-ods.users.name -> active_users.name -> ads.user_summary.user_name
-```
+| Field | Target or clause | Source columns |
+| --- | --- | --- |
+| `columnLineage` | `report.oid` | `orders.id` |
+| `columnLineage` | `report.revenue` | `orders.gross`, `orders.discount` |
+| `columnUsages` | `WHERE` | `orders.gross`, `orders.discount`, **`payments.state`** |
+| `columnUsages` | `JOIN_ON` | `orders.id`, `payments.order_id` |
 
-**Clause column usage**
+**Try a change.** Replace subtraction with addition and compare the JSON. In 2.0.1, this example produces identical results from LineSQL. The same columns feed the same outputs, and the outer expression is still `k.net`. To check whether amounts or row membership changed, compare the inner expressions or run a data test.
 
-```text
-ods.users.status  used by WHERE
-ods.users.dt      used by WHERE through active_users
-```
+## Java API
 
-It keeps useful lineage even when SQL is a script, contains temporary views, uses scheduler variables, or mixes dialect-specific syntax.
+[![Build](https://github.com/jarredhj0214/linesql/actions/workflows/maven.yml/badge.svg)](https://github.com/jarredhj0214/linesql/actions/workflows/maven.yml)
+[![Maven Central](https://img.shields.io/maven-central/v/io.github.jarredhj0214/linesql-all.svg?label=Maven%20Central)](https://central.sonatype.com/artifact/io.github.jarredhj0214/linesql-all)
+[![Java 8+](https://img.shields.io/badge/Java-8%2B-blue.svg)](pom.xml)
+[![License](https://img.shields.io/github/license/jarredhj0214/linesql.svg)](LICENSE)
 
-```mermaid
-flowchart LR
-    source["ods.users"]
-    temp["active_users<br/>temporary view"]
-    target["ads.user_summary"]
-    c1["id -> user_id"]
-    c2["name -> user_name"]
-    filters["WHERE columns<br/>status, dt"]
-
-    source --> temp --> target
-    source --> c1 --> target
-    source --> c2 --> target
-    source --> filters
-```
-
-## At a Glance
-
-```java
-import io.github.linesql.core.LineSql;
-import io.github.linesql.core.model.LineageResult;
-
-LineageResult result = LineSql.parse(
-    "insert into ads.user_summary(user_id) select id from ods.users"
-);
-
-System.out.println(result.getInputTables());      // ods.users
-System.out.println(result.getOutputTables());     // ads.user_summary
-System.out.println(result.getColumnLineage());    // ods.users.id -> ads.user_summary.user_id
-```
+Add all nine dialects with one Maven dependency. For a smaller classpath, use `linesql-core` plus the specific modules you need, such as `linesql-dialect-spark`, at the same version.
 
 ```xml
 <dependency>
@@ -92,402 +62,121 @@ System.out.println(result.getColumnLineage());    // ods.users.id -> ads.user_su
 </dependency>
 ```
 
-## Why LineSQL
+For a single result, call `LineSql.parse(sql, SqlDialect.SPARK)`. For syntax checks or repeated analysis, keep the parsed tree.
 
-Modern data platforms rarely run one clean SQL dialect. Real SQL often mixes Spark, Hive, Flink, StarRocks, MySQL, Oracle, SQL Server, scheduler placeholders, temporary views, UDTFs, Chinese identifiers, long scripts, and partially broken statements.
+![LineSql.parseSyntax returns a ParsedSql tree. LineSql.analyze combines the tree with a ParseContext to produce a LineageResult.](docs/assets/architecture.svg)
 
-LineSQL is designed around these constraints:
+### Reuse a syntax tree
 
-- **Automatic dialect detection**: `LineSql.parse(sql)` is the default entry point.
-- **Lineage-first output**: table lineage, column lineage, and clause-level column usages are part of the public model.
-- **Graceful degradation**: keep table references, `referencedColumns`, `outputColumns`, and diagnostics when complete column lineage is unavailable. Unresolved field ownership remains unassigned.
-- **Script-friendly parsing**: bad statements should not block the rest of a script.
-- **JVM-native integration**: suitable for Java catalog, governance, metadata, quality, and impact-analysis services.
-
-## Use Cases
-
-LineSQL is built for systems that need SQL understanding without owning a full query planner:
-
-| Use case | What LineSQL provides |
-| --- | --- |
-| Data catalog ingestion | Source tables, target tables, affected tables, and parser diagnostics |
-| Column-level lineage | Projection, insert, CTAS, view, update, and merge dependencies where supported |
-| Impact analysis | Downstream table and column dependencies from SQL scripts |
-| Data governance | Clause-level usages for filters, grouping, ordering, and DML predicates |
-| SQL inventory | Statement type, dialect, parse warnings, and unsupported SQL visibility |
-| Migration assessment | Dialect detection and case-backed compatibility checks |
-
-## What Makes It Different
-
-LineSQL optimizes for lineage extraction rather than query execution. The parser accepts production-oriented SQL shapes, keeps dialect-specific grammar modules, and exposes one result model so downstream services do not need to normalize every engine by themselves.
-
-The core contract is simple:
-
-- parse one statement or a multi-statement script;
-- detect the dialect automatically or accept an explicit dialect;
-- return source tables, target tables, column lineage, clause column usages, warnings, and errors;
-- preserve partial results when a script contains unsupported or broken SQL;
-- keep every supported scenario backed by SQL case files and manifest assertions.
-
-## Positioning
-
-| Project type | Primary goal | Best fit | LineSQL difference |
-| --- | --- | --- | --- |
-| Query planner and optimizer | Validate, transform, and optimize relational plans | Engines, optimizers, federated query layers | LineSQL avoids planning and focuses on practical lineage output |
-| General SQL parser | Parse SQL syntax into generic AST structures | SQL editors, simple analyzers, generic tooling | LineSQL returns a lineage model directly instead of only AST nodes |
-| SQL transpiler | Convert SQL across dialects | Migration and dialect conversion | LineSQL focuses on source-to-target lineage, diagnostics, and production scripts |
-| LineSQL | Extract table and column lineage from platform SQL | Catalogs, governance, quality, metadata, impact analysis | JVM-native, multi-dialect, lineage-first, case-backed |
-
-## Current Status
-
-LineSQL 1.0 is the first stable release line for the public API and lineage result model. Dialect coverage is still expanded case by case, and every user-visible claim is backed by SQL case files and manifest assertions.
-
-Current version: [2.0.1](docs/releases/2.0.1.md)
-
-Java compatibility:
-
-- Runtime target: Java 8 bytecode
-- Recommended build JDK: JDK 11
-- ANTLR runtime: 4.9.3
-
-## Support Matrix
-
-Detailed compatibility is case-backed and tracked in [Supported Scenarios](docs/supported-scenarios.md).
-Grammar-domain coverage and development priorities are tracked in [Grammar Coverage Matrix](docs/grammar-coverage-matrix.md).
-Case coverage and benchmark methodology are tracked in [Benchmark and Coverage](docs/benchmark.md).
-
-| Dialect | Status | Auto Detection | Table Lineage | Column Lineage | Column Usage |
-| --- | --- | --- | --- | --- | --- |
-| Spark | Active parser | Yes | Broad production SQL coverage | Positional writes, recursive CTEs, correlated projections, windows, and dynamic SQL from literal session values | Predicate, join, merge, grouping, ordering, and named/inline window usages |
-| MySQL | Active parser | Yes | Broad SELECT, DML, DDL, transaction, account, admin, and lifecycle statement coverage | Direct mappings, recursive CTEs, correlated projections, and directional JOIN USING keys | Common predicate and clause usages |
-| Hive | Active parser | Yes | SELECT, DML, multi-insert, Iceberg time travel and maintenance, view/materialized-view lifecycle, metadata/control, storage/layout DDL, constraints, maintenance, lateral view, sampling, grouping, and named-window coverage | Direct mappings, branch-specific multi-insert mappings, view/CTAS mappings, lateral-view generated columns, collections, aggregates, and common expressions | Predicate, merge, sampling, grouping, ordering, named window, table-model, and layout usages |
-| Flink | Active parser | Yes | SELECT, TABLE queries, DML, default/Hive-compatible DDL, connector/CDC DDL, materialized table, SQL Client utility, temporal join, window TVF, and MATCH_RECOGNIZE coverage | Direct mappings, common expressions, TVF generated columns, window TVF sink mappings, named CTAS ordering, merged JOIN USING keys, and pattern measures | Common predicate, grouping, window descriptor, temporal join, pattern, and clause usages |
-| StarRocks | Active parser | Yes | Broad SELECT, DML, DDL, temporary partitions, recursive CTEs, load, `FILES`, `native_query`, warehouse, lifecycle, proc-path, and vertical-output metadata statement coverage | Direct mappings and common expressions, including configured catalog and schema through CTEs, and external table-function alias-column load mappings | Predicate, clause, metadata/statistics, index, and table-model usages |
-| Oracle | Active parser | Yes | Common SELECT, recursive factoring, vector search and schema, data dictionary views, TABLE(function)/JSON_TABLE/XMLTABLE sources, MATCH_RECOGNIZE, Oracle Text search, DML, DDL, ALTER TABLE maintenance, locking read/control, synonym/DBLink/directory object references, table privilege grants, routine/package lifecycle, DBMS_STATS metadata calls, and PL/SQL block envelope coverage | Direct mappings, common expressions, and MATCH_RECOGNIZE measures | Common predicate, text-search predicate, clause, window, and pattern usages |
-| SQL Server | Active parser | Yes | Common SELECT, temporal-table reads, recursive CTEs, vector search, embeddings, DML, table variables, table-valued/external query functions, external table/data-source/file-format objects, OPENJSON/OPENXML schema columns, DML OUTPUT capture, PIVOT/UNPIVOT relation and generated-column lineage, transaction/session control, backup/restore utilities, DBCC and `sp_*` metadata handling, privilege DDL, synonym object references, sequence/routine/trigger lifecycle with static routine-body table references, and index option coverage | Direct mappings, common expressions, sequence generated values, PIVOT aggregate columns, OPENJSON/OPENXML derived columns, and UNPIVOT generated columns | Common predicate, full-text predicate, and clause usages |
-| PostgreSQL | Active parser | Yes | SELECT, DML, EXPLAIN wrappers, CTAS, VIEW, `ON CONFLICT`, `RETURNING`, `MERGE`, result limiting/pagination, natural and lateral joins, generated columns, table constraints, partition/inheritance DDL, ALTER TABLE column/constraint maintenance, schema/routine/trigger/extension DDL, privilege/default-privilege statements, foreign data wrapper objects, table maintenance/locking, routine, notification, and session control, SQL/XML and JSON/array expressions, and pgvector operators | Direct mappings, generated column expressions, recursive traversal, DML row images, common expressions, `DISTINCT ON`, aggregate `FILTER`, ordered-set aggregates, grouping extensions, lateral derived columns, window frames, named windows | Predicate, merge, grouping, window, table-model, and clause usages |
-| OceanBase | Compatibility-mode parser | Yes | MySQL-mode and Oracle-mode SELECT, DML, DDL, constraints, DBLink, directory, sequence, synonym, package/block envelopes, flashback query, OUTFILE export, locking read, transaction control, EXPLAIN, outline, partition, set-operation, CTE, aggregate, window, hint, MERGE, resource, tenant, tablegroup, cluster zone/server, backup/restore control, and proxy-control coverage | Direct mappings and common expressions through compatibility modes | Predicate, join, merge, DBLink, flashback, and compatibility-mode clause usages |
-
-Automatic detection is anchor-based. Dialect-neutral SQL currently falls back to Spark; callers can pass an explicit dialect when the execution engine is known.
-
-The regression corpus covers all nine dialects. SQL case files and manifest expectations live under each dialect module. The [benchmark table](docs/benchmark.md#current-case-corpus) reports the current counts.
-
-## Modules
-
-| Module | Description |
-| --- | --- |
-| `linesql-all` | Aggregate dependency for core plus all bundled dialect parsers |
-| `linesql-core` | Public model, facade API, parser SPI, statement splitter, dialect detector, diagnostics |
-| `linesql-dialect-spark` | Spark SQL parser and lineage visitor |
-| `linesql-dialect-mysql` | MySQL parser module |
-| `linesql-dialect-hive` | Hive parser module |
-| `linesql-dialect-flink` | Flink parser module |
-| `linesql-dialect-starrocks` | StarRocks parser module |
-| `linesql-dialect-oracle` | Oracle parser module |
-| `linesql-dialect-sqlserver` | SQL Server parser module |
-| `linesql-dialect-postgresql` | PostgreSQL parser for common lineage, DML, DDL, maintenance, routine, and control SQL |
-| `linesql-dialect-oceanbase` | OceanBase MySQL/Oracle compatibility-mode parser module |
-| `linesql-cli` | Command-line JSON output |
-
-## Installation
-
-Most applications can depend on `linesql-all`. It brings in the public API and all bundled dialect parsers, and `LineSql.parse(sql)` discovers them from the classpath.
-
-```xml
-<dependency>
-    <groupId>io.github.jarredhj0214</groupId>
-    <artifactId>linesql-all</artifactId>
-    <version>2.0.1</version>
-</dependency>
-```
-
-For smaller deployments, use `linesql-core` plus only the dialect modules you need.
-
-```xml
-<dependency>
-    <groupId>io.github.jarredhj0214</groupId>
-    <artifactId>linesql-core</artifactId>
-    <version>2.0.1</version>
-</dependency>
-
-<dependency>
-    <groupId>io.github.jarredhj0214</groupId>
-    <artifactId>linesql-dialect-spark</artifactId>
-    <version>2.0.1</version>
-</dependency>
-```
-
-## Quick Start
-
-### Parse SQL and analyze lineage separately
-
-Use `parseSyntax` with an explicit dialect to get a syntax tree and diagnostics. Pass the parsed statement to `analyze` when you need table and column lineage. You can reuse the same syntax tree with different `ParseContext` instances. Treat the tree as read-only.
+When two tables are joined, an unqualified column can be difficult to resolve from SQL alone. Here the catalog tells LineSQL that only `tags` contains `code`. The query is parsed once.
 
 ```java
 import io.github.linesql.core.LineSql;
-import io.github.linesql.core.model.LineageResult;
-import io.github.linesql.core.model.ParsedSql;
-import io.github.linesql.core.model.SqlDialect;
-
-ParsedSql parsed = LineSql.parseSyntax(
-    "insert into ads.user_ids (user_id) select id from ods.users",
-    SqlDialect.STARROCKS
-);
-
-if (parsed.isSuccess()) {
-    LineageResult lineage = LineSql.analyze(parsed);
-    System.out.println(lineage.getColumnLineage()); // ods.users.id -> ads.user_ids.user_id
-} else {
-    parsed.getDiagnostics().forEach(diagnostic -> System.err.println(diagnostic.getMessage()));
-}
-```
-
-For scripts, `parseScriptSyntax(script, dialect)` returns the parsed statements. Pass them to `analyzeScript(statements, context)` to analyze them in order, sharing temporary views and other session state.
-
-### Parse and analyze in one call
-
-Automatic dialect detection:
-
-```java
-import io.github.linesql.core.LineSql;
-import io.github.linesql.core.model.LineageResult;
-
-LineageResult result = LineSql.parse(
-    "insert overwrite table ads.user_summary select id, name from ods.users"
-);
-```
-
-Explicit dialect:
-
-```java
-import io.github.linesql.core.LineSql;
-import io.github.linesql.core.model.LineageResult;
-import io.github.linesql.core.model.SqlDialect;
-
-LineageResult result = LineSql.parse(
-    "select id from ods.users",
-    SqlDialect.SPARK
-);
-```
-
-Script parsing:
-
-```java
-import io.github.linesql.core.LineSql;
-import io.github.linesql.core.model.LineageResult;
-
-import java.util.List;
-
-List<LineageResult> results = LineSql.parseScript(
-    "create temporary view v as select id from ods.users; "
-        + "insert into ads.user_ids select id from v;"
-);
-```
-
-Parse options:
-
-```java
-import io.github.linesql.core.LineSql;
-import io.github.linesql.core.model.LineageResult;
-import io.github.linesql.core.model.ParseOptions;
-import io.github.linesql.core.model.SqlDialect;
-
+import io.github.linesql.core.model.*;
 import java.util.Arrays;
+import java.util.LinkedHashSet;
 
-LineageResult result = LineSql.parse(
-    "select id from ods.users",
-    ParseOptions.builder()
-        .dialectHints(Arrays.asList(SqlDialect.SPARK, SqlDialect.HIVE))
-        .build()
-);
-```
-
-OceanBase compatibility mode can be left to inference or set explicitly:
-
-```java
-import io.github.linesql.core.LineSql;
-import io.github.linesql.core.model.LineageResult;
-import io.github.linesql.core.model.ParseOptions;
-import io.github.linesql.core.model.SqlDialect;
-
-LineageResult result = LineSql.parse(
-    "select id from dual",
-    ParseOptions.builder()
-        .dialectHints(java.util.Collections.singletonList(SqlDialect.OCEANBASE))
-        .dialectOption("oceanbase.compatibilityMode", "oracle")
-        .build()
-);
-```
-
-## Output Model
-
-`LineageResult` is the main public output.
-
-| Field | Meaning |
-| --- | --- |
-| `version` | Output model version |
-| `dialect` | Selected SQL dialect |
-| `dialectConfidence` | Auto-detection confidence |
-| `dialectDetectionReason` | Why the dialect was selected |
-| `statementType` | Statement category such as `SELECT`, `INSERT`, `CREATE_TABLE`, `CREATE_SCHEMA`, `CREATE_ROUTINE`, `CONTROL` |
-| `inputTables` | Source tables |
-| `outputTables` | Target or affected tables |
-| `columnLineage` | Projection lineage edges from source columns to target columns |
-| `columnUsages` | Non-projection column usages such as `WHERE`, `GROUP_BY`, `HAVING`, `ORDER_BY`, `READ_METADATA`, `INDEX`, `TABLE_MODEL` |
-| `diagnostics` | Parser warnings and errors |
-
-Example JSON:
-
-```json
-{
-  "version": "0.1",
-  "dialect": "SPARK",
-  "dialectConfidence": 0.92,
-  "dialectDetectionReason": "Spark insert overwrite, lateral view, temporary view, or USING syntax",
-  "statementType": "INSERT",
-  "inputTables": [
-    {
-      "catalog": null,
-      "schema": "ods",
-      "name": "users"
-    }
-  ],
-  "outputTables": [
-    {
-      "catalog": null,
-      "schema": "ads",
-      "name": "user_summary"
-    }
-  ],
-  "columnLineage": [
-    {
-      "target": {
-        "table": {
-          "catalog": null,
-          "schema": "ads",
-          "name": "user_summary"
-        },
-        "name": "user_id"
-      },
-      "sources": [
-        {
-          "table": {
-            "catalog": null,
-            "schema": "ods",
-            "name": "users"
-          },
-          "name": "id"
+public class Trace {
+    public static void main(String[] args) {
+        String sql = "SELECT code FROM demo.orders o "
+                   + "JOIN demo.tags t ON o.id = t.order_id";
+        ParsedSql tree = LineSql.parseSyntax(sql, SqlDialect.SPARK);
+        if (!tree.isSuccess()) {
+            tree.getDiagnostics().forEach(d -> System.err.println(d.getMessage()));
+            return;
         }
-      ],
-      "expression": "id"
+
+        LineageResult baseline = LineSql.analyze(tree);
+        ParseContext catalog = new ParseContext();
+        catalog.getTableColumns().put("demo.orders",
+            new LinkedHashSet<>(Arrays.asList("id", "gross", "discount")));
+        catalog.getTableColumns().put("demo.tags",
+            new LinkedHashSet<>(Arrays.asList("order_id", "code")));
+
+        LineageResult enriched = LineSql.analyze(tree, catalog);
+        System.out.println(baseline.getColumnLineage().size()); // 0
+        ColumnRef source = enriched.getColumnLineage().get(0).getSources().get(0);
+        System.out.println(source.getTable().getName() + "." + source.getName()); // tags.code
     }
-  ],
-  "columnUsages": [
-    {
-      "type": "WHERE",
-      "column": {
-        "table": {
-          "catalog": null,
-          "schema": "ods",
-          "name": "users"
-        },
-        "name": "dt"
-      }
-    }
-  ],
-  "diagnostics": []
 }
 ```
 
-## CLI
+Provide **complete** column lists keyed by lowercase table names, including the schema and catalog when applicable. Omit unknown tables. A partial list can make a column appear unique when it actually exists in both tables.
 
-[Download the LineSQL 2.0.1 CLI JAR](https://github.com/jarredhj0214/linesql/releases/download/v2.0.1/linesql-cli-2.0.1.jar) and run it with Java 8 or later.
+### Choose an entry point
 
-```bash
-java -jar linesql-cli-2.0.1.jar --dialect STARROCKS "select id from ods.users"
-```
+| Task | API |
+| --- | --- |
+| Check syntax in a known dialect | `LineSql.parseSyntax(sql, dialect)` |
+| Resolve lineage with catalog metadata | `LineSql.analyze(tree, context)` |
+| Parse and analyze in one call | `LineSql.parse(sql, dialect)` |
+| Infer the dialect and analyze | `LineSql.parse(sql)` |
+| Carry temporary views across statements | `LineSql.parseScript(script, dialect)` |
+| Inspect a script before analysis | `LineSql.parseScriptSyntax(script, dialect)`, then `LineSql.analyzeScript(trees, context)` |
 
-To build the CLI from source:
+Keep statements in execution order. Share a context within one session and create a fresh context for unrelated sessions. The Spark parser returns an ANTLR parse tree. Treat that tree as read-only.
 
-```bash
-./scripts/mvn-jdk11 -q -pl linesql-cli -am package
-```
+## Dialect coverage
 
-Run with auto detection:
+Each dialect has its own grammar and analysis rules. The examples below illustrate the scope of the regression suite. Follow the [scenario guide](docs/supported-scenarios.md) for individual cases and the [grammar matrix](docs/grammar-coverage-matrix.md) for gaps.
 
-```bash
-java -jar linesql-cli/target/linesql-cli-2.0.1.jar \
-  "insert overwrite table ads.user_summary select id from ods.users"
-```
+| Dialect | Selected scenarios |
+| --- | --- |
+| Spark | CTEs, positional writes, correlated projections, windows |
+| StarRocks | Temporary partitions, `FILES`, load mappings, table model clauses |
+| Hive | Multi-insert, lateral views, partition writes |
+| Flink | Temporal joins, window TVFs, pattern measures |
+| MySQL | CTEs, DML, directional `JOIN USING` keys |
+| PostgreSQL | `ON CONFLICT`, `RETURNING`, lateral joins, aggregate filters |
+| Oracle | Recursive factoring, `JSON_TABLE`, `MATCH_RECOGNIZE` |
+| SQL Server | Temporal reads, `OUTPUT`, `OPENJSON`, pivot and unpivot |
+| OceanBase | MySQL and Oracle compatibility modes |
 
-Run with explicit dialect:
+Prefer an explicit dialect when the engine is known. Automatic detection uses syntax clues and defaults to Spark for dialect-neutral SQL. Check the selected dialect and detection reason before trusting a result.
 
-```bash
-java -jar linesql-cli/target/linesql-cli-2.0.1.jar \
-  --dialect HIVE \
-  "select id from ods.users"
-```
+## Output reference
 
-## Build From Source
+| Field | What to inspect |
+| --- | --- |
+| `version` | JSON model version, independent of the library release |
+| `dialect`, `dialectConfidence`, `dialectDetectionReason` | Which parser ran and how it was selected |
+| `statementType` | Statement category such as `SELECT` or `INSERT` |
+| `inputTables`, `outputTables` | Physical inputs and affected tables |
+| `columnLineage` | Target, physical sources and the projection expression |
+| `columnUsages` | Roles such as `WHERE`, `JOIN_ON`, `GROUP_BY` and `ORDER_BY` |
+| `referencedColumns`, `outputColumns` | Referenced and projected columns |
+| `diagnostics` | Errors, warnings and reported gaps |
+
+### Where static analysis stops
+
+- **Unknown schemas.** A wildcard can expand over a known CTE projection. For an unknown physical table, it may remain a wildcard.
+- **Missing sources.** In 2.0.1, a constant and an unresolved column passed through a CTE can both produce an empty source list with no diagnostics. Check critical mappings explicitly.
+- **Runtime behavior.** Dynamic SQL, procedural code and complex nested queries can yield partial results. LineSQL does not validate runtime types, evaluate predicates or compute row counts.
+
+## Build from source
 
 ```bash
 git clone https://github.com/jarredhj0214/linesql.git
 cd linesql
 ./scripts/mvn-jdk11 clean test
+./scripts/mvn-jdk11 -q -pl linesql-cli -am package
 ```
 
-The helper script uses the locally configured JDK 11 for compilation while producing Java 8 compatible bytecode.
+Build with JDK 11. The runtime target is Java 8. The [architecture guide](docs/design/architecture.md) describes the design. Start with [LineSql](linesql-core/src/main/java/io/github/linesql/core/LineSql.java) for the facade and [SparkLineageVisitor](linesql-dialect-spark/src/main/java/io/github/linesql/dialect/spark/SparkLineageVisitor.java) for a dialect implementation.
 
-## SQL Case Corpus
-
-SQL cases are first-class test assets. Every parser capability should be backed by SQL files and manifest expectations.
-
-Current case layout:
-
-```text
-linesql-dialect-*/src/test/resources/sql/<dialect>/manifest.json
-linesql-dialect-*/src/test/resources/sql/<dialect>/cases/*.sql
-```
-
-When adding a scenario, update both the manifest and [Supported Scenarios](docs/supported-scenarios.md).
+| Module | Responsibility |
+| --- | --- |
+| `linesql-core` | API, models, parser SPI, statement splitting, detection and diagnostics |
+| `linesql-dialect-*` | Dialect-specific grammar and lineage analysis |
+| `linesql-all` | Aggregate dependency for all bundled parsers |
+| `linesql-cli` | Command-line interface and JSON serialization |
 
 ## Contributing
 
-Real SQL cases are the most valuable contributions right now. The best issue includes:
+Found a missing edge or an unexpected parser choice? [Open an issue](https://github.com/jarredhj0214/linesql/issues/new) with an anonymized SQL sample, engine version, expected sources and targets, and the actual result. Include only the schema metadata needed to reproduce it.
 
-- dialect and engine version;
-- SQL text, with sensitive names anonymized;
-- expected source tables and target tables;
-- expected column lineage when known;
-- whether partial results are acceptable.
-
-See [Contributing](CONTRIBUTING.md) for the development workflow.
-
-## Known Boundaries
-
-- LineSQL does not execute SQL.
-- LineSQL does not expand `select *` without schema metadata.
-- Column lineage can be partial for complex expressions, nested subqueries, procedural SQL, and dynamic SQL.
-- Dialect detection is conservative and anchor-based; explicit dialect is recommended when the engine is known.
-- Lineage coverage is case-backed and dialect-specific; unsupported grammar returns diagnostics instead of implying complete lineage.
-
-## Design Docs
-
-- [Architecture Vision](docs/design/architecture.md)
-- [Benchmark and Coverage](docs/benchmark.md)
-- [Supported Scenarios](docs/supported-scenarios.md)
-- [Spark Stage 1](docs/design/spark-stage-1.md)
-- [Development](docs/development.md)
-- [Launch and Community Notes](docs/community/launch.md)
-- [License Policy](docs/legal/license-policy.md)
-- [Third-party Notices](THIRD_PARTY_NOTICES.md)
-
-## Roadmap
-
-- **Stage 1**: production-oriented lineage parser foundation for Spark, Hive, StarRocks, Flink, MySQL, Oracle, and SQL Server.
-- **Stage 2**: deeper column lineage, clause-level column usages across dialects, UDTF, temp views, and CTE propagation.
-- **Stage 3**: anonymized production SQL corpus, compatibility matrix, CLI improvements, syntax diagnostics, and editor-facing metadata.
+For a regression test, add the SQL under `linesql-dialect-*/src/test/resources/sql/<dialect>/cases/`, update the adjacent `manifest.json` in the dialect directory, and document the scenario. See the [contributor guide](CONTRIBUTING.md), [development notes](docs/development.md) and [case corpus](docs/benchmark.md).
 
 ## License
 
-LineSQL is released under the Apache License 2.0. Third-party grammar and dependency provenance is tracked in [Third-party Notices](THIRD_PARTY_NOTICES.md) and [License Policy](docs/legal/license-policy.md).
+[Apache License 2.0](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [License policy](docs/legal/license-policy.md) · [Release notes](docs/releases/2.0.1.md)

@@ -1,0 +1,160 @@
+[ {
+  "version" : "0.1",
+  "dialect" : "SPARK",
+  "dialectConfidence" : 1.0,
+  "dialectDetectionReason" : "Dialect selected from parse options hint",
+  "statementType" : "INSERT",
+  "inputTables" : [ {
+    "catalog" : null,
+    "schema" : "demo",
+    "name" : "orders"
+  }, {
+    "catalog" : null,
+    "schema" : "demo",
+    "name" : "payments"
+  } ],
+  "outputTables" : [ {
+    "catalog" : null,
+    "schema" : "demo",
+    "name" : "report"
+  } ],
+  "columnLineage" : [ {
+    "target" : {
+      "table" : {
+        "catalog" : null,
+        "schema" : "demo",
+        "name" : "report"
+      },
+      "name" : "oid"
+    },
+    "sources" : [ {
+      "table" : {
+        "catalog" : null,
+        "schema" : "demo",
+        "name" : "orders"
+      },
+      "name" : "id"
+    } ],
+    "expression" : "k.oid"
+  }, {
+    "target" : {
+      "table" : {
+        "catalog" : null,
+        "schema" : "demo",
+        "name" : "report"
+      },
+      "name" : "revenue"
+    },
+    "sources" : [ {
+      "table" : {
+        "catalog" : null,
+        "schema" : "demo",
+        "name" : "orders"
+      },
+      "name" : "gross"
+    }, {
+      "table" : {
+        "catalog" : null,
+        "schema" : "demo",
+        "name" : "orders"
+      },
+      "name" : "discount"
+    } ],
+    "expression" : "k.net"
+  } ],
+  "columnUsages" : [ {
+    "type" : "WHERE",
+    "column" : {
+      "table" : {
+        "catalog" : null,
+        "schema" : "demo",
+        "name" : "orders"
+      },
+      "name" : "gross"
+    }
+  }, {
+    "type" : "WHERE",
+    "column" : {
+      "table" : {
+        "catalog" : null,
+        "schema" : "demo",
+        "name" : "orders"
+      },
+      "name" : "discount"
+    }
+  }, {
+    "type" : "JOIN_ON",
+    "column" : {
+      "table" : {
+        "catalog" : null,
+        "schema" : "demo",
+        "name" : "orders"
+      },
+      "name" : "id"
+    }
+  }, {
+    "type" : "JOIN_ON",
+    "column" : {
+      "table" : {
+        "catalog" : null,
+        "schema" : "demo",
+        "name" : "payments"
+      },
+      "name" : "order_id"
+    }
+  }, {
+    "type" : "WHERE",
+    "column" : {
+      "table" : {
+        "catalog" : null,
+        "schema" : "demo",
+        "name" : "payments"
+      },
+      "name" : "state"
+    }
+  } ],
+  "referencedColumns" : [ {
+    "table" : {
+      "catalog" : null,
+      "schema" : "demo",
+      "name" : "orders"
+    },
+    "name" : "id"
+  }, {
+    "table" : {
+      "catalog" : null,
+      "schema" : "demo",
+      "name" : "orders"
+    },
+    "name" : "gross"
+  }, {
+    "table" : {
+      "catalog" : null,
+      "schema" : "demo",
+      "name" : "orders"
+    },
+    "name" : "discount"
+  }, {
+    "table" : {
+      "catalog" : null,
+      "schema" : "demo",
+      "name" : "payments"
+    },
+    "name" : "order_id"
+  }, {
+    "table" : {
+      "catalog" : null,
+      "schema" : "demo",
+      "name" : "payments"
+    },
+    "name" : "state"
+  } ],
+  "outputColumns" : [ {
+    "table" : null,
+    "name" : "oid"
+  }, {
+    "table" : null,
+    "name" : "revenue"
+  } ],
+  "diagnostics" : [ ]
+} ]
