@@ -59,6 +59,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     private final Set<String> unresolvedInsertBranchColumns = new LinkedHashSet<>();
     private int queryDepth;
     private boolean preserveProjectionPositions;
+    private boolean expandWildcardForColumnAliases;
     private boolean correlatedScope;
     private SqlBaseParser.SelectClauseContext positionalInsertSelect;
     private int pipeOutputProjectionStart = -1;
@@ -2720,6 +2721,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         SparkLineageVisitor relationVisitor = new SparkLineageVisitor(relationResult);
         // Even unnamed or unresolved expressions occupy a derived output position.
         relationVisitor.preserveProjectionPositions = true;
+        relationVisitor.expandWildcardForColumnAliases = !columnAliases.isEmpty();
         relationVisitor.cteNames.addAll(cteNames);
         relationVisitor.derivedColumnLineage.putAll(derivedColumnLineage);
         relationVisitor.derivedAliases.putAll(derivedAliases);
@@ -3082,6 +3084,19 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     private List<ColumnLineage> starColumnLineage(TableRef targetTable, Projection projection) {
         List<ColumnLineage> lineages = new ArrayList<>();
         List<StarSource> sources = starSources(projection.starQualifier);
+        if (expandWildcardForColumnAliases && projections.size() == 1 && sources.size() == 1) {
+            TableRef table = sources.get(0).table;
+            Set<String> schema = table == null || context == null ? null
+                    : context.getTableColumns().get(relationKey(table));
+            // Membership alone does not establish the engine's column order.
+            if (schema instanceof LinkedHashSet && !schema.isEmpty()) {
+                for (String column : schema) {
+                    lineages.add(columnLineage(targetTable, column, singletonColumnRef(table, column),
+                            projection.expression));
+                }
+                return lineages;
+            }
+        }
         for (StarSource source : sources) {
             if (source.columns != null && !source.columns.isEmpty()) {
                 for (Map.Entry<String, List<ColumnRef>> entry : source.columns.entrySet()) {

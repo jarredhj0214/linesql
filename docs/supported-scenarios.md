@@ -2335,6 +2335,8 @@ Known MySQL gaps:
 
 ## Spark
 
+A single wildcard over a physical table can be renamed positionally by a CTE or derived-table column list. Supply the complete schema as a `LinkedHashSet` in table column order. Regression: `SparkDialectParserTest.bindsWildcardToExplicitDerivedAliasesInSchemaOrder`.
+
 Nested CTEs retain column lineage when multiple derived columns share physical source tables. Source tables are registered once per derived relation to avoid repeated full projection lineage refreshes. Regression case: `select_shared_cte_source_tables`.
 
 Spark is the first implemented dialect. It uses Apache Spark's official ANTLR grammar as the parse baseline, while lineage extraction is implemented by LineSQL.
