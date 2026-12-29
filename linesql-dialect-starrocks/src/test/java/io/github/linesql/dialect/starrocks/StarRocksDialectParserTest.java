@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.linesql.core.LineSql;
 import io.github.linesql.core.internal.SimpleDialectDetector;
+import io.github.linesql.core.model.ColumnSourceStatus;
 import io.github.linesql.core.model.ColumnUsage;
 import io.github.linesql.core.model.DiagnosticSeverity;
 import io.github.linesql.core.model.LineageResult;
@@ -24,6 +25,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -192,6 +194,89 @@ public class StarRocksDialectParserTest {
                         && diagnostic.getMessage().endsWith("include: body_id, body_amount, tail_amount.")));
         assertTrue(LineSql.parse(sql + "SELECT order_key, flag FROM stage", SqlDialect.STARROCKS)
                 .getDiagnostics().isEmpty());
+    }
+
+    @Test
+    public void resolvesBareColumnsFromCompletePhysicalJoinSchemas() {
+        ParseContext context = physicalJoinContext();
+        LineageResult result = LineSql.parse("SELECT CODE AS tag_code, amount AS net_amount FROM app.orders o "
+                + "JOIN app.tags t ON o.id = t.order_id WHERE code > 0 ORDER BY amount",
+                SqlDialect.STARROCKS, context);
+
+        assertColumnLineage(list("tag_code <- app.tags.code", "net_amount <- app.orders.amount"), result);
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertTrue(result.getColumnUsages().stream().anyMatch(usage ->
+                "WHERE".equals(usage.getType().name()) && "app.tags.code".equals(columnName(usage.getColumn()))));
+        assertTrue(result.getColumnUsages().stream().anyMatch(usage ->
+                "ORDER_BY".equals(usage.getType().name()) && "app.orders.amount".equals(columnName(usage.getColumn()))));
+
+        String insert = "INSERT INTO app.summary (tag_code, net_amount) "
+                + "WITH stage AS (SELECT code, amount FROM app.orders o JOIN app.tags t ON o.id = t.order_id) "
+                + "SELECT code, amount FROM stage";
+        assertColumnLineage(list("app.summary.tag_code <- app.tags.code", "app.summary.net_amount <- app.orders.amount"),
+                LineSql.parse(insert, SqlDialect.STARROCKS, context));
+    }
+
+    @Test
+    public void keepsKnownEdgesWhenAnUnqualifiedJoinColumnIsAmbiguous() {
+        ParseContext context = physicalJoinContext();
+        context.getTableColumns().get("app.orders").add("code");
+        LineageResult result = LineSql.parse("SELECT code AS unclear, o.amount + code AS partial_total, "
+                + "t.code AS qualified_code, absent AS absent_value FROM app.orders o JOIN app.tags t ON o.id = t.order_id",
+                SqlDialect.STARROCKS, context);
+        assertColumnLineage(list("partial_total <- app.orders.amount", "qualified_code <- app.tags.code"), result);
+        assertEquals(ColumnSourceStatus.PARTIAL, result.getColumnLineage().get(0).getSourceStatus());
+        assertEquals(list("unclear", "absent_value"), result.getUnresolvedColumns().stream()
+                .map(column -> column.getTarget().getName()).collect(Collectors.toList()));
+        assertTrue(result.getDiagnostics().stream().anyMatch(diagnostic ->
+                "COLUMN_LINEAGE_PARTIAL".equals(diagnostic.getCode())
+                        && diagnostic.getMessage().contains("unclear") && diagnostic.getMessage().contains("partial_total")));
+    }
+
+    @Test
+    public void doesNotInferOwnershipFromIncompleteSchemasOrCollapseSelfJoinAliases() {
+        ParseContext context = physicalJoinContext();
+        context.getTableColumns().remove("app.tags");
+        LineageResult result = LineSql.parse("SELECT amount AS unclear, o.amount AS qualified_amount "
+                + "FROM app.orders o JOIN app.tags t ON o.id = t.order_id", SqlDialect.STARROCKS, context);
+        assertColumnLineage(list("qualified_amount <- app.orders.amount"), result);
+        assertEquals(list("unclear"), result.getUnresolvedColumns().stream()
+                .map(column -> column.getTarget().getName()).collect(Collectors.toList()));
+
+        context.getTableColumns().put("app.tags", Collections.emptySet());
+        LineageResult emptySchema = LineSql.parse("SELECT amount AS unclear FROM app.orders o "
+                + "JOIN app.tags t ON o.id = t.order_id", SqlDialect.STARROCKS, context);
+        assertEquals(list("unclear"), emptySchema.getUnresolvedColumns().stream()
+                .map(column -> column.getTarget().getName()).collect(Collectors.toList()));
+
+        String selfJoin = "SELECT id AS unclear, other.id AS qualified_id FROM app.orders o "
+                + "JOIN app.orders other ON o.id = other.id";
+        for (ParseContext schemas : Arrays.asList(context, new ParseContext())) {
+            LineageResult self = LineSql.parse(selfJoin, SqlDialect.STARROCKS, schemas);
+            assertColumnLineage(list("qualified_id <- app.orders.id"), self);
+            assertEquals(list("unclear"), self.getUnresolvedColumns().stream()
+                    .map(column -> column.getTarget().getName()).collect(Collectors.toList()));
+            assertTrue(self.getUnresolvedColumns().stream()
+                    .allMatch(column -> column.getSourceStatus() == ColumnSourceStatus.UNRESOLVED));
+        }
+    }
+
+    @Test
+    public void doesNotExposeColumnsFromTheHiddenSideOfSemiAndAntiJoins() {
+        for (String join : list("LEFT SEMI JOIN", "LEFT ANTI JOIN")) {
+            LineageResult result = LineSql.parse("SELECT code AS hidden, o.amount AS visible_amount FROM app.orders o "
+                    + join + " app.tags t ON o.id = t.order_id", SqlDialect.STARROCKS, physicalJoinContext());
+            assertColumnLineage(list("visible_amount <- app.orders.amount"), result);
+            assertEquals(list("hidden"), result.getUnresolvedColumns().stream()
+                    .map(column -> column.getTarget().getName()).collect(Collectors.toList()));
+        }
+    }
+
+    private static ParseContext physicalJoinContext() {
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("app.orders", new HashSet<>(Arrays.asList("id", "amount")));
+        context.getTableColumns().put("app.tags", new HashSet<>(Arrays.asList("order_id", "code")));
+        return context;
     }
 
     private final StarRocksDialectParser parser = new StarRocksDialectParser();

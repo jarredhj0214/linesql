@@ -60,6 +60,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
     private boolean preserveDerivedPositions;
     private boolean preserveSetExclusionPositions;
     private boolean hasNonConcatenatingProjection;
+    private boolean hasRestrictedRelationOutput;
     private boolean hasBinaryUsingProjection;
     private ParseContext context;
 
@@ -1998,6 +1999,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         Map<String, List<ColumnRef>> joinedKeys = relationUsingKeys(ctx.relationPrimary());
         for (StarRocksParser.PivotClauseContext pivot : ctx.pivotClause()) {
             hasNonConcatenatingProjection = true;
+            hasRestrictedRelationOutput = true;
             visit(pivot);
             joinedKeys = Collections.emptyMap();
         }
@@ -2005,6 +2007,8 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             int rightStart = visibleRelations.size();
             visit(join.relationPrimary());
             StarRocksParser.JoinCriteriaContext criteria = join.joinCriteria();
+            StarRocksParser.JoinTypeContext type = join.joinType();
+            boolean oneSided = type != null && (type.SEMI_JOIN() != null || type.ANTI() != null);
             if (criteria != null && criteria.identifierList() != null) {
                 hasNonConcatenatingProjection = true;
                 collectJoinColumnUsages(criteria, relationStart);
@@ -2015,14 +2019,14 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
                 if (criteria != null) {
                     addJoinPredicateUsages(criteria.expression(), predicateKeys);
                 }
-                StarRocksParser.JoinTypeContext type = join.joinType();
-                if (type != null && (type.SEMI_JOIN() != null || type.ANTI() != null)) {
+                if (oneSided) {
                     hasNonConcatenatingProjection = true;
                     joinedKeys = type.RIGHT() != null ? rightKeys : joinedKeys;
                 } else {
                     joinedKeys = predicateKeys;
                 }
             }
+            hasRestrictedRelationOutput |= oneSided;
         }
         if (!joinedKeys.isEmpty()) {
             usingKeysByRelation.put(ctx, joinedKeys);
@@ -3201,7 +3205,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
     }
 
     private List<ColumnLineage> physicalWildcardColumns(TableRef table) {
-        Set<String> schema = table == null || context == null ? null : context.getTableColumns().get(relationKey(table));
+        Set<String> schema = physicalColumnNames(table);
         if (!(schema instanceof LinkedHashSet) || schema.isEmpty()) {
             return null;
         }
@@ -3275,6 +3279,8 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
 
     private List<ColumnRef> columnRefs(List<SourceColumn> sourceColumns, Set<String> resolving) {
         TableRef defaultTable = singleVisiblePhysicalTable();
+        boolean physicalJoin = visibleRelations.size() > 1 && visibleRelationCount == visibleRelations.size()
+                && visibleRelations.stream().allMatch(relation -> relation.table != null);
         List<ColumnRef> refs = new ArrayList<>();
         boolean incomplete = false;
         for (SourceColumn rawSourceColumn : sourceColumns) {
@@ -3325,6 +3331,14 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
                 }
             } else if (currentDmlTarget != null) {
                 table = currentDmlTarget;
+            } else if (physicalJoin) {
+                // PIVOT and semi/anti joins can hide input names from the output scope.
+                ColumnRef match = hasRestrictedRelationOutput ? null : resolvePhysicalJoinColumn(sourceColumn.name);
+                if (match == null) {
+                    return null;
+                }
+                refs.add(match);
+                continue;
             }
             if (table == null) {
                 return null;
@@ -3332,6 +3346,29 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             refs.add(new ColumnRef(table, sourceColumn.name));
         }
         return incomplete ? ColumnSources.incomplete(refs) : refs;
+    }
+
+    private ColumnRef resolvePhysicalJoinColumn(String name) {
+        ColumnRef match = null;
+        for (VisibleRelation relation : visibleRelations) {
+            Set<String> schema = physicalColumnNames(relation.table);
+            if (schema == null || schema.isEmpty()) {
+                return null;
+            }
+            for (String column : schema) {
+                if (name.equalsIgnoreCase(column)) {
+                    if (match != null) {
+                        return null;
+                    }
+                    match = new ColumnRef(relation.table, column);
+                }
+            }
+        }
+        return match;
+    }
+
+    private Set<String> physicalColumnNames(TableRef table) {
+        return table == null || context == null ? null : context.getTableColumns().get(relationKey(table));
     }
 
     private List<ColumnRef> wildcardColumnRefs(String qualifier) {
@@ -3460,7 +3497,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
                 }
                 matchedDerived |= refs != null;
             } else if (context != null && relation.table != null && !matchedPhysical) {
-                Set<String> schema = context.getTableColumns().get(relationKey(relation.table));
+                Set<String> schema = physicalColumnNames(relation.table);
                 matchedPhysical = schema != null && schema.stream().anyMatch(name::equalsIgnoreCase);
             }
         }

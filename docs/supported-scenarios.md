@@ -1325,6 +1325,7 @@ Implemented StarRocks column-level lineage scenarios:
 | Qualified columns through derived wildcard | `select q.id from (select * from ods.users) q` | `resolvesQualifiedColumnsFromDerivedSelectStar` |
 | StarRocks `EXCLUDE` wildcard safety | `select * exclude (email) from ods.users` | `select_star_exclude` |
 | StarRocks known-schema `EXCLUDE` expansion | `create table ods.t (...); select t.* exclude (email) from ods.t t` | `parseScriptExpandsKnownQualifiedStarExclude` |
+| Unqualified columns in physical joins | Complete catalog column lists allow a bare name to bind to its only matching input. Missing schemas, duplicate names, and restricted join outputs do not establish ownership. Explicit references and merged USING keys keep their existing semantics. | `resolvesBareColumnsFromCompletePhysicalJoinSchemas`, `keepsKnownEdgesWhenAnUnqualifiedJoinColumnIsAmbiguous`, `doesNotInferOwnershipFromIncompleteSchemasOrCollapseSelfJoinAliases`, `doesNotExposeColumnsFromTheHiddenSideOfSemiAndAntiJoins` |
 | CASE expression dependencies | `select case when status = 'A' then score else 0 end as c from t` | `case_expression` |
 | Multi-branch CASE expression dependencies | `select case when status = 'A' then score when status = 'P' then pending_score else default_score end from t` | `complex_case_expression` |
 | CAST, function, and arithmetic expression dependencies | `select cast(id as varchar), coalesce(name, nickname), price * quantity from t` | `common_expression_projection` |
