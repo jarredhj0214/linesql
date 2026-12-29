@@ -167,6 +167,8 @@ MySQL `VALUES ROW(...)` resolves default and explicit output names, scalar subqu
 
 MySQL resolves recursive CTE column dependencies and preserves directional `JOIN USING` keys in queries and DML. Literal prepared queries and writes retain physical table and column dependencies in MySQL and OceanBase MySQL mode.
 
+MySQL projection lineage distinguishes source-free expressions, unresolved outputs, and partial lineage. Named CTE outputs and positional INSERT mappings retain these states. Standalone wildcard results retain their aggregate output shape.
+
 ### StarRocks
 
 [StarRocks 4.0.2+ JOIN USING](https://docs.starrocks.io/docs/sql-reference/sql-statements/table_bucket_part_index/SELECT/SELECT_JOIN/#join-with-the-using-clause) orders unqualified wildcard output by merged keys followed by left and right non-key columns. LineSQL uses that order for binary inner and outer joins with known input layouts and keeps repeated non-key names in their positions. With ordered schemas, `EXCLUDE` filters the wildcard before alias or write binding. If the wildcard width is unknown, LineSQL retains symbolic sources and reports partial lineage for `EXCLUDE`. In positional writes and set operations, only the proven prefix is bound; later source evidence stays symbolic.
