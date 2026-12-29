@@ -1,5 +1,6 @@
 package io.github.linesql.core.model;
 
+import java.beans.Transient;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -12,6 +13,7 @@ public class LineageResult {
     private List<TableRef> inputTables = new ArrayList<TableRef>();
     private List<TableRef> outputTables = new ArrayList<TableRef>();
     private List<ColumnLineage> columnLineage = new ArrayList<ColumnLineage>();
+    private List<ColumnLineage> unresolvedColumns = new ArrayList<ColumnLineage>();
     private List<ColumnUsage> columnUsages = new ArrayList<ColumnUsage>();
     private List<ColumnRef> referencedColumns = new ArrayList<ColumnRef>();
     private List<ColumnRef> outputColumns = new ArrayList<ColumnRef>();
@@ -104,6 +106,16 @@ public class LineageResult {
 
     public void setColumnLineage(List<ColumnLineage> columnLineage) {
         this.columnLineage = columnLineage;
+    }
+
+    /** Projection outputs without source edges that are omitted from the legacy columnLineage list. */
+    @Transient
+    public List<ColumnLineage> getUnresolvedColumns() {
+        return unresolvedColumns;
+    }
+
+    public void setUnresolvedColumns(List<ColumnLineage> unresolvedColumns) {
+        this.unresolvedColumns = unresolvedColumns;
     }
 
     public List<ColumnUsage> getColumnUsages() {

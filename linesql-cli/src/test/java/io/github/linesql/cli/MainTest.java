@@ -10,6 +10,7 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public class MainTest {
@@ -54,6 +55,24 @@ public class MainTest {
         assertEquals(0, result.exitCode);
         JsonNode json = mapper.readTree(result.stdout);
         assertEquals("ORACLE", json.get(0).get("dialect").asText());
+    }
+
+    @Test
+    public void keepsLegacyJsonByDefaultAndEmitsSourceStatusOnRequest() throws Exception {
+        String sql = "SELECT 1 AS flag, code AS missing, o.amount + code AS total "
+                + "FROM app.orders o JOIN app.tags t ON o.id = t.order_id";
+        RunResult legacy = run("--dialect", "SPARK", sql);
+        assertEquals(0, legacy.exitCode);
+        JsonNode legacyJson = mapper.readTree(legacy.stdout).get(0);
+        assertFalse(legacyJson.has("unresolvedColumns"));
+        assertFalse(legacyJson.path("columnLineage").get(0).has("sourceStatus"));
+
+        RunResult extended = run("--dialect", "SPARK", "--source-status", sql);
+        assertEquals(0, extended.exitCode);
+        JsonNode json = mapper.readTree(extended.stdout).get(0);
+        assertEquals("SOURCE_FREE", json.path("columnLineage").get(0).path("sourceStatus").asText());
+        assertEquals("PARTIAL", json.path("columnLineage").get(1).path("sourceStatus").asText());
+        assertEquals("UNRESOLVED", json.path("unresolvedColumns").get(0).path("sourceStatus").asText());
     }
 
     @Test
