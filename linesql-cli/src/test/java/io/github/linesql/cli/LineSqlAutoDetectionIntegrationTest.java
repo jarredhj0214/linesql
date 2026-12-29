@@ -828,6 +828,21 @@ public class LineSqlAutoDetectionIntegrationTest {
     }
 
     @Test
+    public void treatsExtractAsSharedSyntaxAlongsideSparkTryCast() {
+        LineageResult result = LineSql.parse("SELECT EXTRACT(DAY FROM event_time) AS event_day, "
+                + "TRY_CAST(NULLIF(TRIM(raw_ts), '') AS TIMESTAMP) AS parsed_at FROM app.events");
+        assertEquals(SqlDialect.SPARK, result.getDialect());
+        assertEquals(StatementType.SELECT, result.getStatementType());
+        assertTrue(result.getDiagnostics().isEmpty());
+        assertEquals("events", result.getInputTables().get(0).getName());
+        assertEquals("event_time", result.getColumnLineage().get(0).getSources().get(0).getName());
+        assertEquals("raw_ts", result.getColumnLineage().get(1).getSources().get(0).getName());
+
+        assertDialect(SqlDialect.FLINK, "SELECT FLOOR(event_time TO MINUTE), "
+                + "EXTRACT(DAY FROM event_time) FROM app.events");
+    }
+
+    @Test
     public void detectsStarRocksNativeIndexesAndBracketedJoinHints() {
         LineageResult join = LineSql.parse(
                 "SELECT o.amount FROM ods.users u JOIN [broadcast] dwd.orders o ON u.id = o.user_id");
