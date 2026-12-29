@@ -97,6 +97,7 @@ class SqlServerLineageVisitor extends SqlServerParserBaseVisitor<Void> {
     private boolean outputHasDeletedRows = true;
     private TableRef currentDmlTarget;
     private int visibleRelationCount;
+    private boolean hasTransformedJoinInput;
     private boolean suppressColumnLineage;
     private SqlServerParser.SelectClauseContext setBranchSelect;
     private SqlServerParser.SelectClauseContext positionalInsertSelect;
@@ -1725,6 +1726,7 @@ class SqlServerLineageVisitor extends SqlServerParserBaseVisitor<Void> {
     public Void visitRelation(SqlServerParser.RelationContext ctx) {
         int relationStart = visibleRelations.size();
         visit(ctx.relationPrimary());
+        hasTransformedJoinInput |= !ctx.tableOperator().isEmpty();
         for (SqlServerParser.TableOperatorContext operator : ctx.tableOperator()) {
             registerTableOperator(operator);
         }
@@ -2449,6 +2451,8 @@ class SqlServerLineageVisitor extends SqlServerParserBaseVisitor<Void> {
                 && (visibleRelationCount <= 1 || hasSingleTableWithXmlNodes())
                 ? inputTables.iterator().next()
                 : null;
+        boolean physicalJoin = visibleRelations.size() > 1 && visibleRelationCount == visibleRelations.size()
+                && visibleRelations.stream().allMatch(relation -> relation.table != null);
         List<ColumnRef> refs = new ArrayList<>();
         boolean incomplete = false;
         for (SourceColumn rawSourceColumn : sourceColumns) {
@@ -2468,6 +2472,14 @@ class SqlServerLineageVisitor extends SqlServerParserBaseVisitor<Void> {
                 table = tableAliases.get(sourceColumn.qualifier.toLowerCase(Locale.ROOT));
             } else if (currentDmlTarget != null) {
                 table = currentDmlTarget;
+            } else if (physicalJoin) {
+                String name = hasTransformedJoinInput || sourceColumn.name.contains(".") ? null : sourceColumn.name;
+                ColumnRef match = resolvePhysicalJoinColumn(name);
+                if (match == null) {
+                    return null;
+                }
+                refs.add(match);
+                continue;
             }
             if (table == null) {
                 return null;
@@ -2475,6 +2487,41 @@ class SqlServerLineageVisitor extends SqlServerParserBaseVisitor<Void> {
             refs.add(new ColumnRef(table, sourceColumn.name));
         }
         return incomplete ? ColumnSources.incomplete(refs) : refs;
+    }
+
+    private ColumnRef resolvePhysicalJoinColumn(String name) {
+        if (context == null || name == null) {
+            return null;
+        }
+        ColumnRef match = null;
+        for (VisibleRelation relation : visibleRelations) {
+            Set<String> schema = context.getTableColumns().get(catalogTableKey(relation.table));
+            if (schema == null || schema.isEmpty()) {
+                return null;
+            }
+            for (String column : schema) {
+                if (name.equalsIgnoreCase(column)) {
+                    // ParseContext does not supply the database's identifier collation.
+                    if (match != null || !name.equals(column)) {
+                        return null;
+                    }
+                    match = new ColumnRef(relation.table, column);
+                }
+            }
+        }
+        return match;
+    }
+
+    private static String catalogTableKey(TableRef table) {
+        List<String> parts = new ArrayList<>();
+        if (table.getCatalog() != null) {
+            parts.add(table.getCatalog());
+        }
+        if (table.getSchema() != null) {
+            parts.add(table.getSchema());
+        }
+        parts.add(table.getName());
+        return String.join(".", parts).toLowerCase(Locale.ROOT);
     }
 
     private SourceColumn scopedSourceColumn(SourceColumn sourceColumn) {
