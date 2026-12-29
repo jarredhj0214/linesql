@@ -1086,6 +1086,8 @@ Known Oracle gaps:
 
 ## StarRocks
 
+StarRocks preserves projection positions through CTEs and derived tables, including constants and unnamed expressions. Ordered physical schemas in `ParseContext` let supported wildcard projections keep repeated column names in their original positions. A wildcard of unknown width limits alias binding to the preceding positions and produces `COLUMN_LINEAGE_PARTIAL` when unresolved aliases are selected.
+
 StarRocks `USE database`, `USE catalog.database`, `SET CATALOG` and `USE CATALOG` update the namespace for later statements in `script_catalog_namespace_switches`. A catalog-only switch clears the previous database before later sources are qualified. Automatic detection uses independent StarRocks syntax, such as temporary partitions, to resolve shared catalog-switch commands in the script.
 
 StarRocks applies a configured default catalog and schema to physical sources in nested and recursive queries. Query-local CTE names keep their scope in SELECT and MERGE. Cases include `select_context_qualified_cte_scalar`, `insert_context_qualified_recursive_set`, `select_context_qualified_cte_shadowing` and `merge_context_qualified_cte_source`.

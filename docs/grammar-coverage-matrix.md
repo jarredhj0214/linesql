@@ -169,6 +169,8 @@ MySQL resolves recursive CTE column dependencies and preserves directional `JOIN
 
 ### StarRocks
 
+StarRocks preserves projection positions through CTEs and derived tables, including constants and unnamed expressions. Ordered physical schemas in `ParseContext` let supported wildcard projections keep repeated column names in their original positions. A wildcard of unknown width limits alias binding to the preceding positions and produces `COLUMN_LINEAGE_PARTIAL` when unresolved aliases are selected.
+
 Use the [StarRocks SQL Reference](https://docs.starrocks.io/docs/sql-reference/) as the inventory of user-facing syntax, and the [StarRocks 4.1.4 FE grammar](https://github.com/StarRocks/starrocks/blob/4.1.4/fe/fe-grammar/src/main/antlr/com/starrocks/grammar/StarRocks.g4) to check grammar alternatives and token boundaries. The live 4.1 documentation can describe features ahead of that tag. Record them separately until the minimum engine version is verified.
 
 Track syntax acceptance, table and column lineage, and clause usage independently. Validate each new grammar alternative with a representative SQL example and its expected diagnostics and lineage. An upstream grammar alternative may still require engine-specific semantic validation.
