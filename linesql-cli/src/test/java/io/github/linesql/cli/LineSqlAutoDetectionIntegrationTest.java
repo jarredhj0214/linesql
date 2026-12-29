@@ -851,6 +851,25 @@ public class LineSqlAutoDetectionIntegrationTest {
     }
 
     @Test
+    public void detectsStarRocksBracketedJoinHintWithAliasedCteOrTable() {
+        LineageResult cte = LineSql.parse("WITH recent AS (SELECT order_id FROM app.tags) "
+                + "SELECT r.order_id FROM app.orders o JOIN [BROADCAST] recent r ON o.id = r.order_id");
+        assertEquals(SqlDialect.STARROCKS, cte.getDialect());
+        assertEquals(StatementType.SELECT, cte.getStatementType());
+        assertTrue(cte.getDiagnostics().isEmpty());
+        assertEquals(2, cte.getInputTables().size());
+        assertEquals("tags", cte.getColumnLineage().get(0).getSources().get(0).getTable().getName());
+        assertEquals("order_id", cte.getColumnLineage().get(0).getSources().get(0).getName());
+
+        assertDialect(SqlDialect.STARROCKS,
+                "SELECT t.order_id FROM app.orders o JOIN [SHUFFLE] tags AS t ON o.id = t.order_id");
+        assertDialect(SqlDialect.SQLSERVER,
+                "SELECT t.order_id FROM app.orders o JOIN [broadcast] AS t ON o.id = t.order_id");
+        assertDialect(SqlDialect.SQLSERVER,
+                "SELECT t.order_id FROM app.orders o JOIN [broadcast] t ON o.id = t.order_id");
+    }
+
+    @Test
     public void detectsStarRocksLiteralCatalogAndCompatibleSessionSwitches() {
         List<LineageResult> literal = LineSql.parseScript("USE 'CATALOG lake'; USE ops; SELECT id FROM events; "
                 + "SET CATALOG 'warehouse'; USE stage; SELECT id FROM orders;");
