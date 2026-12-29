@@ -167,7 +167,7 @@ MySQL `VALUES ROW(...)` resolves default and explicit output names, scalar subqu
 
 MySQL resolves recursive CTE column dependencies and preserves directional `JOIN USING` keys in queries and DML. Literal prepared queries and writes retain physical table and column dependencies in MySQL and OceanBase MySQL mode.
 
-MySQL projection lineage distinguishes source-free expressions, unresolved outputs, and partial lineage. Named CTE outputs and positional INSERT mappings retain these states. Standalone wildcard results retain their aggregate output shape. Scalar subqueries preserve incomplete source status and any known physical sources in the enclosing projection.
+MySQL projection lineage distinguishes source-free expressions, unresolved outputs, and partial lineage. Named CTE outputs and positional INSERT mappings retain these states. Standalone wildcard results retain their aggregate output shape. Scalar subqueries preserve incomplete source status and any known physical sources in the enclosing projection. Complete catalog schemas disambiguate bare column names across physical join inputs. Duplicate names and unknown schemas keep the source unresolved.
 
 ### StarRocks
 
