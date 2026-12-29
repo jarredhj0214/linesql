@@ -365,7 +365,7 @@ Script-declared Flink schemas retain column order through supported `ALTER TABLE
 
 Flink materialized table distribution changes retain key references, and dropping named constraints preserves the prior column layout.
 
-Flink projection lineage distinguishes source-free expressions, unresolved outputs, and partial lineage. The same states propagate through derived aliases, known-width CTE wildcards, and explicit INSERT column lists. Scalar subqueries preserve incomplete source status and any known physical sources in the enclosing projection.
+Flink projection lineage distinguishes source-free expressions, unresolved outputs, and partial lineage. The same states propagate through derived aliases, known-width CTE wildcards, and explicit INSERT column lists. Scalar subqueries preserve incomplete source status and any known physical sources in the enclosing projection. Complete catalog schemas disambiguate bare column names across physical join inputs. Duplicate names and unknown schemas keep the source unresolved.
 
 ### Oracle
 

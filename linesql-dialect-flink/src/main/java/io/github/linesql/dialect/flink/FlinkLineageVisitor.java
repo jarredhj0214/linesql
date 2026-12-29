@@ -128,6 +128,7 @@ class FlinkLineageVisitor extends FlinkParserBaseVisitor<Void> {
         branchVisitor.derivedReferences.addAll(derivedReferences);
         branchVisitor.visibleRelationCount = visibleRelationCount;
         branchVisitor.visibleRelations.addAll(visibleRelations);
+        branchVisitor.hasNonConcatenatingJoin = hasNonConcatenatingJoin;
         if (ctx.columnList != null) {
             for (FlinkParser.IdentifierContext id : ctx.columnList.identifier()) {
                 branchVisitor.insertTargetColumns.add(cleanIdentifier(id));
@@ -1130,6 +1131,7 @@ class FlinkLineageVisitor extends FlinkParserBaseVisitor<Void> {
         branchVisitor.derivedReferences.addAll(derivedReferences);
         branchVisitor.visibleRelationCount = visibleRelationCount;
         branchVisitor.visibleRelations.addAll(visibleRelations);
+        branchVisitor.hasNonConcatenatingJoin = hasNonConcatenatingJoin;
         branchVisitor.visitInsertStatement(insert);
 
         inputTables.addAll(branchResult.getInputTables());
@@ -2914,6 +2916,8 @@ class FlinkLineageVisitor extends FlinkParserBaseVisitor<Void> {
         if (defaultTable == null && visibleRelationCount <= 1 && inputTables.size() == 1) {
             defaultTable = inputTables.iterator().next();
         }
+        boolean physicalJoin = visibleRelations.size() > 1 && visibleRelationCount == visibleRelations.size()
+                && visibleRelations.stream().allMatch(relation -> relation.table != null);
         List<ColumnRef> refs = new ArrayList<>();
         boolean incomplete = false;
         for (SourceColumn rawSourceColumn : sourceColumns) {
@@ -2953,6 +2957,13 @@ class FlinkLineageVisitor extends FlinkParserBaseVisitor<Void> {
                 }
             } else if (currentDmlTarget != null) {
                 table = currentDmlTarget;
+            } else if (physicalJoin) {
+                ColumnRef match = hasNonConcatenatingJoin ? null : resolvePhysicalJoinColumn(sourceColumn.name);
+                if (match == null) {
+                    return null;
+                }
+                refs.add(match);
+                continue;
             }
             if (table == null) {
                 return null;
@@ -2960,6 +2971,26 @@ class FlinkLineageVisitor extends FlinkParserBaseVisitor<Void> {
             refs.add(new ColumnRef(table, sourceColumn.name));
         }
         return incomplete ? ColumnSources.incomplete(refs) : refs;
+    }
+
+    private ColumnRef resolvePhysicalJoinColumn(String name) {
+        if (context == null) {
+            return null;
+        }
+        ColumnRef match = null;
+        for (VisibleRelation relation : visibleRelations) {
+            Set<String> schema = context.getTableColumns().get(dottedRelationKey(relation.table).toLowerCase(Locale.ROOT));
+            if (schema == null || schema.isEmpty()) {
+                return null;
+            }
+            if (schema.contains(name)) {
+                if (match != null) {
+                    return null;
+                }
+                match = new ColumnRef(relation.table, name);
+            }
+        }
+        return match;
     }
 
     private List<ColumnRef> wildcardColumnRefs(String qualifier) {
