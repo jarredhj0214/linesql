@@ -58,12 +58,14 @@ public class LineSqlAutoDetectionIntegrationTest {
 
     @Test
     public void recoversAgreedObjectOperandsFromStructuredCommandParsers() {
-        LineageResult rename = LineSql.parse("ALTER MATERIALIZED VIEW mart.monthly RENAME TO monthly_archive");
-        assertEquals(SqlDialect.UNKNOWN, rename.getDialect());
-        assertEquals(StatementType.RENAME_TABLE, rename.getStatementType());
-        assertEquals(Collections.singletonList(new TableRef(null, "mart", "monthly")), rename.getInputTables());
-        assertEquals(Collections.singletonList(new TableRef(null, "mart", "monthly_archive")), rename.getOutputTables());
-        assertSharedStaticResult(rename);
+        for (String target : new String[] {"monthly_archive", "mart.monthly_archive"}) {
+            LineageResult rename = LineSql.parse("ALTER MATERIALIZED VIEW mart.monthly RENAME TO " + target);
+            assertEquals(SqlDialect.UNKNOWN, rename.getDialect());
+            assertEquals(StatementType.RENAME_TABLE, rename.getStatementType());
+            assertEquals(Collections.singletonList(new TableRef(null, "mart", "monthly")), rename.getInputTables());
+            assertEquals(Collections.singletonList(new TableRef(null, "mart", "monthly_archive")), rename.getOutputTables());
+            assertSharedStaticResult(rename);
+        }
 
         LineageResult grant = LineSql.parse("GRANT SELECT ON TABLE mart.orders TO USER reader@'example.invalid'");
         assertEquals(SqlDialect.UNKNOWN, grant.getDialect());

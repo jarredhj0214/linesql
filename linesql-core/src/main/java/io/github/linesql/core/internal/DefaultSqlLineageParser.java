@@ -291,7 +291,9 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
                 }
             }
             // Generic command handlers may recognize the statement but omit the object operands.
-            if (structured.size() > 1 || (tableMetadata && structured.size() == 1
+            boolean oldNameAgrees = viewRename && structured.size() == 1
+                    && hasAgreedRenameSource(accepted, structured.values().iterator().next());
+            if (structured.size() > 1 || oldNameAgrees || (tableMetadata && structured.size() == 1
                     && normalized.matches("(?s).*\\\\G\\s*;?"))) {
                 accepted = structured;
             } else if (viewRename || tablePrivilege) {
@@ -391,15 +393,25 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
         shared.setOutputColumns(commonFields(common.getOutputColumns(), candidates, true));
         shared.setDialectConfidence(0.5);
         shared.setDialectDetectionReason("Shared static result across candidate dialects: " + candidates.keySet());
+        String evidence = candidates.size() == 1 ? "The structured parser supplied the object operands"
+                : "Candidate dialects " + candidates.keySet() + " agree on statement type and table lineage";
         shared.getDiagnostics().add(Diagnostic.warning("DIALECT_AMBIGUOUS_SHARED_LINEAGE",
-                "Candidate dialects " + candidates.keySet() + " agree on statement type and table lineage"
-                        + "; no execution dialect was selected."));
+                evidence + "; no execution dialect was selected."));
         if (!sameLineage || !sameUsages) {
             shared.getDiagnostics().add(Diagnostic.warning("COLUMN_LINEAGE_PARTIAL",
                     sameLineage ? "Only column usages shared by all candidate dialects were retained."
                             : "Candidate dialects differ on column lineage. The shared table lineage was retained."));
         }
         return shared;
+    }
+
+    private static boolean hasAgreedRenameSource(Map<SqlDialect, LineageResult> accepted, LineageResult rename) {
+        return accepted.values().stream().allMatch(candidate -> candidate == rename
+                || ((candidate.getStatementType() == StatementType.ALTER_TABLE
+                        || candidate.getStatementType() == StatementType.ALTER_VIEW)
+                        && candidate.getInputTables().isEmpty()
+                        && candidate.getOutputTables().equals(rename.getInputTables())
+                        && candidate.getColumnLineage().isEmpty()));
     }
 
     private static List<ColumnRef> commonFields(List<ColumnRef> fields, Map<SqlDialect, LineageResult> candidates,
