@@ -327,6 +327,8 @@ Hive tracks inherited named-window references in projections and filter dependen
 
 Hive covers Iceberg time-travel queries and snapshot commands and preserves positional sources from TABLE(VALUES) and its lateral form.
 
+Hive projection lineage distinguishes source-free expressions, unresolved outputs, and partial lineage. Explicit derived aliases and known-width CTE wildcards preserve these states in positional INSERT mappings.
+
 ### Flink
 
 | Domain | Grammar status | Table lineage | Column lineage | Column usage | Priority |

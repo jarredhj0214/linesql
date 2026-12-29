@@ -2,7 +2,9 @@ package io.github.linesql.dialect.hive;
 
 import io.github.linesql.core.model.ColumnLineage;
 import io.github.linesql.core.model.ColumnRef;
+import io.github.linesql.core.model.ColumnSources;
 import io.github.linesql.core.model.ColumnUsageType;
+import io.github.linesql.core.model.Diagnostic;
 import io.github.linesql.core.model.LineageResult;
 import io.github.linesql.core.model.ParseContext;
 import io.github.linesql.core.model.StatementType;
@@ -23,6 +25,7 @@ import java.util.Objects;
 import java.util.Set;
 
 class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
+    private boolean preserveDerivedPositions;
     private final LineageResult result;
     private final List<SourceColumn> referenceCandidates = new ArrayList<>();
     private final List<String> outputColumnNames = new ArrayList<>();
@@ -32,6 +35,7 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
     private final Map<String, TableRef> tableAliases = new LinkedHashMap<>();
     private final Set<String> cteNames = new LinkedHashSet<>();
     private final Map<String, HiveParser.WindowSpecContext> namedWindowDefinitions = new LinkedHashMap<>();
+    private final Set<String> knownDerivedSchemas = new LinkedHashSet<>();
     private final Map<String, Map<String, List<ColumnRef>>> derivedColumnLineage = new LinkedHashMap<>();
     private final Map<String, String> derivedAliases = new LinkedHashMap<>();
     private final Map<String, List<SourceColumn>> generatedColumns = new LinkedHashMap<>();
@@ -1253,6 +1257,11 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
                 if (projection != null) {
                     projections.add(projection);
                 }
+            } else {
+                String qualifier = item instanceof HiveParser.SelectQualifiedStarContext
+                        ? cleanIdentifier(item.getChild(0).getText()) : null;
+                projections.add(new Projection(Collections.singletonList(new SourceColumn(qualifier, "*")),
+                        "*", item.getText(), i));
             }
         }
         return visitChildren(ctx);
@@ -1416,6 +1425,7 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
     void finalizeResult() {
         refreshColumnLineage();
         flushPendingColumnUsages();
+        reportIncompleteOutputs();
         if (result.getInputTables().isEmpty()) {
             result.setInputTables(new ArrayList<>(inputTables));
         }
@@ -1427,12 +1437,36 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
                 source -> source.qualifier == null ? source.name : source.qualifier + "." + source.name);
     }
 
+    private void reportIncompleteOutputs() {
+        List<ColumnLineage> outputs = new ArrayList<>(result.getColumnLineage());
+        outputs.addAll(result.getUnresolvedColumns());
+        boolean incomplete = false;
+        Set<String> names = new LinkedHashSet<>();
+        for (ColumnLineage column : outputs) {
+            if (ColumnSources.isIncomplete(column.getSources())) {
+                incomplete = true;
+                String name = column.getTarget().getName();
+                if (names.size() < 10 && name.length() <= 80 && name.matches("[\\p{L}_][\\p{L}\\p{N}_$]*")) {
+                    names.add(name);
+                }
+            }
+        }
+        if (incomplete) {
+            String message = "Some output column sources could not be resolved.";
+            if (!names.isEmpty()) {
+                message += " Affected columns include: " + String.join(", ", names) + ".";
+            }
+            result.getDiagnostics().add(Diagnostic.warning("COLUMN_LINEAGE_PARTIAL", message));
+        }
+    }
+
     private HiveLineageVisitor branchVisitor() {
         HiveLineageVisitor branch = new HiveLineageVisitor(new LineageResult(), context);
         branch.inputTables.addAll(inputTables);
         branch.tableAliases.putAll(tableAliases);
         branch.cteNames.addAll(cteNames);
         branch.derivedColumnLineage.putAll(derivedColumnLineage);
+        branch.knownDerivedSchemas.addAll(knownDerivedSchemas);
         branch.derivedAliases.putAll(derivedAliases);
         branch.generatedColumns.putAll(generatedColumns);
         branch.derivedReferences.addAll(derivedReferences);
@@ -1491,10 +1525,13 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
     private void registerDerivedRelation(String name, HiveParser.QueryContext query, List<String> columnAliases) {
         LineageResult relationResult = new LineageResult();
         HiveLineageVisitor relationVisitor = new HiveLineageVisitor(relationResult, context);
+        relationVisitor.preserveDerivedPositions = true;
         relationVisitor.cteNames.addAll(cteNames);
         relationVisitor.derivedColumnLineage.putAll(derivedColumnLineage);
+        relationVisitor.knownDerivedSchemas.addAll(knownDerivedSchemas);
         relationVisitor.derivedAliases.putAll(derivedAliases);
         relationVisitor.generatedColumns.putAll(generatedColumns);
+        relationVisitor.setBranchSelect = explicitSelect(unwrapQueryTerm(query.queryTerm()));
         relationVisitor.visit(query);
         relationVisitor.refreshColumnLineage();
 
@@ -1506,10 +1543,39 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
             columns.put(columnName, lineage.getSources());
         }
         derivedColumnLineage.put(name, columns);
+        if (relationVisitor.hasKnownOutputWidth(query.queryTerm(), columns.size())) {
+            knownDerivedSchemas.add(name);
+        } else {
+            knownDerivedSchemas.remove(name);
+        }
         for (TableRef table : relationResult.getInputTables()) {
             addInputTable(table, false);
         }
         LineageModelUtils.mergeColumnUsages(result, relationResult);
+    }
+
+    private boolean hasKnownOutputWidth(HiveParser.QueryTermContext term, int columns) {
+        int explicitWidth = setOutputWidth(term);
+        if (explicitWidth >= 0) {
+            return explicitWidth == columns;
+        }
+        HiveParser.SelectClauseContext select = outputSelect(unwrapQueryTerm(term));
+        if (select == null || projections.size() != select.selectItemList().selectItem().size()) {
+            return false;
+        }
+        int width = 0;
+        for (Projection projection : projections) {
+            if (!projection.wildcard()) {
+                width++;
+                continue;
+            }
+            Map<String, List<ColumnRef>> expanded = knownWildcardColumns(projection);
+            if (expanded == null) {
+                return false;
+            }
+            width += expanded.size();
+        }
+        return width == columns;
     }
 
     private LineageResult lineageForQueryTerm(HiveParser.QueryTermContext queryTerm, boolean explicitOutput) {
@@ -1518,6 +1584,7 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
         queryVisitor.cteNames.addAll(cteNames);
         queryVisitor.tableAliases.putAll(tableAliases);
         queryVisitor.derivedColumnLineage.putAll(derivedColumnLineage);
+        queryVisitor.knownDerivedSchemas.addAll(knownDerivedSchemas);
         queryVisitor.derivedAliases.putAll(derivedAliases);
         queryVisitor.generatedColumns.putAll(generatedColumns);
         queryVisitor.derivedReferences.addAll(derivedReferences);
@@ -1552,7 +1619,7 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
         return select == null ? -1 : select.selectItemList().selectItem().size();
     }
 
-    private static HiveParser.SelectClauseContext explicitSelect(HiveParser.QueryTermContext term) {
+    private static HiveParser.SelectClauseContext outputSelect(HiveParser.QueryTermContext term) {
         if (!(term instanceof HiveParser.QueryTermDefaultContext)) {
             return null;
         }
@@ -1562,7 +1629,12 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
         }
         HiveParser.SelectClauseContext select =
                 ((HiveParser.QueryPrimaryDefaultContext) primary).querySpecification().selectClause();
-        if (select.selectItemList() == null) {
+        return select.selectItemList() == null ? null : select;
+    }
+
+    private static HiveParser.SelectClauseContext explicitSelect(HiveParser.QueryTermContext term) {
+        HiveParser.SelectClauseContext select = outputSelect(term);
+        if (select == null) {
             return null;
         }
         for (HiveParser.SelectItemContext item : select.selectItemList().selectItem()) {
@@ -1685,19 +1757,51 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
             return;
         }
         List<ColumnLineage> columnLineage = new ArrayList<>();
-        for (int i = 0; i < projections.size(); i++) {
-            Projection projection = projections.get(i);
-            List<ColumnRef> sources = columnRefs(projection);
-            if (sources == null) {
-                if (setBranchSelect == null) {
-                    continue;
+        List<ColumnLineage> unresolvedColumns = new ArrayList<>();
+        int expandedColumns = 0;
+        boolean knownPosition = true;
+        for (Projection projection : projections) {
+            int position = projection.ordinal + expandedColumns;
+            if (projection.wildcard()) {
+                Map<String, List<ColumnRef>> columns = knownWildcardColumns(projection);
+                if (columns == null) {
+                    knownPosition = false;
+                } else if (knownPosition || insertTargetColumns.isEmpty()) {
+                    for (Map.Entry<String, List<ColumnRef>> entry : columns.entrySet()) {
+                        String target = position >= 0 && position < insertTargetColumns.size()
+                                ? insertTargetColumns.get(position) : entry.getKey();
+                        columnLineage.add(LineageModelUtils.columnLineage(
+                                targetTable, target, entry.getValue(), projection.expression));
+                        position++;
+                    }
+                    expandedColumns += columns.size() - 1;
                 }
-                sources = Collections.emptyList();
+                continue;
             }
-            String targetColumn = targetColumn(projection, projection.ordinal);
-            columnLineage.add(LineageModelUtils.columnLineage(targetTable, targetColumn, sources, projection.expression));
+            if (!knownPosition && !insertTargetColumns.isEmpty()) {
+                continue;
+            }
+            List<ColumnRef> sources = projectionSources(projection);
+            String targetColumn = targetColumn(projection, projection.ordinal < 0 ? -1 : position);
+            ColumnLineage lineage = LineageModelUtils.columnLineage(
+                    targetTable, targetColumn, sources, projection.expression);
+            if (ColumnSources.isIncomplete(sources) && sources.isEmpty()
+                    && setBranchSelect == null && !preserveDerivedPositions) {
+                unresolvedColumns.add(lineage);
+            } else {
+                columnLineage.add(lineage);
+            }
         }
         result.setColumnLineage(columnLineage);
+        result.setUnresolvedColumns(unresolvedColumns);
+    }
+
+    private Map<String, List<ColumnRef>> knownWildcardColumns(Projection projection) {
+        SourceColumn wildcard = projection.sourceColumns.get(0);
+        String derivedName = wildcard.qualifier == null
+                ? visibleRelations.size() == 1 ? visibleRelations.get(0).derivedName : null
+                : derivedAliases.get(wildcard.qualifier.toLowerCase(Locale.ROOT));
+        return knownDerivedSchemas.contains(derivedName) ? derivedColumnLineage.get(derivedName) : null;
     }
 
     private void flushPendingColumnUsages() {
@@ -1722,6 +1826,21 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
             return insertTargetColumns.get(index);
         }
         return projection.targetColumn;
+    }
+
+    private List<ColumnRef> projectionSources(Projection projection) {
+        List<ColumnRef> sources = columnRefs(projection);
+        if (sources != null) {
+            return ColumnSources.complete(sources);
+        }
+        List<ColumnRef> known = new ArrayList<>();
+        for (SourceColumn source : projection.sourceColumns) {
+            List<ColumnRef> refs = columnRefs(Collections.singletonList(source));
+            if (refs != null) {
+                known.addAll(refs);
+            }
+        }
+        return ColumnSources.incomplete(LineageModelUtils.mergeColumnRefs(Collections.emptyList(), known));
     }
 
     private List<ColumnRef> columnRefs(Projection projection) {
@@ -1753,6 +1872,7 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
                 ? inputTables.iterator().next()
                 : null;
         List<ColumnRef> refs = new ArrayList<>();
+        boolean incomplete = false;
         for (SourceColumn rawSourceColumn : sourceColumns) {
             if (rawSourceColumn.resolvedRef != null) {
                 refs.add(rawSourceColumn.resolvedRef);
@@ -1766,12 +1886,14 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
                 if (generatedRefs == null) {
                     return null;
                 }
+                incomplete |= ColumnSources.isIncomplete(generatedRefs);
                 refs.addAll(generatedRefs);
                 resolvingGeneratedColumns.remove(generatedKey);
                 continue;
             }
             List<ColumnRef> derivedRefs = derivedColumnRefs(sourceColumn);
             if (derivedRefs != null) {
+                incomplete |= ColumnSources.isIncomplete(derivedRefs);
                 refs.addAll(derivedRefs);
                 continue;
             }
@@ -1786,7 +1908,7 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
             }
             refs.add(new ColumnRef(table, sourceColumn.name));
         }
-        return refs;
+        return incomplete ? ColumnSources.incomplete(refs) : refs;
     }
 
     private void registerGeneratedColumn(String relationAlias, String columnName, List<SourceColumn> sources) {
@@ -2002,6 +2124,7 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
         queryVisitor.cteNames.addAll(cteNames);
         queryVisitor.tableAliases.putAll(tableAliases);
         queryVisitor.derivedColumnLineage.putAll(derivedColumnLineage);
+        queryVisitor.knownDerivedSchemas.addAll(knownDerivedSchemas);
         queryVisitor.derivedAliases.putAll(derivedAliases);
         queryVisitor.generatedColumns.putAll(generatedColumns);
         queryVisitor.derivedReferences.addAll(derivedReferences);
@@ -2108,6 +2231,7 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
         queryVisitor.cteNames.addAll(cteNames);
         queryVisitor.tableAliases.putAll(tableAliases);
         queryVisitor.derivedColumnLineage.putAll(derivedColumnLineage);
+        queryVisitor.knownDerivedSchemas.addAll(knownDerivedSchemas);
         queryVisitor.derivedAliases.putAll(derivedAliases);
         queryVisitor.derivedReferences.addAll(derivedReferences);
         queryVisitor.visit(query);
@@ -2321,6 +2445,10 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
             this.targetColumn = targetColumn;
             this.expression = expression;
             this.ordinal = ordinal;
+        }
+
+        boolean wildcard() {
+            return "*".equals(targetColumn) && sourceColumns.size() == 1 && "*".equals(sourceColumns.get(0).name);
         }
     }
 
