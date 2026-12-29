@@ -2,7 +2,9 @@ package io.github.linesql.dialect.flink;
 
 import io.github.linesql.core.model.ColumnLineage;
 import io.github.linesql.core.model.ColumnRef;
+import io.github.linesql.core.model.ColumnSources;
 import io.github.linesql.core.model.ColumnUsageType;
+import io.github.linesql.core.model.Diagnostic;
 import io.github.linesql.core.model.LineageResult;
 import io.github.linesql.core.model.ParseContext;
 import io.github.linesql.core.model.SqlDialect;
@@ -1884,6 +1886,7 @@ class FlinkLineageVisitor extends FlinkParserBaseVisitor<Void> {
     void finalizeResult() {
         refreshColumnLineage();
         flushPendingColumnUsages();
+        reportIncompleteOutputs();
         if (result.getInputTables().isEmpty()) {
             result.setInputTables(new ArrayList<>(inputTables));
         }
@@ -1893,6 +1896,29 @@ class FlinkLineageVisitor extends FlinkParserBaseVisitor<Void> {
         LineageModelUtils.recordProjectionReferences(result, referenceCandidates, outputColumnNames,
                 source -> columnRefs(Collections.singletonList(source)),
                 source -> source.qualifier == null ? source.name : source.qualifier + "." + source.name);
+    }
+
+    private void reportIncompleteOutputs() {
+        List<ColumnLineage> outputs = new ArrayList<>(result.getColumnLineage());
+        outputs.addAll(result.getUnresolvedColumns());
+        boolean incomplete = false;
+        Set<String> names = new LinkedHashSet<>();
+        for (ColumnLineage column : outputs) {
+            if (ColumnSources.isIncomplete(column.getSources())) {
+                incomplete = true;
+                String name = column.getTarget().getName();
+                if (names.size() < 10 && name.length() <= 80 && name.matches("[\\p{L}_][\\p{L}\\p{N}_$]*")) {
+                    names.add(name);
+                }
+            }
+        }
+        if (incomplete) {
+            String message = "Some output column sources could not be resolved.";
+            if (!names.isEmpty()) {
+                message += " Affected columns include: " + String.join(", ", names) + ".";
+            }
+            result.getDiagnostics().add(Diagnostic.warning("COLUMN_LINEAGE_PARTIAL", message));
+        }
     }
 
     private Void addAlteredTable(FlinkParser.MultipartIdentifierContext ctx) {
@@ -2613,6 +2639,7 @@ class FlinkLineageVisitor extends FlinkParserBaseVisitor<Void> {
             return;
         }
         List<ColumnLineage> columnLineage = new ArrayList<>();
+        List<ColumnLineage> unresolvedColumns = new ArrayList<>();
         int expandedColumns = 0;
         boolean knownPosition = true;
         for (Projection projection : projections) {
@@ -2641,17 +2668,19 @@ class FlinkLineageVisitor extends FlinkParserBaseVisitor<Void> {
                 // A preceding wildcard has no known width, so a target column cannot be assigned by position.
                 continue;
             }
-            List<ColumnRef> sources = columnRefs(projection);
-            if (sources == null) {
-                if (positionalProjectionSelect == null) {
-                    continue;
-                }
-                sources = Collections.emptyList();
-            }
+            List<ColumnRef> sources = projectionSources(projection);
             String targetColumn = targetColumn(projection, ordinal);
-            columnLineage.add(LineageModelUtils.columnLineage(targetTable, targetColumn, sources, projection.expression));
+            ColumnLineage lineage = LineageModelUtils.columnLineage(
+                    targetTable, targetColumn, sources, projection.expression);
+            if (ColumnSources.isIncomplete(sources) && sources.isEmpty()
+                    && positionalProjectionSelect == null) {
+                unresolvedColumns.add(lineage);
+            } else {
+                columnLineage.add(lineage);
+            }
         }
         result.setColumnLineage(columnLineage);
+        result.setUnresolvedColumns(unresolvedColumns);
     }
 
     private void addWildcardProjectionLineage(
@@ -2859,6 +2888,21 @@ class FlinkLineageVisitor extends FlinkParserBaseVisitor<Void> {
         return projection.targetColumn;
     }
 
+    private List<ColumnRef> projectionSources(Projection projection) {
+        List<ColumnRef> sources = columnRefs(projection);
+        if (sources != null) {
+            return ColumnSources.complete(sources);
+        }
+        List<ColumnRef> known = new ArrayList<>();
+        for (SourceColumn source : projection.sourceColumns) {
+            List<ColumnRef> refs = columnRefs(Collections.singletonList(source));
+            if (refs != null) {
+                known.addAll(refs);
+            }
+        }
+        return ColumnSources.incomplete(LineageModelUtils.mergeColumnRefs(Collections.emptyList(), known));
+    }
+
     private List<ColumnRef> columnRefs(Projection projection) {
         return columnRefs(projection.sourceColumns);
     }
@@ -2869,6 +2913,7 @@ class FlinkLineageVisitor extends FlinkParserBaseVisitor<Void> {
             defaultTable = inputTables.iterator().next();
         }
         List<ColumnRef> refs = new ArrayList<>();
+        boolean incomplete = false;
         for (SourceColumn rawSourceColumn : sourceColumns) {
             if (rawSourceColumn.resolvedRef != null) {
                 refs.add(rawSourceColumn.resolvedRef);
@@ -2878,6 +2923,7 @@ class FlinkLineageVisitor extends FlinkParserBaseVisitor<Void> {
             List<ColumnRef> joinRefs = sourceColumn.qualifier == null
                     ? usingJoinKeys.get(sourceColumn.name.toLowerCase(Locale.ROOT)) : null;
             if (joinRefs != null) {
+                incomplete |= ColumnSources.isIncomplete(joinRefs);
                 refs.addAll(joinRefs);
                 continue;
             }
@@ -2886,11 +2932,13 @@ class FlinkLineageVisitor extends FlinkParserBaseVisitor<Void> {
                 if (wildcardRefs == null) {
                     return null;
                 }
+                incomplete |= ColumnSources.isIncomplete(wildcardRefs);
                 refs.addAll(wildcardRefs);
                 continue;
             }
             List<ColumnRef> derivedRefs = derivedColumnRefs(sourceColumn);
             if (derivedRefs != null) {
+                incomplete |= ColumnSources.isIncomplete(derivedRefs);
                 refs.addAll(derivedRefs);
                 continue;
             }
@@ -2909,7 +2957,7 @@ class FlinkLineageVisitor extends FlinkParserBaseVisitor<Void> {
             }
             refs.add(new ColumnRef(table, sourceColumn.name));
         }
-        return refs;
+        return incomplete ? ColumnSources.incomplete(refs) : refs;
     }
 
     private List<ColumnRef> wildcardColumnRefs(String qualifier) {
