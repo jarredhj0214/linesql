@@ -30,6 +30,7 @@ import java.util.Set;
 class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
     private boolean preserveDerivedPositions;
     private final LineageResult result;
+    private final Set<ParseTree> incompleteScalarExpressions = new LinkedHashSet<>();
     private final List<SourceColumn> referenceCandidates = new ArrayList<>();
     private final List<String> outputColumnNames = new ArrayList<>();
     private final Set<TableRef> inputTables = new LinkedHashSet<>();
@@ -2398,7 +2399,8 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
     private List<ColumnRef> projectionSources(Projection projection) {
         List<ColumnRef> sources = columnRefs(projection);
         if (sources != null) {
-            return ColumnSources.complete(sources);
+            return incompleteScalarExpressions.contains(projection.expressionTree)
+                    ? ColumnSources.incomplete(sources) : ColumnSources.complete(sources);
         }
         List<ColumnRef> known = new ArrayList<>();
         for (SourceColumn source : projection.sourceColumns) {
@@ -2921,6 +2923,13 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
         queryVisitor.knownDerivedSchemas.addAll(knownDerivedSchemas);
         queryVisitor.derivedAliases.putAll(derivedAliases);
         queryVisitor.derivedReferences.addAll(derivedReferences);
+        if (query.getParent() instanceof MySqlParser.ScalarSubqueryContext) {
+            MySqlParser.QueryTermContext term = unwrapSetBranch(query.queryTerm());
+            if (term instanceof MySqlParser.QueryTermDefaultContext) {
+                queryVisitor.positionalOutputSelect =
+                        explicitBranchSelect(((MySqlParser.QueryTermDefaultContext) term).queryPrimary());
+            }
+        }
         queryVisitor.visit(query);
         queryVisitor.collectTopLevelQueryProjections(query);
         queryVisitor.finalizeResult();
@@ -3078,7 +3087,13 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
         LineageResult subResult = lineageForQuery(query);
         mergeInputTables(subResult);
         LineageModelUtils.mergeColumnUsages(result, subResult);
-        int before = columns.size();
+        if (subResult.getColumnLineage().isEmpty() || LineageModelUtils.hasIncompleteColumnSources(subResult)) {
+            // Keep the status on the enclosing expressions without adding a synthetic source column.
+            ParseTree expression = query.getParent();
+            while (expression != null && incompleteScalarExpressions.add(expression)) {
+                expression = expression.getParent();
+            }
+        }
         for (ColumnLineage lineage : subResult.getColumnLineage()) {
             for (ColumnRef source : lineage.getSources()) {
                 if (source.getTable() != null) {
@@ -3086,17 +3101,9 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
                 }
             }
         }
-        if (columns.size() > before) {
-            return;
-        }
-        for (ColumnRef source : scalarSubqueryProjectionRefs(query)) {
-            if (source.getTable() != null) {
-                columns.add(SourceColumn.resolved(source));
-            }
-        }
     }
 
-    private List<ColumnRef> scalarSubqueryProjectionRefs(MySqlParser.QueryContext query) {
+    private List<ColumnRef> predicateSubqueryProjectionRefs(MySqlParser.QueryContext query) {
         MySqlLineageVisitor queryVisitor = new MySqlLineageVisitor(new LineageResult(), routineParameters);
         queryVisitor.setContext(context);
         queryVisitor.cteNames.addAll(cteNames);
@@ -3192,7 +3199,7 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
                         collectSourceColumns(child, columns);
                     }
                 }
-                for (ColumnRef source : scalarSubqueryProjectionRefs(predicate.query())) {
+                for (ColumnRef source : predicateSubqueryProjectionRefs(predicate.query())) {
                     if (source.getTable() != null) {
                         columns.add(SourceColumn.resolved(source));
                     }
