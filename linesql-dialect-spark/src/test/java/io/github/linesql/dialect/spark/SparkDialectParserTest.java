@@ -28,6 +28,30 @@ import static org.junit.Assert.assertTrue;
 
 public class SparkDialectParserTest {
     @Test
+    public void keepsTheFirstPositionWhenARepeatedNameFollowsAnUnknownWildcard() {
+        String sql = "WITH expanded AS (SELECT o.id AS k, o.*, o.amount AS k FROM app.orders o), "
+                + "stage (first_key, body_id, body_amount, tail_amount) AS (SELECT * FROM expanded) "
+                + "SELECT first_key, tail_amount FROM stage";
+        LineageResult result = LineSql.parse(sql, SqlDialect.SPARK);
+        assertEquals("app.orders.id", columnName(result.getColumnLineage().get(0).getSources().get(0)));
+        assertTrue(result.getColumnLineage().get(1).getSources().isEmpty());
+        assertTrue(result.getDiagnostics().stream().anyMatch(diagnostic ->
+                "COLUMN_LINEAGE_PARTIAL".equals(diagnostic.getCode())
+                        && diagnostic.getMessage().endsWith("include: tail_amount.")));
+    }
+
+    @Test
+    public void carriesUnknownWildcardDiagnosticsAcrossSetOperations() {
+        String sql = "WITH stage (order_key, total) AS (SELECT * FROM app.orders) "
+                + "SELECT total FROM stage UNION ALL SELECT p.amount AS total FROM app.payments p";
+        LineageResult result = LineSql.parse(sql, SqlDialect.SPARK);
+        assertEquals("app.payments.amount", columnName(result.getColumnLineage().get(0).getSources().get(0)));
+        assertTrue(result.getDiagnostics().stream().anyMatch(diagnostic ->
+                "COLUMN_LINEAGE_PARTIAL".equals(diagnostic.getCode())
+                        && diagnostic.getMessage().endsWith("include: total.")));
+    }
+
+    @Test
     public void reportsUnboundAliasesAfterUnknownWildcardWithoutShiftingTheSuffix() {
         String sql = "WITH expanded AS (SELECT o.id, 1 AS flag, o.*, o.amount FROM app.orders o), "
                 + "renamed (order_key, marker, body_id, body_amount, tail_amount) AS (SELECT * FROM expanded) ";
