@@ -1751,8 +1751,13 @@
       "statementType": "SELECT",
       "inputTables": [],
       "outputTables": [],
-      "columnLineage": [],
-      "description": "Oracle DUAL pseudo table is ignored as a real lineage input"
+      "columnLineage": [
+        {
+          "target": "run_time",
+          "sources": []
+        }
+      ],
+      "description": "Oracle DUAL is excluded as a table input and the named projection has no source column"
     },
     {
       "id": "hierarchical_query",

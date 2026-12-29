@@ -369,6 +369,10 @@ Flink projection lineage distinguishes source-free expressions, unresolved outpu
 
 ### Oracle
 
+Oracle projection lineage distinguishes source-free expressions, unresolved columns, and partial sources. Known edges and the source status carry through named CTE outputs, scalar subqueries, set operations, and explicit INSERT projections.
+
+OceanBase preserves those statuses and diagnostics through the Oracle and MySQL compatibility delegates.
+
 | Domain | Grammar status | Table lineage | Column lineage | Column usage | Priority |
 | --- | --- | --- | --- | --- | --- |
 | Statement dispatch | PARTIAL | COVERED | PARTIAL | PARTIAL | P0 |
