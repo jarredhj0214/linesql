@@ -59,6 +59,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     private final Set<String> unresolvedInsertBranchColumns = new LinkedHashSet<>();
     private int queryDepth;
     private boolean preserveProjectionPositions;
+    private boolean expandWildcardForColumnAliases;
     private boolean correlatedScope;
     private SqlBaseParser.SelectClauseContext positionalInsertSelect;
     private int pipeOutputProjectionStart = -1;
@@ -2720,6 +2721,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         SparkLineageVisitor relationVisitor = new SparkLineageVisitor(relationResult);
         // Even unnamed or unresolved expressions occupy a derived output position.
         relationVisitor.preserveProjectionPositions = true;
+        relationVisitor.expandWildcardForColumnAliases = !columnAliases.isEmpty();
         relationVisitor.cteNames.addAll(cteNames);
         relationVisitor.derivedColumnLineage.putAll(derivedColumnLineage);
         relationVisitor.derivedAliases.putAll(derivedAliases);
@@ -3082,6 +3084,21 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     private List<ColumnLineage> starColumnLineage(TableRef targetTable, Projection projection) {
         List<ColumnLineage> lineages = new ArrayList<>();
         List<StarSource> sources = starSources(projection.starQualifier);
+        if (expandWildcardForColumnAliases && projections.size() == 1 && sources.size() == 1) {
+            TableRef table = sources.get(0).table;
+            Set<String> schema = table == null || context == null ? null
+                    : context.getTableColumns().get(relationKey(table));
+            // Membership alone does not establish the engine's column order.
+            if (schema instanceof LinkedHashSet && !schema.isEmpty() && !projection.hasNestedStarExclusion) {
+                for (String column : schema) {
+                    if (!projection.excludedStarColumns.contains(column.toLowerCase(Locale.ROOT))) {
+                        lineages.add(columnLineage(targetTable, column, singletonColumnRef(table, column),
+                                projection.expression));
+                    }
+                }
+                return lineages;
+            }
+        }
         for (StarSource source : sources) {
             if (source.columns != null && !source.columns.isEmpty()) {
                 for (Map.Entry<String, List<ColumnRef>> entry : source.columns.entrySet()) {
@@ -3998,10 +4015,22 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             return null;
         }
         String qualifier = star.qualifiedName() == null ? null : cleanIdentifier(star.qualifiedName().getText());
-        return Projection.star(qualifier, expression, ordinal);
+        Set<String> excluded = new LinkedHashSet<>();
+        boolean hasNestedExclusion = false;
+        if (star.exceptClause() != null) {
+            for (SqlBaseParser.MultipartIdentifierContext name : star.exceptClause().exceptCols.multipartIdentifier()) {
+                if (name.parts.size() == 1) {
+                    excluded.add(cleanIdentifier(name.parts.get(0).getText()).toLowerCase(Locale.ROOT));
+                } else {
+                    hasNestedExclusion = true;
+                }
+            }
+        }
+        return Projection.star(qualifier, expression, ordinal, excluded, hasNestedExclusion);
     }
 
     private static boolean isTopLevelStarExpression(String expression) {
+        expression = expression.toUpperCase(Locale.ROOT);
         return "*".equals(expression)
                 || expression.matches("(?s).+\\.\\*")
                 || expression.startsWith("*EXCEPT(")
@@ -4216,13 +4245,15 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         final boolean star;
         final String starQualifier;
         final int ordinal;
+        final Set<String> excludedStarColumns;
+        final boolean hasNestedStarExclusion;
 
         Projection(List<SourceColumn> sourceColumns, String targetColumn, String expression) {
             this(sourceColumns, targetColumn, expression, -1);
         }
 
         Projection(List<SourceColumn> sourceColumns, String targetColumn, String expression, int ordinal) {
-            this(sourceColumns, targetColumn, expression, false, null, ordinal);
+            this(sourceColumns, targetColumn, expression, false, null, ordinal, Collections.emptySet(), false);
         }
 
         private Projection(List<SourceColumn> sourceColumns,
@@ -4230,13 +4261,17 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
                            String expression,
                            boolean star,
                            String starQualifier,
-                           int ordinal) {
+                           int ordinal,
+                           Set<String> excludedStarColumns,
+                           boolean hasNestedStarExclusion) {
             this.sourceColumns = sourceColumns;
             this.targetColumn = targetColumn;
             this.expression = expression;
             this.star = star;
             this.starQualifier = starQualifier;
             this.ordinal = ordinal;
+            this.excludedStarColumns = excludedStarColumns;
+            this.hasNestedStarExclusion = hasNestedStarExclusion;
         }
 
         static Projection star(String qualifier, String expression) {
@@ -4244,7 +4279,13 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         }
 
         static Projection star(String qualifier, String expression, int ordinal) {
-            return new Projection(new ArrayList<SourceColumn>(), "*", expression, true, qualifier, ordinal);
+            return star(qualifier, expression, ordinal, Collections.emptySet(), false);
+        }
+
+        static Projection star(String qualifier, String expression, int ordinal, Set<String> excludedColumns,
+                               boolean hasNestedExclusion) {
+            return new Projection(Collections.emptyList(), "*", expression, true, qualifier, ordinal,
+                    excludedColumns, hasNestedExclusion);
         }
     }
 

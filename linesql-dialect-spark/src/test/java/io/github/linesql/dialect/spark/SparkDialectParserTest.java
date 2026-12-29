@@ -27,6 +27,34 @@ import static org.junit.Assert.assertTrue;
 
 public class SparkDialectParserTest {
     @Test
+    public void filtersExcludedWildcardColumnsBeforeBindingDerivedAliases() {
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("app.orders", new LinkedHashSet<>(Arrays.asList("id", "amount", "tax")));
+        String sql = "WITH stage (total, fee) AS (SELECT o.* except (ID) FROM app.orders o) SELECT * FROM stage";
+        LineageResult result = LineSql.parse(sql, SqlDialect.SPARK, context);
+        assertEquals(Arrays.asList("total", "fee"), result.getColumnLineage().stream()
+                .map(column -> column.getTarget().getName()).collect(Collectors.toList()));
+        assertEquals(Arrays.asList("app.orders.amount", "app.orders.tax"), result.getColumnLineage().stream()
+                .map(column -> columnName(column.getSources().get(0))).collect(Collectors.toList()));
+    }
+
+    @Test
+    public void bindsWildcardToExplicitDerivedAliasesInSchemaOrder() {
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("app.orders", new LinkedHashSet<>(Arrays.asList("order_id", "amount")));
+        for (String sql : Arrays.asList(
+                "WITH stage (order_key, total) AS (SELECT * FROM app.orders) SELECT * FROM stage",
+                "SELECT s.order_key, s.total FROM (SELECT o.* FROM app.orders o) s (order_key, total)")) {
+            LineageResult result = LineSql.parse(sql, SqlDialect.SPARK, context);
+            assertEquals(sql, Arrays.asList("order_key", "total"), result.getColumnLineage().stream()
+                    .map(lineage -> lineage.getTarget().getName()).collect(Collectors.toList()));
+            assertEquals(sql, Arrays.asList("app.orders.order_id", "app.orders.amount"),
+                    result.getColumnLineage().stream()
+                            .map(lineage -> columnName(lineage.getSources().get(0))).collect(Collectors.toList()));
+        }
+    }
+
+    @Test
     public void resolvesUnqualifiedColumnsThroughRankedDerivedStarsWithSchemas() {
         String sql = "SELECT move_status, line_status, box_status FROM app.moves m "
                 + "JOIN (SELECT * FROM (SELECT *, ROW_NUMBER() OVER (ORDER BY id) AS rn "
