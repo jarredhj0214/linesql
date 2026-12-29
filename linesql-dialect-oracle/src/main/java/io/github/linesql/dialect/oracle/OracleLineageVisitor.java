@@ -6,6 +6,7 @@ import io.github.linesql.core.model.ColumnSources;
 import io.github.linesql.core.model.ColumnUsageType;
 import io.github.linesql.core.model.Diagnostic;
 import io.github.linesql.core.model.LineageResult;
+import io.github.linesql.core.model.ParseContext;
 import io.github.linesql.core.model.StatementType;
 import io.github.linesql.core.model.TableRef;
 import io.github.linesql.core.util.LineageModelUtils;
@@ -44,6 +45,7 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
     private static final Pattern STRING_ARGUMENT_PATTERN = Pattern.compile("'([^']*)'");
 
     private final LineageResult result;
+    private final ParseContext context;
     private final Set<ParseTree> incompleteScalarExpressions = new LinkedHashSet<>();
     private boolean preserveDerivedPositions;
     private final List<SourceColumn> referenceCandidates = new ArrayList<>();
@@ -68,12 +70,14 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
     private Map<String, List<ColumnRef>> usingJoinKeys = Collections.emptyMap();
     private TableRef currentDmlTarget;
     private int visibleRelationCount;
+    private boolean hasTransformedJoinInput;
     private boolean suppressColumnLineage;
     private OracleParser.SelectClauseContext setBranchSelect;
     private OracleParser.SelectClauseContext positionalInsertSelect;
 
-    OracleLineageVisitor(LineageResult result) {
+    OracleLineageVisitor(LineageResult result, ParseContext context) {
         this.result = result;
+        this.context = context;
     }
 
     @Override
@@ -1023,6 +1027,7 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
     public Void visitRelation(OracleParser.RelationContext ctx) {
         int relationStart = visibleRelations.size();
         visit(ctx.relationPrimary());
+        hasTransformedJoinInput |= !ctx.pivotClause().isEmpty() || ctx.matchRecognizeClause() != null;
         registerPivotDerivedRelation(ctx.relationPrimary(), ctx.pivotClause());
         registerUnpivotDerivedRelation(ctx.relationPrimary(), ctx.pivotClause());
         if (ctx.matchRecognizeClause() != null) {
@@ -1037,6 +1042,7 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
         for (OracleParser.JoinRelationContext join : ctx.joinRelation()) {
             int rightStart = visibleRelations.size();
             visit(join.relationPrimary());
+            hasTransformedJoinInput |= !join.pivotClause().isEmpty() || join.matchRecognizeClause() != null;
             registerPivotDerivedRelation(join.relationPrimary(), join.pivotClause());
             registerUnpivotDerivedRelation(join.relationPrimary(), join.pivotClause());
             if (join.matchRecognizeClause() != null) {
@@ -1903,7 +1909,7 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
             List<String> columnAliases,
             boolean inheritOuterScope) {
         LineageResult relationResult = new LineageResult();
-        OracleLineageVisitor relationVisitor = new OracleLineageVisitor(relationResult);
+        OracleLineageVisitor relationVisitor = new OracleLineageVisitor(relationResult, context);
         relationVisitor.cteNames.addAll(cteNames);
         relationVisitor.derivedColumnLineage.putAll(derivedColumnLineage);
         relationVisitor.derivedAliases.putAll(derivedAliases);
@@ -1921,6 +1927,7 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
             relationVisitor.tableAliases.putAll(tableAliases);
             relationVisitor.visibleRelations.addAll(visibleRelations);
             relationVisitor.visibleRelationCount = visibleRelationCount;
+            relationVisitor.hasTransformedJoinInput = hasTransformedJoinInput;
         }
         relationVisitor.preserveDerivedPositions = true;
         if (!columnAliases.isEmpty()) {
@@ -1945,7 +1952,7 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
 
     private LineageResult lineageForQueryTerm(OracleParser.QueryTermContext queryTerm) {
         LineageResult queryResult = new LineageResult();
-        OracleLineageVisitor queryVisitor = new OracleLineageVisitor(queryResult);
+        OracleLineageVisitor queryVisitor = new OracleLineageVisitor(queryResult, context);
         queryVisitor.cteNames.addAll(cteNames);
         queryVisitor.tableAliases.putAll(tableAliases);
         queryVisitor.derivedColumnLineage.putAll(derivedColumnLineage);
@@ -2182,6 +2189,8 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
         if (defaultTable == null && visibleRelationCount <= 1 && inputTables.size() == 1) {
             defaultTable = inputTables.iterator().next();
         }
+        boolean physicalJoin = visibleRelations.size() > 1 && visibleRelationCount == visibleRelations.size()
+                && visibleRelations.stream().allMatch(relation -> relation.table != null);
         List<ColumnRef> refs = new ArrayList<>();
         boolean incomplete = false;
         for (SourceColumn rawSourceColumn : sourceColumns) {
@@ -2208,6 +2217,14 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
                 table = tableAliases.get(sourceColumn.qualifier.toLowerCase(Locale.ROOT));
             } else if (currentDmlTarget != null) {
                 table = currentDmlTarget;
+            } else if (physicalJoin) {
+                String name = hasTransformedJoinInput ? null : sourceColumn.catalogName;
+                ColumnRef match = resolvePhysicalJoinColumn(name);
+                if (match == null) {
+                    return null;
+                }
+                refs.add(match);
+                continue;
             }
             if (table == null) {
                 return null;
@@ -2215,6 +2232,38 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
             refs.add(new ColumnRef(table, sourceColumn.name));
         }
         return incomplete ? ColumnSources.incomplete(refs) : refs;
+    }
+
+    private ColumnRef resolvePhysicalJoinColumn(String name) {
+        if (context == null || name == null) {
+            return null;
+        }
+        ColumnRef match = null;
+        for (VisibleRelation relation : visibleRelations) {
+            Set<String> schema = context.getTableColumns().get(catalogTableKey(relation.table));
+            if (schema == null || schema.isEmpty()) {
+                return null;
+            }
+            if (schema.contains(name)) {
+                if (match != null) {
+                    return null;
+                }
+                match = new ColumnRef(relation.table, name);
+            }
+        }
+        return match;
+    }
+
+    private static String catalogTableKey(TableRef table) {
+        List<String> parts = new ArrayList<>();
+        if (table.getCatalog() != null) {
+            parts.add(table.getCatalog());
+        }
+        if (table.getSchema() != null) {
+            parts.add(table.getSchema());
+        }
+        parts.add(table.getName());
+        return String.join(".", parts).toLowerCase(Locale.ROOT);
     }
 
     private SourceColumn scopedSourceColumn(SourceColumn sourceColumn) {
@@ -2523,7 +2572,7 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
 
     private OracleLineageVisitor analyzeSubquery(OracleParser.QueryContext query) {
         LineageResult queryResult = new LineageResult();
-        OracleLineageVisitor queryVisitor = new OracleLineageVisitor(queryResult);
+        OracleLineageVisitor queryVisitor = new OracleLineageVisitor(queryResult, context);
         queryVisitor.cteNames.addAll(cteNames);
         queryVisitor.tableAliases.putAll(tableAliases);
         queryVisitor.derivedColumnLineage.putAll(derivedColumnLineage);
@@ -2658,9 +2707,11 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
         }
         if (tree instanceof OracleParser.ColumnReferenceContext) {
             OracleParser.ColumnReferenceContext colRef = (OracleParser.ColumnReferenceContext) tree;
-            String column = cleanIdentifier(colRef.identifier());
+            String identifier = colRef.identifier().getText();
+            String column = cleanIdentifier(identifier);
             if (!isOracleGeneratedExpression(column)) {
-                columns.add(new SourceColumn(null, column));
+                String catalogName = identifier.startsWith("\"") ? column : column.toUpperCase(Locale.ROOT);
+                columns.add(new SourceColumn(null, null, column, catalogName));
             }
             return;
         }
@@ -3023,19 +3074,21 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
         final ColumnRef resolvedRef;
         final String qualifier;
         final String name;
+        final String catalogName;
 
         SourceColumn(String qualifier, String name) {
-            this(null, qualifier, name);
+            this(null, qualifier, name, null);
         }
 
-        private SourceColumn(ColumnRef resolvedRef, String qualifier, String name) {
+        private SourceColumn(ColumnRef resolvedRef, String qualifier, String name, String catalogName) {
             this.resolvedRef = resolvedRef;
             this.qualifier = qualifier;
             this.name = name;
+            this.catalogName = catalogName;
         }
 
         static SourceColumn resolved(ColumnRef ref) {
-            return new SourceColumn(ref, null, ref.getName());
+            return new SourceColumn(ref, null, ref.getName(), null);
         }
 
         @Override
@@ -3049,12 +3102,13 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
             SourceColumn that = (SourceColumn) other;
             return Objects.equals(resolvedRef, that.resolvedRef)
                     && Objects.equals(qualifier, that.qualifier)
-                    && Objects.equals(name, that.name);
+                    && Objects.equals(name, that.name)
+                    && Objects.equals(catalogName, that.catalogName);
         }
 
         @Override
         public int hashCode() {
-            return Objects.hash(resolvedRef, qualifier, name);
+            return Objects.hash(resolvedRef, qualifier, name, catalogName);
         }
     }
 

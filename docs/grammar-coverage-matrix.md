@@ -369,7 +369,7 @@ Flink projection lineage distinguishes source-free expressions, unresolved outpu
 
 ### Oracle
 
-Oracle projection lineage distinguishes source-free expressions, unresolved columns, and partial sources. Known edges and the source status carry through named CTE outputs, scalar subqueries, set operations, and explicit INSERT projections.
+Oracle projection lineage distinguishes source-free expressions, unresolved columns, and partial sources. Known edges and the source status carry through named CTE outputs, scalar subqueries, set operations, and explicit INSERT projections. Complete catalog schemas resolve a bare name to its sole physical JOIN input. Supply column names in their catalog spelling so Oracle can fold unquoted names and match quoted names exactly. OceanBase verifies the same ownership rules in both explicit compatibility modes.
 
 OceanBase preserves those statuses and diagnostics through the Oracle and MySQL compatibility delegates.
 

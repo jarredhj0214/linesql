@@ -56,7 +56,7 @@ public class OracleDialectParser implements SplitDialectParser {
         }
         OracleParser.SingleStatementContext statement = (OracleParser.SingleStatementContext) parsed.getSyntaxTree();
 
-        OracleLineageVisitor visitor = new OracleLineageVisitor(result);
+        OracleLineageVisitor visitor = new OracleLineageVisitor(result, context);
         visitor.visit(statement);
         visitor.finalizeResult();
         return result;
