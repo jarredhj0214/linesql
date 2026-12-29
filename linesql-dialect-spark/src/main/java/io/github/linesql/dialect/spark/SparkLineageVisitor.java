@@ -3073,16 +3073,22 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         List<Integer> unresolvedPositions = new ArrayList<>();
         boolean positionalStar = targetTable != null && !insertTargetColumns.isEmpty()
                 && projections.stream().anyMatch(projection -> projection.star);
-        boolean fullyExpanded = positionalStar;
         int ordinal = 0;
+        int firstStar = Integer.MAX_VALUE;
+        int unprovenPosition = Integer.MAX_VALUE;
         for (Projection projection : projections) {
-            fullyExpanded &= projection.ordinal == ordinal++;
+            if (positionalStar && projection.ordinal != ordinal++) {
+                unprovenPosition = Math.min(unprovenPosition, columnLineage.size());
+            }
             if (projection.star) {
                 int before = columnLineage.size();
+                firstStar = Math.min(firstStar, before);
                 if (!suppressStarColumnLineage) {
                     addStarColumnLineage(columnLineage, targetTable, projection);
                 }
-                fullyExpanded &= columnLineage.size() > before;
+                if (positionalStar && columnLineage.size() == before) {
+                    unprovenPosition = Math.min(unprovenPosition, before);
+                }
                 continue;
             }
             String targetColumn = targetColumn(projection, projection.ordinal);
@@ -3112,15 +3118,54 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
                 columnLineage.add(lineage);
             }
         }
-        if (fullyExpanded && columnLineage.size() == insertTargetColumns.size()
-                && columnLineage.stream().noneMatch(column -> "*".equals(column.getTarget().getName()))) {
-            columnLineage = LineageModelUtils.retargetColumnLineage(columnLineage, targetTable, insertTargetColumns);
+        if (positionalStar) {
+            for (int i = 0; i < columnLineage.size(); i++) {
+                if ("*".equals(columnLineage.get(i).getTarget().getName())) {
+                    unprovenPosition = Math.min(unprovenPosition, i);
+                    break;
+                }
+            }
+            if (unprovenPosition == Integer.MAX_VALUE && columnLineage.size() == insertTargetColumns.size()) {
+                columnLineage = LineageModelUtils.retargetColumnLineage(columnLineage, targetTable, insertTargetColumns);
+            } else {
+                int prefix = unprovenPosition == Integer.MAX_VALUE ? firstStar : unprovenPosition;
+                bindKnownInsertPrefix(targetTable, columnLineage, unresolvedPositions, prefix);
+                return;
+            }
         }
         for (int i = unresolvedPositions.size() - 1; i >= 0; i--) {
             int position = unresolvedPositions.get(i);
             unresolved.set(i, columnLineage.remove(position));
         }
         result.setColumnLineage(columnLineage);
+        result.setUnresolvedColumns(unresolved);
+    }
+
+    private void bindKnownInsertPrefix(TableRef target, List<ColumnLineage> columns,
+                                       List<Integer> unresolvedPositions, int provenWidth) {
+        int width = Math.min(provenWidth, insertTargetColumns.size());
+        List<ColumnLineage> resolved = LineageModelUtils.retargetColumnLineage(
+                columns.subList(0, width), target, insertTargetColumns);
+        List<ColumnLineage> unresolved = new ArrayList<>();
+        for (int i = unresolvedPositions.size() - 1; i >= 0; i--) {
+            int position = unresolvedPositions.get(i);
+            if (position < width) {
+                unresolved.add(resolved.remove(position));
+            }
+        }
+        Collections.reverse(unresolved);
+        for (int i = width; i < insertTargetColumns.size(); i++) {
+            String name = insertTargetColumns.get(i);
+            unresolved.add(columnLineage(target, name, ColumnSources.incomplete(Collections.emptyList()), null));
+            recordUnresolvedProjection(name);
+        }
+        List<ColumnRef> unbound = new ArrayList<>();
+        for (int i = width; i < columns.size(); i++) {
+            unbound.addAll(columns.get(i).getSources());
+        }
+        resolved.add(columnLineage(target, "*", ColumnSources.incomplete(LineageModelUtils.mergeColumnRefs(
+                Collections.emptyList(), unbound)), null));
+        result.setColumnLineage(resolved);
         result.setUnresolvedColumns(unresolved);
     }
 
@@ -3165,17 +3210,29 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
                 List<ColumnLineage> positions = derivedOutputPositions.get(source.columns);
                 if (positions != null) {
                     for (ColumnLineage column : positions) {
-                        lineages.add(columnLineage(targetTable, column.getTarget().getName(),
-                                column.getSources(), projection.expression));
+                        addDerivedStarColumn(lineages, targetTable, projection, column.getTarget().getName(),
+                                column.getSources());
                     }
                 } else {
                     for (Map.Entry<String, List<ColumnRef>> entry : source.columns.entrySet()) {
-                        lineages.add(columnLineage(targetTable, entry.getKey(), entry.getValue(), projection.expression));
+                        addDerivedStarColumn(lineages, targetTable, projection, entry.getKey(), entry.getValue());
                     }
                 }
             }
         }
         return lineages;
+    }
+
+    private void addDerivedStarColumn(List<ColumnLineage> lineages, TableRef target, Projection projection,
+                                      String name, List<ColumnRef> sources) {
+        if (projection.excludedStarColumns.contains(name.toLowerCase(Locale.ROOT))) {
+            return;
+        }
+        if (projection.hasNestedStarExclusion || ("*".equals(name) && !projection.excludedStarColumns.isEmpty())) {
+            lineages.add(columnLineage(target, "*", ColumnSources.incomplete(sources), projection.expression));
+        } else {
+            lineages.add(columnLineage(target, name, sources, projection.expression));
+        }
     }
 
     private List<StarSource> starSources(String qualifier) {

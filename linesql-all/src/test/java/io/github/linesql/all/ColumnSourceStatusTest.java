@@ -10,6 +10,7 @@ import io.github.linesql.core.model.SqlDialect;
 import io.github.linesql.core.model.TableRef;
 import org.junit.Test;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -63,6 +64,40 @@ public class ColumnSourceStatusTest {
                 assertEquals(new TableRef(null, "app", "summary"), insert.getColumnLineage().get(2).getTarget().getTable());
                 assertPartialDiagnostic(insert);
             }
+        }
+    }
+
+    @Test
+    public void appliesCteStarExclusionsBeforeBindingWritePositions() {
+        for (SqlDialect dialect : DIALECTS) {
+            String exclusion = dialect == SqlDialect.SPARK ? "EXCEPT" : "EXCLUDE";
+            String sql = "INSERT INTO app.summary (unknown_col, total_amount, id, audit_marker) "
+                    + CTE + "SELECT stage.* " + exclusion + " (flag), 7 AS audit FROM stage";
+            LineageResult result = LineSql.parse(sql, dialect);
+            assertEquals(dialect.name(), 4, result.getColumnLineage().size());
+            assertColumn(result.getColumnLineage(), "unknown_col", ColumnSourceStatus.UNRESOLVED);
+            assertColumn(result.getColumnLineage(), "total_amount", ColumnSourceStatus.PARTIAL, "amount");
+            assertColumn(result.getColumnLineage(), "id", ColumnSourceStatus.RESOLVED, "id");
+            assertColumn(result.getColumnLineage(), "audit_marker", ColumnSourceStatus.SOURCE_FREE);
+            assertPartialDiagnostic(result);
+        }
+    }
+
+    @Test
+    public void doesNotBindTrailingConstantAcrossUnknownCteStarWidth() {
+        String sql = "INSERT INTO app.summary (prefix, left_amount, right_amount, audit_marker) "
+                + "WITH stage AS (SELECT o.* FROM app.orders o) "
+                + "SELECT 1 AS first_value, stage.*, 7 AS audit FROM stage";
+        for (SqlDialect dialect : DIALECTS) {
+            LineageResult result = LineSql.parse(sql, dialect);
+            assertColumn(result.getColumnLineage(), "prefix", ColumnSourceStatus.SOURCE_FREE);
+            List<ColumnLineage> outputs = new ArrayList<>(result.getColumnLineage());
+            outputs.addAll(result.getUnresolvedColumns());
+            assertColumn(outputs, "left_amount", ColumnSourceStatus.UNRESOLVED);
+            assertColumn(outputs, "right_amount", ColumnSourceStatus.UNRESOLVED);
+            assertColumn(outputs, "audit_marker", ColumnSourceStatus.UNRESOLVED);
+            assertFalse(outputs.stream().anyMatch(column -> "audit".equals(column.getTarget().getName())));
+            assertPartialDiagnostic(result);
         }
     }
 

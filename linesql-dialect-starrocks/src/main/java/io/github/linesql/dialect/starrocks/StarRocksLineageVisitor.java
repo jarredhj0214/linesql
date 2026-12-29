@@ -2996,7 +2996,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             return true;
         }
         List<ColumnLineage> columns = wildcardProjectionColumns(projection);
-        return columns != null && hasUnresolvedWildcard(columns);
+        return columns != null && firstWildcardPosition(columns) >= 0;
     }
 
     private static boolean hasUnresolvedWildcard(List<ColumnLineage> columns) {
