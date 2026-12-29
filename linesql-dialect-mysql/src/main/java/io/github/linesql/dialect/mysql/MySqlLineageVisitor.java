@@ -2,7 +2,10 @@ package io.github.linesql.dialect.mysql;
 
 import io.github.linesql.core.model.ColumnLineage;
 import io.github.linesql.core.model.ColumnRef;
+import io.github.linesql.core.model.ColumnSourceStatus;
+import io.github.linesql.core.model.ColumnSources;
 import io.github.linesql.core.model.ColumnUsageType;
+import io.github.linesql.core.model.Diagnostic;
 import io.github.linesql.core.model.LineageResult;
 import io.github.linesql.core.model.ParseContext;
 import io.github.linesql.core.model.StatementType;
@@ -25,6 +28,7 @@ import java.util.Objects;
 import java.util.Set;
 
 class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
+    private boolean preserveDerivedPositions;
     private final LineageResult result;
     private final List<SourceColumn> referenceCandidates = new ArrayList<>();
     private final List<String> outputColumnNames = new ArrayList<>();
@@ -1834,6 +1838,7 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
     void finalizeResult() {
         refreshColumnLineage();
         flushPendingColumnUsages();
+        reportIncompleteOutputs();
         if (result.getInputTables().isEmpty()) {
             result.setInputTables(new ArrayList<>(inputTables));
         }
@@ -1843,6 +1848,29 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
         LineageModelUtils.recordProjectionReferences(result, referenceCandidates, outputColumnNames,
                 source -> columnRefs(Collections.singletonList(source)),
                 source -> source.qualifier == null ? source.name : source.qualifier + "." + source.name);
+    }
+
+    private void reportIncompleteOutputs() {
+        List<ColumnLineage> outputs = new ArrayList<>(result.getColumnLineage());
+        outputs.addAll(result.getUnresolvedColumns());
+        boolean incomplete = false;
+        Set<String> names = new LinkedHashSet<>();
+        for (ColumnLineage column : outputs) {
+            if (ColumnSources.isIncomplete(column.getSources())) {
+                incomplete = true;
+                String name = column.getTarget().getName();
+                if (names.size() < 10 && name.length() <= 80 && name.matches("[\\p{L}_][\\p{L}\\p{N}_$]*")) {
+                    names.add(name);
+                }
+            }
+        }
+        if (incomplete) {
+            String message = "Some output column sources could not be resolved.";
+            if (!names.isEmpty()) {
+                message += " Affected columns include: " + String.join(", ", names) + ".";
+            }
+            result.getDiagnostics().add(Diagnostic.warning("COLUMN_LINEAGE_PARTIAL", message));
+        }
     }
 
     private TableRef firstOutputTable() {
@@ -1931,6 +1959,7 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
             boolean includeOuterScope) {
         LineageResult relationResult = new LineageResult();
         MySqlLineageVisitor relationVisitor = new MySqlLineageVisitor(relationResult, routineParameters);
+        relationVisitor.preserveDerivedPositions = true;
         relationVisitor.setContext(context);
         relationVisitor.cteNames.addAll(cteNames);
         if (includeOuterScope) {
@@ -1940,12 +1969,10 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
         relationVisitor.derivedColumnLineage.putAll(derivedColumnLineage);
         relationVisitor.knownDerivedSchemas.addAll(knownDerivedSchemas);
         relationVisitor.derivedAliases.putAll(derivedAliases);
-        if (!columnAliases.isEmpty()) {
-            MySqlParser.QueryTermContext term = unwrapSetBranch(query.queryTerm());
-            if (term instanceof MySqlParser.QueryTermDefaultContext) {
-                relationVisitor.positionalOutputSelect =
-                        explicitBranchSelect(((MySqlParser.QueryTermDefaultContext) term).queryPrimary());
-            }
+        MySqlParser.QueryTermContext term = unwrapSetBranch(query.queryTerm());
+        if (term instanceof MySqlParser.QueryTermDefaultContext) {
+            relationVisitor.positionalOutputSelect =
+                    explicitBranchSelect(((MySqlParser.QueryTermDefaultContext) term).queryPrimary());
         }
         relationVisitor.visit(query);
         relationVisitor.refreshColumnLineage();
@@ -2262,6 +2289,7 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
             return;
         }
         List<ColumnLineage> columnLineage = new ArrayList<>();
+        List<ColumnLineage> unresolvedColumns = new ArrayList<>();
         boolean mapWritePositions = targetTable != null && !insertTargetColumns.isEmpty();
         boolean knownPosition = true;
         int expandedColumns = 0;
@@ -2281,10 +2309,13 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
                     expandedColumns += columns.size() - 1;
                 } else {
                     knownPosition = false;
-                    List<ColumnRef> sources = columnRefs(projection);
-                    if (sources != null && !sources.isEmpty()) {
+                    List<ColumnRef> sources = projectionSources(projection);
+                    if (!sources.isEmpty()) {
                         columnLineage.add(LineageModelUtils.columnLineage(targetTable, "*", sources,
                                 projection.expression));
+                    } else if (ColumnSources.isIncomplete(sources)) {
+                        unresolvedColumns.add(LineageModelUtils.columnLineage(
+                                targetTable, "*", sources, projection.expression));
                     }
                 }
                 continue;
@@ -2292,17 +2323,19 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
             if (!knownPosition) {
                 continue;
             }
-            List<ColumnRef> sources = columnRefs(projection);
-            if (sources == null) {
-                if (positionalOutputSelect == null) {
-                    continue;
-                }
-                sources = Collections.emptyList();
-            }
+            List<ColumnRef> sources = projectionSources(projection);
             String targetColumn = targetColumn(projection, ordinal);
-            columnLineage.add(LineageModelUtils.columnLineage(targetTable, targetColumn, sources, projection.expression));
+            ColumnLineage lineage = LineageModelUtils.columnLineage(
+                    targetTable, targetColumn, sources, projection.expression);
+            if (ColumnSources.isIncomplete(sources) && sources.isEmpty()
+                    && positionalOutputSelect == null && !preserveDerivedPositions) {
+                unresolvedColumns.add(lineage);
+            } else {
+                columnLineage.add(lineage);
+            }
         }
         result.setColumnLineage(columnLineage);
+        result.setUnresolvedColumns(unresolvedColumns);
     }
 
     private Map<String, List<ColumnRef>> knownForwardedColumns(MySqlParser.QueryTermContext term) {
@@ -2362,6 +2395,21 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
                 ? usingJoinKeys.get(column.name.toLowerCase(Locale.ROOT)) : null;
     }
 
+    private List<ColumnRef> projectionSources(Projection projection) {
+        List<ColumnRef> sources = columnRefs(projection);
+        if (sources != null) {
+            return ColumnSources.complete(sources);
+        }
+        List<ColumnRef> known = new ArrayList<>();
+        for (SourceColumn source : projection.sourceColumns) {
+            List<ColumnRef> refs = columnRefs(Collections.singletonList(source));
+            if (refs != null) {
+                known.addAll(refs);
+            }
+        }
+        return ColumnSources.incomplete(LineageModelUtils.mergeColumnRefs(Collections.emptyList(), known));
+    }
+
     private List<ColumnRef> columnRefs(Projection projection) {
         return columnRefs(projection.sourceColumns);
     }
@@ -2385,6 +2433,7 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
     private List<ColumnRef> columnRefs(List<SourceColumn> sourceColumns) {
         TableRef defaultTable = defaultVisibleTable();
         List<ColumnRef> refs = new ArrayList<>();
+        boolean incomplete = false;
         for (SourceColumn rawSourceColumn : sourceColumns) {
             if (rawSourceColumn.resolvedRef != null) {
                 refs.add(rawSourceColumn.resolvedRef);
@@ -2393,15 +2442,22 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
             SourceColumn sourceColumn = scopedSourceColumn(rawSourceColumn);
             List<ColumnRef> joinRefs = usingJoinRefs(sourceColumn);
             if (joinRefs != null) {
+                incomplete |= ColumnSources.isIncomplete(joinRefs);
                 refs.addAll(joinRefs);
                 continue;
             }
             if ("*".equals(sourceColumn.name)) {
-                refs.addAll(wildcardColumnRefs(sourceColumn));
+                List<ColumnRef> wildcardRefs = wildcardColumnRefs(sourceColumn);
+                if (wildcardRefs.isEmpty() && ColumnSources.status(wildcardRefs) == ColumnSourceStatus.UNKNOWN) {
+                    return null;
+                }
+                incomplete |= ColumnSources.isIncomplete(wildcardRefs);
+                refs.addAll(wildcardRefs);
                 continue;
             }
             List<ColumnRef> derivedRefs = derivedColumnRefs(sourceColumn);
             if (derivedRefs != null) {
+                incomplete |= ColumnSources.isIncomplete(derivedRefs);
                 refs.addAll(derivedRefs);
                 continue;
             }
@@ -2416,7 +2472,7 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
             }
             refs.add(new ColumnRef(table, sourceColumn.name));
         }
-        return refs;
+        return incomplete ? ColumnSources.incomplete(refs) : refs;
     }
 
     private TableRef defaultVisibleTable() {
@@ -2439,6 +2495,10 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
     }
 
     private List<ColumnRef> wildcardColumnRefs(SourceColumn sourceColumn) {
+        Map<String, List<ColumnRef>> known = knownWildcardColumns(sourceColumn);
+        if (known != null) {
+            return aggregateWildcardSources(known);
+        }
         List<ColumnRef> refs = new ArrayList<>();
         if (sourceColumn.qualifier != null) {
             String qualifier = sourceColumn.qualifier.toLowerCase(Locale.ROOT);
@@ -2449,7 +2509,7 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
             }
             String derivedName = derivedAliases.get(qualifier);
             if (derivedName != null) {
-                refs.addAll(derivedWildcardColumnRefs(derivedName));
+                return derivedWildcardColumnRefs(derivedName);
             }
             return deduplicateColumns(refs);
         }
@@ -2457,13 +2517,14 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
             if (relation.table != null) {
                 refs.add(new ColumnRef(relation.table, "*"));
             } else if (relation.derivedName != null) {
-                refs.addAll(derivedWildcardColumnRefs(relation.derivedName));
+                List<ColumnRef> derived = derivedWildcardColumnRefs(relation.derivedName);
+                refs = LineageModelUtils.mergeColumnRefs(refs, derived);
             }
         }
         if (refs.isEmpty() && inputTables.size() == 1) {
             refs.add(new ColumnRef(inputTables.iterator().next(), "*"));
         }
-        return deduplicateColumns(refs);
+        return ColumnSources.combined(refs, refs, deduplicateColumns(refs));
     }
 
     private List<ColumnRef> derivedWildcardColumnRefs(String derivedName) {
@@ -2471,9 +2532,13 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
         if (columns == null) {
             return new ArrayList<>();
         }
-        List<ColumnRef> refs = new ArrayList<>();
+        return aggregateWildcardSources(columns);
+    }
+
+    private static List<ColumnRef> aggregateWildcardSources(Map<String, List<ColumnRef>> columns) {
+        List<ColumnRef> refs = ColumnSources.complete(Collections.emptyList());
         for (List<ColumnRef> columnRefs : columns.values()) {
-            refs.addAll(columnRefs);
+            refs = LineageModelUtils.mergeColumnRefs(refs, columnRefs);
         }
         return refs;
     }
