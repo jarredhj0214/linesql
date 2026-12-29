@@ -1937,7 +1937,8 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         StarRocksParser.JoinRelationContext join = relation.joinRelation(0);
         StarRocksParser.JoinTypeContext type = join.joinType();
         return join.joinCriteria() != null && join.joinCriteria().identifierList() != null
-                && (type == null || (type.SEMI_JOIN() == null && type.ANTI() == null))
+                && (type == null || (type.SEMI_JOIN() == null && type.ANTI() == null
+                        && type.CROSS() == null && type.ASOF() == null))
                 && usingJoinColumns.size() == identifierNames(join.joinCriteria().identifierList()).size();
     }
 
