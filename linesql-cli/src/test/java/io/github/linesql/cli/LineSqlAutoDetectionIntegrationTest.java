@@ -20,6 +20,69 @@ import static org.junit.Assert.assertTrue;
 
 public class LineSqlAutoDetectionIntegrationTest {
     @Test
+    public void recoversSharedStarRocksTransactionAndMetadataWithoutInventingADialect() {
+        LineageResult transaction = LineSql.parse("START TRANSACTION");
+        assertEquals(SqlDialect.UNKNOWN, transaction.getDialect());
+        assertEquals(StatementType.CONTROL, transaction.getStatementType());
+        assertTrue(transaction.getInputTables().isEmpty());
+        assertTrue(transaction.getOutputTables().isEmpty());
+        assertSharedStaticResult(transaction);
+
+        LineageResult inspect = LineSql.parse("SHOW INDEX FROM orders FROM sales");
+        assertEquals(SqlDialect.UNKNOWN, inspect.getDialect());
+        assertEquals(StatementType.READ_METADATA, inspect.getStatementType());
+        assertEquals(Collections.singletonList(new TableRef(null, "sales", "orders")), inspect.getInputTables());
+        assertSharedStaticResult(inspect);
+
+        LineageResult vertical = LineSql.parse("SHOW CREATE TABLE sales.orders\\G");
+        assertEquals(StatementType.READ_METADATA, vertical.getStatementType());
+        assertEquals(Collections.singletonList(new TableRef(null, "sales", "orders")), vertical.getInputTables());
+        assertSharedStaticResult(vertical);
+    }
+
+    @Test
+    public void recoversAgreedUpdateAssignmentsWithoutPickingAnExecutionDialect() {
+        String sql = "UPDATE mart.total t SET amount = o.amount FROM src.orders o WHERE t.id = o.id";
+        LineageResult result = LineSql.parse(sql);
+        assertEquals(SqlDialect.UNKNOWN, result.getDialect());
+        assertEquals(StatementType.UPDATE, result.getStatementType());
+        assertEquals(Collections.singletonList(new TableRef(null, "mart", "total")), result.getOutputTables());
+        assertEquals("amount", result.getColumnLineage().get(0).getTarget().getName());
+        assertEquals(new TableRef(null, "src", "orders"), result.getColumnLineage().get(0).getSources().get(0).getTable());
+        assertSharedStaticResult(result);
+
+        LineageResult explicit = LineSql.parse(sql, SqlDialect.STARROCKS);
+        assertEquals(SqlDialect.STARROCKS, explicit.getDialect());
+        assertTrue(explicit.getDiagnostics().isEmpty());
+    }
+
+    @Test
+    public void recoversAgreedObjectOperandsFromStructuredCommandParsers() {
+        for (String target : new String[] {"monthly_archive", "mart.monthly_archive"}) {
+            LineageResult rename = LineSql.parse("ALTER MATERIALIZED VIEW mart.monthly RENAME TO " + target);
+            assertEquals(SqlDialect.UNKNOWN, rename.getDialect());
+            assertEquals(StatementType.RENAME_TABLE, rename.getStatementType());
+            assertEquals(Collections.singletonList(new TableRef(null, "mart", "monthly")), rename.getInputTables());
+            assertEquals(Collections.singletonList(new TableRef(null, "mart", "monthly_archive")), rename.getOutputTables());
+            assertSharedStaticResult(rename);
+        }
+
+        LineageResult grant = LineSql.parse("GRANT SELECT ON TABLE mart.orders TO USER reader@'example.invalid'");
+        assertEquals(SqlDialect.UNKNOWN, grant.getDialect());
+        assertEquals(StatementType.CONTROL, grant.getStatementType());
+        assertEquals(Collections.singletonList(new TableRef(null, "mart", "orders")), grant.getOutputTables());
+        assertTrue(grant.getColumnLineage().isEmpty());
+        assertSharedStaticResult(grant);
+    }
+
+    private static void assertSharedStaticResult(LineageResult result) {
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().stream()
+                .noneMatch(diagnostic -> diagnostic.getSeverity() == DiagnosticSeverity.ERROR));
+        assertTrue(result.getDiagnostics().stream().anyMatch(diagnostic ->
+                "DIALECT_AMBIGUOUS_SHARED_LINEAGE".equals(diagnostic.getCode())));
+    }
+
+    @Test
     public void prefersSparkPipesOverSharedIlikePredicates() {
         LineageResult pipe = LineSql.parse("FROM ods.users |> WHERE name ILIKE 'a%' |> SELECT id");
         assertEquals(SqlDialect.SPARK, pipe.getDialect());
