@@ -199,6 +199,10 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
             return recovered;
         }
         if (accepted.size() > 1) {
+            LineageResult agreedStatement = recoverAgreedStatement(statement, accepted);
+            if (agreedStatement != null) {
+                return agreedStatement;
+            }
             LineageResult common = accepted.values().iterator().next();
             boolean explainedRead = isExplainStatement(statement);
             // Reads only: speculative parsers must not choose a session dialect or
@@ -258,6 +262,144 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
             }
         }
         return null;
+    }
+
+    /**
+     * Reuses static facts from agreeing parsers. Trials run with isolated session state, and a
+     * shared result does not pick an execution dialect or replay mutations into the caller's context.
+     */
+    private static LineageResult recoverAgreedStatement(String statement, Map<SqlDialect, LineageResult> accepted) {
+        String normalized = SqlTextNormalizer.normalize(statement).trim();
+        boolean tableMetadata = normalized.matches("(?is)^SHOW\\s+(?:(?:FULL\\s+)?COLUMNS\\s+(?:FROM|IN)"
+                + "|(?:INDEX(?:ES)?|KEYS)\\s+(?:FROM|IN)|CREATE\\s+(?:TABLE|VIEW))\\b.*");
+        boolean viewRename = normalized.matches("(?is)^ALTER\\s+MATERIALIZED\\s+VIEW\\b.*\\bRENAME\\s+TO\\b.*");
+        boolean tablePrivilege = normalized.matches("(?is)^(?:GRANT|REVOKE)\\s+.+?\\s+ON\\s+"
+                + "(?:TABLE\\s+[^\\s]+|[^\\s.]+(?:\\.[^\\s.]+)+)\\s+(?:TO|FROM)\\b.*");
+        if (tableMetadata || viewRename || tablePrivilege) {
+            Map<SqlDialect, LineageResult> structured = new LinkedHashMap<>();
+            for (Map.Entry<SqlDialect, LineageResult> entry : accepted.entrySet()) {
+                LineageResult result = entry.getValue();
+                StatementType type = result.getStatementType();
+                boolean recognized = (tableMetadata && type == StatementType.READ_METADATA
+                            && !result.getInputTables().isEmpty())
+                        || (viewRename && (type == StatementType.RENAME_TABLE || type == StatementType.ALTER_VIEW)
+                            && result.getInputTables().size() == 1 && result.getOutputTables().size() == 1)
+                        || (tablePrivilege && (type == StatementType.CONTROL || type == StatementType.ALTER_TABLE)
+                            && result.getInputTables().isEmpty() && result.getOutputTables().size() == 1);
+                if (recognized) {
+                    structured.put(entry.getKey(), result);
+                }
+            }
+            // Generic command handlers may recognize the statement but omit the object operands.
+            if (structured.size() > 1 || (tableMetadata && structured.size() == 1
+                    && normalized.matches("(?s).*\\\\G\\s*;?"))) {
+                accepted = structured;
+            } else if (viewRename || tablePrivilege) {
+                return null;
+            }
+        }
+        final Map<SqlDialect, LineageResult> candidates = accepted;
+        LineageResult common = candidates.values().iterator().next();
+        boolean explainedWrite = isExplainStatement(normalized) && candidates.values().stream()
+                .anyMatch(candidate -> candidate.getStatementType() == StatementType.READ_METADATA)
+                && candidates.values().stream().allMatch(candidate -> candidate.getStatementType() == StatementType.READ_METADATA
+                        || candidate.getStatementType() == StatementType.INSERT);
+        StatementType type = explainedWrite ? StatementType.READ_METADATA
+                : viewRename ? StatementType.RENAME_TABLE
+                : tablePrivilege ? StatementType.CONTROL : common.getStatementType();
+        switch (type) {
+            case CONTROL:
+                if (tablePrivilege) {
+                    break;
+                }
+                if (!normalized.matches("(?is)^(?:(?:START\\s+TRANSACTION|BEGIN|COMMIT|ROLLBACK)\\s*;?"
+                        + "|(?:EXECUTE|DEALLOCATE|DROP\\s+USER|SET\\s+ROLE|KILL)\\b.*)$")
+                        || !common.getInputTables().isEmpty() || !common.getOutputTables().isEmpty()
+                        || !common.getColumnLineage().isEmpty() || !common.getColumnUsages().isEmpty()) {
+                    return null;
+                }
+                break;
+            case READ_METADATA:
+                if (!explainedWrite && (!common.getOutputTables().isEmpty() || !common.getColumnLineage().isEmpty())) {
+                    return null;
+                }
+                break;
+            case UPDATE:
+                if (common.getOutputTables().size() != 1 || common.getColumnLineage().isEmpty()) {
+                    return null;
+                }
+                break;
+            case RENAME_TABLE:
+                if (!viewRename) {
+                    return null;
+                }
+                break;
+            case CREATE_TABLE_AS_SELECT:
+                if (common.getInputTables().isEmpty() || common.getOutputTables().size() != 1) {
+                    return null;
+                }
+                break;
+            case ALTER_TABLE:
+            case CREATE_TABLE_LIKE:
+            case DROP_TABLE:
+                if (common.getOutputTables().size() != 1 || !common.getColumnLineage().isEmpty()) {
+                    return null;
+                }
+                break;
+            case CREATE_ROUTINE:
+            case DROP_ROUTINE:
+                if (!common.getInputTables().isEmpty() || !common.getOutputTables().isEmpty()
+                        || !common.getColumnLineage().isEmpty()) {
+                    return null;
+                }
+                break;
+            default:
+                return null;
+        }
+
+        if (!candidates.values().stream().allMatch(candidate ->
+                (explainedWrite || viewRename || tablePrivilege || candidate.getStatementType() == type)
+                        && candidate.getInputTables().equals(common.getInputTables())
+                        && candidate.getOutputTables().equals(common.getOutputTables())
+                        && candidate.getDiagnostics().stream().allMatch(diagnostic ->
+                                diagnostic.getSeverity() == DiagnosticSeverity.INFO
+                                        || "OCEANBASE_COMPATIBILITY_MODE_INFERRED".equals(diagnostic.getCode())))) {
+            return null;
+        }
+        boolean sameLineage = candidates.values().stream().allMatch(candidate ->
+                sameColumnLineage(candidate.getColumnLineage(), common.getColumnLineage()));
+        if (!sameLineage && type != StatementType.CREATE_TABLE_AS_SELECT) {
+            return null;
+        }
+        boolean sameUsages = candidates.values().stream().allMatch(candidate ->
+                sameColumnUsages(candidate.getColumnUsages(), common.getColumnUsages()));
+
+        LineageResult shared = new LineageResult();
+        shared.setStatementType(type);
+        shared.setInputTables(new ArrayList<>(common.getInputTables()));
+        shared.setOutputTables(new ArrayList<>(common.getOutputTables()));
+        if (sameLineage) {
+            shared.setColumnLineage(new ArrayList<>(common.getColumnLineage()));
+        }
+        List<ColumnUsage> usages = new ArrayList<>(common.getColumnUsages());
+        if (!sameUsages) {
+            usages.removeIf(usage -> candidates.values().stream().anyMatch(candidate ->
+                    candidate.getColumnUsages().stream().noneMatch(other -> sameColumnUsage(usage, other))));
+        }
+        shared.setColumnUsages(usages);
+        shared.setReferencedColumns(commonFields(common.getReferencedColumns(), candidates, false));
+        shared.setOutputColumns(commonFields(common.getOutputColumns(), candidates, true));
+        shared.setDialectConfidence(0.5);
+        shared.setDialectDetectionReason("Shared static result across candidate dialects: " + candidates.keySet());
+        shared.getDiagnostics().add(Diagnostic.warning("DIALECT_AMBIGUOUS_SHARED_LINEAGE",
+                "Candidate dialects " + candidates.keySet() + " agree on statement type and table lineage"
+                        + "; no execution dialect was selected."));
+        if (!sameLineage || !sameUsages) {
+            shared.getDiagnostics().add(Diagnostic.warning("COLUMN_LINEAGE_PARTIAL",
+                    sameLineage ? "Only column usages shared by all candidate dialects were retained."
+                            : "Candidate dialects differ on column lineage. The shared table lineage was retained."));
+        }
+        return shared;
     }
 
     private static List<ColumnRef> commonFields(List<ColumnRef> fields, Map<SqlDialect, LineageResult> candidates,
