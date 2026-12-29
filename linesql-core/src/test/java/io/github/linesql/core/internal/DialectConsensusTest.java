@@ -48,6 +48,77 @@ public class DialectConsensusTest {
         assertTrue(result.getDiagnostics().stream().anyMatch(d -> "DIALECT_AMBIGUOUS".equals(d.getCode())));
     }
 
+    @Test
+    public void conflictingCtasMappingsRemainAnErrorWhenTableNamesAgree() {
+        LineageResult result = recover("CREATE TABLE summary (total) AS SELECT amount FROM events",
+                writeDialect(SqlDialect.STARROCKS, StatementType.CREATE_TABLE_AS_SELECT, "amount", null),
+                writeDialect(SqlDialect.POSTGRESQL, StatementType.CREATE_TABLE_AS_SELECT, "discount", null));
+        assertUnresolved(result);
+    }
+
+    @Test
+    public void contradictoryUpdatePredicatesRemainAnErrorWhenAssignmentsAgree() {
+        LineageResult result = recover("UPDATE summary SET total = amount FROM events WHERE active",
+                writeDialect(SqlDialect.STARROCKS, StatementType.UPDATE, "amount", "active"),
+                writeDialect(SqlDialect.POSTGRESQL, StatementType.UPDATE, "amount", "inactive"));
+        assertUnresolved(result);
+    }
+
+    @Test
+    public void missingCtasEdgesRetainSharedTableLineageWithAPartialWarning() {
+        LineageResult result = recover("CREATE TABLE summary (total) AS SELECT amount FROM events",
+                writeDialect(SqlDialect.STARROCKS, StatementType.CREATE_TABLE_AS_SELECT, "amount", null),
+                writeDialect(SqlDialect.POSTGRESQL, StatementType.CREATE_TABLE_AS_SELECT, null, null));
+        assertEquals(SqlDialect.UNKNOWN, result.getDialect());
+        assertEquals(StatementType.CREATE_TABLE_AS_SELECT, result.getStatementType());
+        assertEquals("summary", result.getOutputTables().get(0).getName());
+        assertTrue(result.getColumnLineage().isEmpty());
+        assertTrue(result.getDiagnostics().stream().anyMatch(d -> "COLUMN_LINEAGE_PARTIAL".equals(d.getCode())));
+        assertTrue(result.getDiagnostics().stream().noneMatch(d -> d.getSeverity() == DiagnosticSeverity.ERROR));
+    }
+
+    private LineageResult recover(String sql, DialectParser first, DialectParser second) {
+        DefaultSqlLineageParser parser = new DefaultSqlLineageParser(
+                Arrays.asList(dialect(SqlDialect.SPARK, null), first, second),
+                new SimpleDialectDetector(), Collections::singletonList);
+        return parser.parseScript(sql).get(0);
+    }
+
+    private static void assertUnresolved(LineageResult result) {
+        assertTrue(result.getDiagnostics().stream().anyMatch(d -> "DIALECT_AMBIGUOUS".equals(d.getCode())
+                && d.getSeverity() == DiagnosticSeverity.ERROR));
+        assertTrue(result.getColumnLineage().isEmpty());
+    }
+
+    private DialectParser writeDialect(SqlDialect dialect, StatementType type, String sourceName, String predicate) {
+        return new DialectParser() {
+            @Override
+            public SqlDialect dialect() {
+                return dialect;
+            }
+
+            @Override
+            public LineageResult parse(String sql, ParseOptions options, ParseContext context) {
+                TableRef source = new TableRef(null, null, "events");
+                TableRef target = new TableRef(null, null, "summary");
+                LineageResult result = new LineageResult();
+                result.setDialect(dialect);
+                result.setStatementType(type);
+                result.setInputTables(Collections.singletonList(source));
+                result.setOutputTables(Collections.singletonList(target));
+                if (sourceName != null) {
+                    result.setColumnLineage(Collections.singletonList(LineageModelUtils.columnLineage(target,
+                            "total", Collections.singletonList(new ColumnRef(source, sourceName)), "amount")));
+                }
+                if (predicate != null) {
+                    result.setColumnUsages(Collections.singletonList(
+                            new ColumnUsage(ColumnUsageType.WHERE, new ColumnRef(source, predicate))));
+                }
+                return result;
+            }
+        };
+    }
+
     private DefaultSqlLineageParser parser(String first, String second) {
         return new DefaultSqlLineageParser(Arrays.asList(
                 dialect(SqlDialect.SPARK, null), dialect(SqlDialect.MYSQL, first), dialect(SqlDialect.POSTGRESQL, second)),

@@ -21,6 +21,8 @@ import io.github.linesql.core.spi.StatementSplitter;
 import io.github.linesql.core.util.SqlTextNormalizer;
 
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -295,6 +297,10 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
                     && hasAgreedRenameSource(accepted, structured.values().iterator().next());
             if (structured.size() > 1 || oldNameAgrees || (tableMetadata && structured.size() == 1
                     && normalized.matches("(?s).*\\\\G\\s*;?"))) {
+                if (!oldNameAgrees && !hasOnlyOpaqueCommandAlternatives(accepted, structured,
+                        tableMetadata, viewRename, tablePrivilege)) {
+                    return null;
+                }
                 accepted = structured;
             } else if (viewRename || tablePrivilege) {
                 return null;
@@ -370,11 +376,16 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
         }
         boolean sameLineage = candidates.values().stream().allMatch(candidate ->
                 sameColumnLineage(candidate.getColumnLineage(), common.getColumnLineage()));
-        if (!sameLineage && type != StatementType.CREATE_TABLE_AS_SELECT) {
+        if (!sameLineage && (type != StatementType.CREATE_TABLE_AS_SELECT
+                || hasConflictingColumnLineage(candidates.values()))) {
             return null;
         }
         boolean sameUsages = candidates.values().stream().allMatch(candidate ->
                 sameColumnUsages(candidate.getColumnUsages(), common.getColumnUsages()));
+        if (!sameUsages && (type == StatementType.UPDATE || type == StatementType.CREATE_TABLE_AS_SELECT)
+                && hasConflictingColumnUsages(candidates.values())) {
+            return null;
+        }
 
         LineageResult shared = new LineageResult();
         shared.setStatementType(type);
@@ -403,6 +414,67 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
                             : "Candidate dialects differ on column lineage. The shared table lineage was retained."));
         }
         return shared;
+    }
+
+    private static boolean hasOnlyOpaqueCommandAlternatives(Map<SqlDialect, LineageResult> accepted,
+                                                             Map<SqlDialect, LineageResult> structured,
+                                                             boolean tableMetadata, boolean viewRename,
+                                                             boolean tablePrivilege) {
+        LineageResult first = structured.values().iterator().next();
+        for (Map.Entry<SqlDialect, LineageResult> entry : accepted.entrySet()) {
+            if (structured.containsKey(entry.getKey())) {
+                continue;
+            }
+            LineageResult candidate = entry.getValue();
+            StatementType type = candidate.getStatementType();
+            if (!candidate.getInputTables().isEmpty() || !candidate.getColumnLineage().isEmpty()
+                    || !candidate.getColumnUsages().isEmpty()) {
+                return false;
+            }
+            boolean opaqueShow = tableMetadata && type == StatementType.READ_METADATA
+                    && candidate.getOutputTables().isEmpty();
+            boolean opaquePrivilege = tablePrivilege && type == StatementType.CONTROL
+                    && candidate.getOutputTables().isEmpty();
+            boolean renameSourceOnly = viewRename && (type == StatementType.ALTER_TABLE || type == StatementType.ALTER_VIEW)
+                    && candidate.getOutputTables().equals(first.getInputTables());
+            if (!opaqueShow && !opaquePrivilege && !renameSourceOnly) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean hasConflictingColumnLineage(Collection<LineageResult> candidates) {
+        List<ColumnLineage> known = Collections.emptyList();
+        for (LineageResult candidate : candidates) {
+            List<ColumnLineage> current = candidate.getColumnLineage();
+            if (current.isEmpty()) {
+                continue;
+            }
+            if (!known.isEmpty() && !sameColumnLineage(known, current)) {
+                return true;
+            }
+            known = current;
+        }
+        return false;
+    }
+
+    private static boolean hasConflictingColumnUsages(Collection<LineageResult> candidates) {
+        // Missing clause usages can be omitted. Competing positive claims cannot be reconciled that way.
+        for (LineageResult left : candidates) {
+            for (LineageResult right : candidates) {
+                List<ColumnUsage> a = left.getColumnUsages();
+                List<ColumnUsage> b = right.getColumnUsages();
+                if (!containsColumnUsages(a, b) && !containsColumnUsages(b, a)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean containsColumnUsages(List<ColumnUsage> available, List<ColumnUsage> required) {
+        return required.stream().allMatch(usage -> available.stream().anyMatch(other -> sameColumnUsage(usage, other)));
     }
 
     private static boolean hasAgreedRenameSource(Map<SqlDialect, LineageResult> accepted, LineageResult rename) {
