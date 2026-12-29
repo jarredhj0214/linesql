@@ -2759,8 +2759,9 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
                 break;
             }
             String columnName = i < columnAliases.size() ? columnAliases.get(i) : projectedName;
-            columns.put(columnName, lineage.getSources());
-            positions.add(columnLineage(null, columnName, lineage.getSources(), lineage.getExpression()));
+            List<ColumnRef> sources = distinctProjectionSources(lineage.getSources());
+            columns.put(columnName, sources);
+            positions.add(columnLineage(null, columnName, sources, lineage.getExpression()));
         }
         if (!positions.isEmpty()) {
             derivedOutputPositions.put(columns, positions);
@@ -3096,11 +3097,12 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             List<ColumnRef> sources = columnRefs(projection);
             boolean failedToResolve = sources == null;
             if (failedToResolve) {
-                sources = strictPartialColumnRefs(projection.sourceColumns);
+                sources = ColumnSources.incomplete(strictPartialColumnRefs(projection.sourceColumns));
+            } else if (projection.incompleteExpression) {
+                sources = ColumnSources.incomplete(sources);
+            } else {
+                sources = ColumnSources.complete(sources);
             }
-            boolean incomplete = failedToResolve || projection.incompleteExpression || ColumnSources.isIncomplete(sources);
-            sources = distinctProjectionSources(sources);
-            sources = incomplete ? ColumnSources.incomplete(sources) : ColumnSources.complete(sources);
             if (ColumnSources.isIncomplete(sources)) {
                 recordUnresolvedProjection(targetColumn);
             }
@@ -3285,7 +3287,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         for (ColumnRef source : sources) {
             distinct.putIfAbsent(Arrays.asList(source.getTable(), source.getName()), source);
         }
-        return new ArrayList<>(distinct.values());
+        return ColumnSources.combined(sources, sources, new ArrayList<>(distinct.values()));
     }
 
     private void clearPipeOutputProjections() {

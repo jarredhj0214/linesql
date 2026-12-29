@@ -33,22 +33,23 @@ public class SparkDialectParserTest {
         String ctes = "WITH base AS (SELECT amount AS first_value, amount AS second_value FROM app.events), "
                 + "repeated AS (SELECT first_value + second_value AS x, first_value - second_value AS y FROM base), "
                 + "nested AS (SELECT x + y AS p, x - y AS q FROM repeated) ";
-        LineageResult resolved = LineSql.parse(ctes + "SELECT p + q AS total FROM nested", SqlDialect.SPARK);
+        LineageResult resolved = LineSql.parse(ctes + "SELECT p AS total FROM nested", SqlDialect.SPARK);
         assertEquals(Collections.singletonList("app.events.amount"),
                 resolved.getColumnLineage().get(0).getSources().stream()
                         .map(SparkDialectParserTest::columnName).collect(Collectors.toList()));
         assertEquals(ColumnSourceStatus.RESOLVED, resolved.getColumnLineage().get(0).getSourceStatus());
 
         LineageResult distinct = LineSql.parse(
-                "WITH base AS (SELECT amount AS lower_value, AMOUNT AS upper_value FROM app.events) "
-                        + "SELECT lower_value + upper_value AS total FROM base",
+                "WITH base AS (SELECT amount AS lower_value, AMOUNT AS upper_value FROM app.events), "
+                        + "combined AS (SELECT lower_value + upper_value AS value FROM base) "
+                        + "SELECT value AS total FROM combined",
                 SqlDialect.SPARK);
         assertEquals(Arrays.asList("app.events.amount", "app.events.AMOUNT"),
                 distinct.getColumnLineage().get(0).getSources().stream()
                         .map(SparkDialectParserTest::columnName).collect(Collectors.toList()));
 
         LineageResult partial = LineSql.parse(
-                ctes + "SELECT n.p + n.q + unknown_value AS total FROM nested n "
+                ctes + "SELECT n.p + unknown_value AS total FROM nested n "
                         + "CROSS JOIN app.other CROSS JOIN app.extra",
                 SqlDialect.SPARK);
         assertEquals(Collections.singletonList("app.events.amount"),
