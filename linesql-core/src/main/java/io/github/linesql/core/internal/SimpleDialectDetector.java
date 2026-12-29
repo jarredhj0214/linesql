@@ -606,7 +606,10 @@ public class SimpleDialectDetector implements DialectDetector {
             "\\b(?:from|join)\\s+assert_rows\\s*\\(\\s*(?:select|with)\\b");
     private static final Pattern STARROCKS_BRACKET_JOIN_HINT = Pattern.compile(
             "\\bjoin\\s+\\[\\s*(?:broadcast|shuffle|bucket|colocate)\\s*\\]\\s+"
-                    + SQL_IDENTIFIER + "\\s*\\.\\s*" + SQL_IDENTIFIER);
+                    + "(?:" + SQL_IDENTIFIER + "\\s*\\.\\s*" + SQL_IDENTIFIER
+                    // An unqualified relation needs its own alias to distinguish it from a T-SQL bracketed table.
+                    + "|(?!as\\b)" + SQL_IDENTIFIER + "\\s+(?:as\\s+)?" + SQL_IDENTIFIER
+                    + "\\s+(?=(?:on|using)\\b))");
     private static final Pattern STARROCKS_MATERIALIZED_VIEW_OPTIONS = Pattern.compile(
             "^\\s*alter\\s+materialized\\s+view\\s+" + SQL_IDENTIFIER + "(?:\\s*\\.\\s*" + SQL_IDENTIFIER + ")*\\s+"
                     + "(?:(?:active|inactive)(?=\\s*(?:;|$))|set\\s*\\("
