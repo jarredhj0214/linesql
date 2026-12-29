@@ -16,6 +16,7 @@ import org.antlr.v4.runtime.tree.ParseTree;
 
 import java.util.ArrayList;
 import java.util.ArrayDeque;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.IdentityHashMap;
@@ -3095,12 +3096,11 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             List<ColumnRef> sources = columnRefs(projection);
             boolean failedToResolve = sources == null;
             if (failedToResolve) {
-                sources = ColumnSources.incomplete(strictPartialColumnRefs(projection.sourceColumns));
-            } else if (projection.incompleteExpression) {
-                sources = ColumnSources.incomplete(sources);
-            } else {
-                sources = ColumnSources.complete(sources);
+                sources = strictPartialColumnRefs(projection.sourceColumns);
             }
+            boolean incomplete = failedToResolve || projection.incompleteExpression || ColumnSources.isIncomplete(sources);
+            sources = distinctProjectionSources(sources);
+            sources = incomplete ? ColumnSources.incomplete(sources) : ColumnSources.complete(sources);
             if (ColumnSources.isIncomplete(sources)) {
                 recordUnresolvedProjection(targetColumn);
             }
@@ -3274,6 +3274,18 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         lineage.setSources(sources);
         lineage.setExpression(expression);
         return lineage;
+    }
+
+    private static List<ColumnRef> distinctProjectionSources(List<ColumnRef> sources) {
+        if (sources.size() < 2) {
+            return sources;
+        }
+        // Derived queries reuse these results. Keep one edge per physical source before propagating them.
+        Map<List<Object>, ColumnRef> distinct = new LinkedHashMap<>();
+        for (ColumnRef source : sources) {
+            distinct.putIfAbsent(Arrays.asList(source.getTable(), source.getName()), source);
+        }
+        return new ArrayList<>(distinct.values());
     }
 
     private void clearPipeOutputProjections() {
