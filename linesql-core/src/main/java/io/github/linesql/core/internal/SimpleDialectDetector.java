@@ -802,9 +802,9 @@ public class SimpleDialectDetector implements DialectDetector {
         } else if (MYSQL_RECURSION_SETTING.matcher(unquotedSyntax).find()) {
             candidates.add(candidate(SqlDialect.MYSQL, 0.98, "MySQL recursive CTE depth setting"));
         } else if (mysqlExecutableComment
-                || normalized.matches("(?s).*\\bupdate\\b.+\\bjoin\\b.+\\bset\\b.*")
+                || unquotedSyntax.matches("(?s).*\\bupdate\\b[^;]+\\bjoin\\b[^;]+\\bset\\b.*")
                 || unquotedSyntax.matches("(?s).*\\bdelete\\s+from\\b[^;]*\\busing\\b.*")
-                || normalized.matches("(?s).*\\bdelete\\b.+\\bfrom\\b.+\\bjoin\\b.*")
+                || unquotedSyntax.matches("(?s).*\\bdelete\\b[^;]+\\bfrom\\b[^;]+\\bjoin\\b.*")
                 || normalized.matches("(?s)^\\s*replace\\s+into\\b.*")
                 || normalized.matches("(?s)^\\s*rename\\s+table\\b.*")
                 || normalized.matches("(?s)^\\s*lock\\s+tables\\b.*")
@@ -812,7 +812,7 @@ public class SimpleDialectDetector implements DialectDetector {
                 || normalized.matches("(?s)^\\s*load\\s+xml\\b.*")
                 || normalized.matches("(?s)^\\s*explain\\s+partitions\\b.*")
                 || normalized.matches("(?s)^\\s*update\\s+(low_priority|ignore)\\b.*")
-                || normalized.matches("(?s)^\\s*delete\\s+.*\\b(low_priority|quick|ignore)\\b.*")
+                || unquotedSyntax.matches("(?s)^\\s*delete\\s+[^;]*\\b(low_priority|quick|ignore)\\b.*")
                 || normalized.matches("(?s)^\\s*alter\\s+algorithm\\b.*\\bview\\b.*")
                 || normalized.matches("(?s).*\\binto\\s+(out|dump)file\\b.*")
                 || (!sparkJsonTableSignal && !oracleJsonTableType && JSON_TABLE_CALL.matcher(unquotedSyntax).find())
