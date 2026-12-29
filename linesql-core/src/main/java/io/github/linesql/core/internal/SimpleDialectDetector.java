@@ -1100,7 +1100,6 @@ public class SimpleDialectDetector implements DialectDetector {
                         && unquotedSyntax.matches("(?s).*\\bjson_(value|query|exists|object|array|objectagg|arrayagg)\\s*\\(.*"))
                 || unquotedSyntax.matches("(?s).*\\bfloor\\s*\\([^;]+\\bto\\s+(minute|hour|day|month|year)\\b.*")
                 || unquotedSyntax.matches("(?s).*\\bceil\\s*\\([^;]+\\bto\\s+(minute|hour|day|month|year)\\b.*")
-                || unquotedSyntax.matches("(?s).*\\bextract\\s*\\([^;]+\\bfrom\\b.*")
                 || unquotedSyntax.matches("(?s).*\\b(tumble|hop|session)_(start|end|rowtime|proctime)\\s*\\(.*")
                 || unquotedSyntax.matches("(?s).*\\bfrom\\s+table\\s*\\(\\s*(tumble|hop|session|cumulate)\\s*\\(.*")
                 || relationSyntax.matches("(?s)^\\s*insert\\b.*\\bon\\s+conflict\\s+do\\s+(deduplicate|error)\\b.*")
