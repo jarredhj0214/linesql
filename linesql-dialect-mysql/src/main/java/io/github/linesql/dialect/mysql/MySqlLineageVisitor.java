@@ -2434,6 +2434,8 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
 
     private List<ColumnRef> columnRefs(List<SourceColumn> sourceColumns) {
         TableRef defaultTable = defaultVisibleTable();
+        boolean physicalJoin = visibleRelations.size() > 1 && visibleRelationCount == visibleRelations.size()
+                && visibleRelations.stream().allMatch(relation -> relation.table != null);
         List<ColumnRef> refs = new ArrayList<>();
         boolean incomplete = false;
         for (SourceColumn rawSourceColumn : sourceColumns) {
@@ -2468,6 +2470,13 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
                 table = tableAliases.get(sourceColumn.qualifier.toLowerCase(Locale.ROOT));
             } else if (currentDmlTarget != null) {
                 table = currentDmlTarget;
+            } else if (physicalJoin) {
+                ColumnRef match = resolvePhysicalJoinColumn(sourceColumn.name);
+                if (match == null) {
+                    return null;
+                }
+                refs.add(match);
+                continue;
             }
             if (table == null) {
                 return null;
@@ -2475,6 +2484,28 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
             refs.add(new ColumnRef(table, sourceColumn.name));
         }
         return incomplete ? ColumnSources.incomplete(refs) : refs;
+    }
+
+    private ColumnRef resolvePhysicalJoinColumn(String name) {
+        if (context == null) {
+            return null;
+        }
+        ColumnRef match = null;
+        for (VisibleRelation relation : visibleRelations) {
+            Set<String> schema = context.getTableColumns().get(relationKey(relation.table));
+            if (schema == null || schema.isEmpty()) {
+                return null;
+            }
+            for (String column : schema) {
+                if (name.equalsIgnoreCase(column)) {
+                    if (match != null) {
+                        return null;
+                    }
+                    match = new ColumnRef(relation.table, column);
+                }
+            }
+        }
+        return match;
     }
 
     private TableRef defaultVisibleTable() {
