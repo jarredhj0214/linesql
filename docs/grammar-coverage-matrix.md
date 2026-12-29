@@ -405,7 +405,7 @@ Oracle recursive SEARCH and CYCLE columns retain their key dependencies. Vector 
 
 ### SQL Server
 
-SQL Server projection lineage distinguishes source-free expressions, unresolved columns, and partial sources. Known edges and the source status carry through named CTE outputs, scalar subqueries, set operations, and explicit INSERT projections.
+SQL Server projection lineage distinguishes source-free expressions, unresolved columns, and partial sources. Known edges and the source status carry through named CTE outputs, scalar subqueries, set operations, and explicit INSERT projections. Complete catalog schemas resolve exact names in physical joins. Case-only matches and case variants in competing inputs remain unresolved when the database identifier collation is unknown.
 
 | Domain | Grammar status | Table lineage | Column lineage | Column usage | Priority |
 | --- | --- | --- | --- | --- | --- |
