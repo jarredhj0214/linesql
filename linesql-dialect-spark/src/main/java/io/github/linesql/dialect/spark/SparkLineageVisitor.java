@@ -36,6 +36,8 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     private final Map<String, TableRef> tableAliases = new LinkedHashMap<>();
     private final Set<String> cteNames = new LinkedHashSet<>();
     private final Map<String, Map<String, List<ColumnRef>>> derivedColumnLineage = new LinkedHashMap<>();
+    private final Map<Map<String, List<ColumnRef>>, List<ColumnLineage>> derivedOutputPositions =
+            new IdentityHashMap<>();
     private final Map<String, String> derivedAliases = new LinkedHashMap<>();
     private final Set<String> derivedReferences = new LinkedHashSet<>();
     private final Map<SqlBaseParser.QueryContext, LineageResult> correlatedQueries = new IdentityHashMap<>();
@@ -173,6 +175,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         branch.tableAliases.putAll(tableAliases);
         branch.cteNames.addAll(cteNames);
         branch.derivedColumnLineage.putAll(derivedColumnLineage);
+        branch.derivedOutputPositions.putAll(derivedOutputPositions);
         branch.derivedAliases.putAll(derivedAliases);
         branch.derivedReferences.addAll(derivedReferences);
         branch.generatedColumns.putAll(generatedColumns);
@@ -2561,10 +2564,14 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
 
     void addColumnLineageDiagnostics() {
         refreshColumnLineage();
-        if (selectExpressionCount > 0
-                && !result.getColumnLineage().isEmpty()
-                && (skippedProjectionCount > 0 || unresolvedProjectionCount > 0
-                        || projections.size() > result.getColumnLineage().size())) {
+        for (ColumnLineage column : result.getColumnLineage()) {
+            if (column.getSources() instanceof IncompleteWildcardSources) {
+                recordUnresolvedProjection(column.getTarget().getName());
+            }
+        }
+        if (!result.getColumnLineage().isEmpty()
+                && (unresolvedProjectionCount > 0 || (selectExpressionCount > 0
+                        && (skippedProjectionCount > 0 || projections.size() > result.getColumnLineage().size())))) {
             Set<String> columns = new LinkedHashSet<>(unresolvedOutputColumns);
             for (String column : unresolvedInsertBranchColumns) {
                 addDiagnosticOutputColumn(columns, column);
@@ -2724,6 +2731,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         relationVisitor.expandWildcardForColumnAliases = !columnAliases.isEmpty();
         relationVisitor.cteNames.addAll(cteNames);
         relationVisitor.derivedColumnLineage.putAll(derivedColumnLineage);
+        relationVisitor.derivedOutputPositions.putAll(derivedOutputPositions);
         relationVisitor.derivedAliases.putAll(derivedAliases);
         relationVisitor.setContext(context);
         relationVisitor.visit(query);
@@ -2733,11 +2741,27 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
 
     private void registerDerivedResult(String relationName, List<String> columnAliases, LineageResult relationResult) {
         Map<String, List<ColumnRef>> columns = new LinkedHashMap<>();
+        List<ColumnLineage> positions = new ArrayList<>();
         List<ColumnLineage> lineages = relationResult.getColumnLineage();
         for (int i = 0; i < lineages.size(); i++) {
             ColumnLineage lineage = lineages.get(i);
-            String columnName = i < columnAliases.size() ? columnAliases.get(i) : lineage.getTarget().getName();
+            String projectedName = lineage.getTarget().getName();
+            if (!columnAliases.isEmpty() && "*".equals(projectedName)) {
+                // An unknown-width wildcard also makes the following positions unknown.
+                for (int alias = i; alias < columnAliases.size(); alias++) {
+                    String name = columnAliases.get(alias);
+                    List<ColumnRef> sources = new IncompleteWildcardSources(Collections.emptyList());
+                    columns.put(name, sources);
+                    positions.add(columnLineage(null, name, sources, null));
+                }
+                break;
+            }
+            String columnName = i < columnAliases.size() ? columnAliases.get(i) : projectedName;
             columns.put(columnName, lineage.getSources());
+            positions.add(columnLineage(null, columnName, lineage.getSources(), lineage.getExpression()));
+        }
+        if (!positions.isEmpty()) {
+            derivedOutputPositions.put(columns, positions);
         }
         if (columns.isEmpty() && !hasExternalScript(relationResult) && relationResult.getInputTables().size() == 1) {
             columns.put("*", singletonColumnRef(relationResult.getInputTables().get(0), "*"));
@@ -2763,6 +2787,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         }
         queryVisitor.cteNames.addAll(cteNames);
         queryVisitor.derivedColumnLineage.putAll(derivedColumnLineage);
+        queryVisitor.derivedOutputPositions.putAll(derivedOutputPositions);
         queryVisitor.derivedAliases.putAll(derivedAliases);
         queryVisitor.derivedReferences.addAll(derivedReferences);
         queryVisitor.setContext(context);
@@ -2781,6 +2806,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         }
         queryVisitor.cteNames.addAll(cteNames);
         queryVisitor.derivedColumnLineage.putAll(derivedColumnLineage);
+        queryVisitor.derivedOutputPositions.putAll(derivedOutputPositions);
         queryVisitor.derivedAliases.putAll(derivedAliases);
         queryVisitor.derivedReferences.addAll(derivedReferences);
         queryVisitor.setContext(context);
@@ -2811,6 +2837,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         }
         queryVisitor.cteNames.addAll(cteNames);
         queryVisitor.derivedColumnLineage.putAll(derivedColumnLineage);
+        queryVisitor.derivedOutputPositions.putAll(derivedOutputPositions);
         queryVisitor.derivedAliases.putAll(derivedAliases);
         queryVisitor.setContext(context);
         queryVisitor.visit(query);
@@ -2875,7 +2902,12 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             ColumnLineage rightColumn = right.getColumnLineage().get(i);
             ColumnLineage lineage = new ColumnLineage();
             lineage.setTarget(leftColumn.getTarget());
-            lineage.setSources(LineageModelUtils.mergeColumnRefs(leftColumn.getSources(), rightColumn.getSources()));
+            List<ColumnRef> sources = LineageModelUtils.mergeColumnRefs(leftColumn.getSources(), rightColumn.getSources());
+            if (leftColumn.getSources() instanceof IncompleteWildcardSources
+                    || rightColumn.getSources() instanceof IncompleteWildcardSources) {
+                sources = new IncompleteWildcardSources(sources);
+            }
+            lineage.setSources(sources);
             lineage.setExpression(leftColumn.getExpression());
             merged.add(lineage);
         }
@@ -3055,8 +3087,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             String targetColumn = targetColumn(projection, projection.ordinal);
             List<ColumnRef> sources = columnRefs(projection);
             if (sources == null) {
-                unresolvedProjectionCount++;
-                addDiagnosticOutputColumn(unresolvedOutputColumns, targetColumn);
+                recordUnresolvedProjection(targetColumn);
                 sources = strictPartialColumnRefs(projection.sourceColumns);
                 if (sources.isEmpty() && !preserveProjectionPositions) {
                     continue;
@@ -3081,10 +3112,15 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         columnLineage.addAll(expanded);
     }
 
+    private void recordUnresolvedProjection(String targetColumn) {
+        unresolvedProjectionCount++;
+        addDiagnosticOutputColumn(unresolvedOutputColumns, targetColumn);
+    }
+
     private List<ColumnLineage> starColumnLineage(TableRef targetTable, Projection projection) {
         List<ColumnLineage> lineages = new ArrayList<>();
         List<StarSource> sources = starSources(projection.starQualifier);
-        if (expandWildcardForColumnAliases && projections.size() == 1 && sources.size() == 1) {
+        if (expandWildcardForColumnAliases && sources.size() == 1) {
             TableRef table = sources.get(0).table;
             Set<String> schema = table == null || context == null ? null
                     : context.getTableColumns().get(relationKey(table));
@@ -3100,17 +3136,21 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             }
         }
         for (StarSource source : sources) {
-            if (source.columns != null && !source.columns.isEmpty()) {
-                for (Map.Entry<String, List<ColumnRef>> entry : source.columns.entrySet()) {
-                    if ("*".equals(entry.getKey())) {
-                        continue;
+            if (source.table != null) {
+                lineages.add(columnLineage(targetTable, "*", singletonColumnRef(source.table, "*"),
+                        projection.expression));
+            } else {
+                List<ColumnLineage> positions = derivedOutputPositions.get(source.columns);
+                if (positions != null) {
+                    for (ColumnLineage column : positions) {
+                        lineages.add(columnLineage(targetTable, column.getTarget().getName(),
+                                column.getSources(), projection.expression));
                     }
-                    lineages.add(columnLineage(targetTable, entry.getKey(), entry.getValue(), projection.expression));
+                } else {
+                    for (Map.Entry<String, List<ColumnRef>> entry : source.columns.entrySet()) {
+                        lineages.add(columnLineage(targetTable, entry.getKey(), entry.getValue(), projection.expression));
+                    }
                 }
-            }
-            List<ColumnRef> wildcard = source.wildcardRefs();
-            if (!wildcard.isEmpty()) {
-                lineages.add(columnLineage(targetTable, "*", wildcard, projection.expression));
             }
         }
         return lineages;
@@ -3587,6 +3627,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
                 ? firstVisibleInputTable
                 : null;
         List<ColumnRef> refs = new ArrayList<>();
+        boolean incomplete = false;
         for (SourceColumn rawSourceColumn : sourceColumns) {
             if (rawSourceColumn.resolvedRef != null) {
                 refs.add(rawSourceColumn.resolvedRef);
@@ -3610,6 +3651,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             }
             List<ColumnRef> derivedRefs = derivedColumnRefs(sourceColumn);
             if (derivedRefs != null) {
+                incomplete |= derivedRefs instanceof IncompleteWildcardSources;
                 refs.addAll(derivedRefs);
                 continue;
             }
@@ -3621,6 +3663,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
                 if (generatedRefs == null) {
                     return null;
                 }
+                incomplete |= generatedRefs instanceof IncompleteWildcardSources;
                 refs.addAll(generatedRefs);
                 continue;
             }
@@ -3647,7 +3690,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             }
             refs.add(new ColumnRef(table, sourceColumn.name));
         }
-        return refs;
+        return incomplete ? new IncompleteWildcardSources(refs) : refs;
     }
 
     private SourceColumn scopedSourceColumn(SourceColumn sourceColumn) {
@@ -4373,20 +4416,12 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             return new StarSource(null, columns);
         }
 
-        List<ColumnRef> wildcardRefs() {
-            List<ColumnRef> refs = new ArrayList<>();
-            if (table != null) {
-                refs.add(new ColumnRef(table, "*"));
-                return refs;
-            }
-            if (columns == null) {
-                return refs;
-            }
-            List<ColumnRef> wildcard = columns.get("*");
-            if (wildcard == null) {
-                return refs;
-            }
-            return wildcard;
+    }
+
+    /** Known source columns of an expression that also uses an unresolved wildcard alias. */
+    private static final class IncompleteWildcardSources extends ArrayList<ColumnRef> {
+        IncompleteWildcardSources(List<ColumnRef> knownSources) {
+            super(knownSources);
         }
     }
 }
