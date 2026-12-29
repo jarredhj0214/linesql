@@ -433,6 +433,8 @@ SQL Server preserves scalar-subquery scope and recursive CTE member dependencies
 
 ### PostgreSQL
 
+PostgreSQL projection lineage distinguishes source-free expressions, unresolved columns, and partial sources. Known edges and the source status carry through named CTE outputs, scalar subqueries, set operations, and explicit INSERT projections.
+
 | Domain | Grammar status | Table lineage | Column lineage | Column usage | Priority |
 | --- | --- | --- | --- | --- | --- |
 | Statement dispatch | PARTIAL | COVERED | PARTIAL | PARTIAL | P0 |

@@ -9158,6 +9158,10 @@
       ],
       "columnLineage": [
         {
+          "target": "audit.summary.kind",
+          "sources": []
+        },
+        {
           "target": "audit.summary.payload",
           "sources": [
             "public.events.event_time"
@@ -9165,7 +9169,7 @@
         }
       ],
       "columnUsages": [],
-      "description": "A forwarded CTE constant does not shift the INSERT source positions"
+      "description": "A forwarded CTE constant keeps its source-free INSERT output without shifting later columns"
     },
     {
       "id": "table_cte_explicit_aliases_with_expression",
