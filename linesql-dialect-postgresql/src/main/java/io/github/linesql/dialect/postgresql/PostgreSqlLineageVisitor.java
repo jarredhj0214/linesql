@@ -3587,6 +3587,8 @@ class PostgreSqlLineageVisitor extends PostgreSqlParserBaseVisitor<Void> {
         if (defaultTable == null && visibleRelationCount <= 1 && inputTables.size() == 1) {
             defaultTable = inputTables.iterator().next();
         }
+        boolean physicalJoin = visibleRelations.size() > 1 && visibleRelationCount == visibleRelations.size()
+                && visibleRelations.stream().allMatch(relation -> relation.table != null);
         List<ColumnRef> refs = new ArrayList<>();
         boolean incomplete = false;
         boolean knownSourceFree = false;
@@ -3617,6 +3619,14 @@ class PostgreSqlLineageVisitor extends PostgreSqlParserBaseVisitor<Void> {
                 table = tableForQualifier(sourceColumn.qualifier);
             } else if (currentDmlTarget != null) {
                 table = currentDmlTarget;
+            } else if (physicalJoin) {
+                String name = sourceColumn.path.size() > 1 ? null : columnBindingName(sourceColumn);
+                ColumnRef match = resolvePhysicalJoinColumn(name);
+                if (match == null) {
+                    return null;
+                }
+                refs.add(match);
+                continue;
             }
             if (table == null) {
                 return null;
@@ -3627,6 +3637,38 @@ class PostgreSqlLineageVisitor extends PostgreSqlParserBaseVisitor<Void> {
             return ColumnSources.incomplete(refs);
         }
         return knownSourceFree && refs.isEmpty() ? ColumnSources.complete(refs) : refs;
+    }
+
+    private ColumnRef resolvePhysicalJoinColumn(String name) {
+        if (context == null || name == null) {
+            return null;
+        }
+        ColumnRef match = null;
+        for (VisibleRelation relation : visibleRelations) {
+            Set<String> schema = context.getTableColumns().get(catalogTableKey(relation.table));
+            if (schema == null || schema.isEmpty()) {
+                return null;
+            }
+            if (schema.contains(name)) {
+                if (match != null) {
+                    return null;
+                }
+                match = new ColumnRef(relation.table, name);
+            }
+        }
+        return match;
+    }
+
+    private static String catalogTableKey(TableRef table) {
+        List<String> parts = new ArrayList<>();
+        if (table.getCatalog() != null) {
+            parts.add(table.getCatalog());
+        }
+        if (table.getSchema() != null) {
+            parts.add(table.getSchema());
+        }
+        parts.add(table.getName());
+        return String.join(".", parts).toLowerCase(Locale.ROOT);
     }
 
     private SourceColumn scopedSourceColumn(SourceColumn sourceColumn) {
