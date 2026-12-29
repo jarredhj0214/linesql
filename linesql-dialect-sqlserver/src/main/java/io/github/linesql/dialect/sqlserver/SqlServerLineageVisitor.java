@@ -2,8 +2,10 @@ package io.github.linesql.dialect.sqlserver;
 
 import io.github.linesql.core.model.ColumnLineage;
 import io.github.linesql.core.model.ColumnRef;
+import io.github.linesql.core.model.ColumnSources;
 import io.github.linesql.core.model.ColumnUsage;
 import io.github.linesql.core.model.ColumnUsageType;
+import io.github.linesql.core.model.Diagnostic;
 import io.github.linesql.core.model.DiagnosticSeverity;
 import io.github.linesql.core.model.LineageResult;
 import io.github.linesql.core.model.ParseContext;
@@ -70,6 +72,8 @@ class SqlServerLineageVisitor extends SqlServerParserBaseVisitor<Void> {
     }
 
     private final LineageResult result;
+    private final Set<ParseTree> incompleteScalarExpressions = new LinkedHashSet<>();
+    private boolean preserveDerivedPositions;
     private final List<SourceColumn> referenceCandidates = new ArrayList<>();
     private final List<String> outputColumnNames = new ArrayList<>();
     private final ParseContext context;
@@ -1862,6 +1866,7 @@ class SqlServerLineageVisitor extends SqlServerParserBaseVisitor<Void> {
                     projection = new Projection(sourceColumns(expression), "(No column name)", expression.getText(), i);
                 }
                 if (projection != null) {
+                    projection.expressionTree = selected.expression();
                     projections.add(projection);
                 }
             } else if (item instanceof SqlServerParser.SelectQualifiedStarContext) {
@@ -2092,6 +2097,7 @@ class SqlServerLineageVisitor extends SqlServerParserBaseVisitor<Void> {
     void finalizeResult() {
         refreshColumnLineage();
         flushPendingColumnUsages();
+        reportIncompleteOutputs();
         if (result.getInputTables().isEmpty()) {
             result.setInputTables(new ArrayList<>(inputTables));
         }
@@ -2101,6 +2107,29 @@ class SqlServerLineageVisitor extends SqlServerParserBaseVisitor<Void> {
         LineageModelUtils.recordProjectionReferences(result, referenceCandidates, outputColumnNames,
                 source -> columnRefs(Collections.singletonList(source)),
                 source -> source.qualifier == null ? source.name : source.qualifier + "." + source.name);
+    }
+
+    private void reportIncompleteOutputs() {
+        List<ColumnLineage> outputs = new ArrayList<>(result.getColumnLineage());
+        outputs.addAll(result.getUnresolvedColumns());
+        boolean incomplete = false;
+        Set<String> names = new LinkedHashSet<>();
+        for (ColumnLineage column : outputs) {
+            if (ColumnSources.isIncomplete(column.getSources())) {
+                incomplete = true;
+                String name = column.getTarget().getName();
+                if (names.size() < 10 && name.length() <= 80 && name.matches("[\\p{L}_][\\p{L}\\p{N}_$]*")) {
+                    names.add(name);
+                }
+            }
+        }
+        if (incomplete) {
+            String message = "Some output column sources could not be resolved.";
+            if (!names.isEmpty()) {
+                message += " Affected columns include: " + String.join(", ", names) + ".";
+            }
+            result.getDiagnostics().add(Diagnostic.warning("COLUMN_LINEAGE_PARTIAL", message));
+        }
     }
 
     private TableRef firstOutputTable() {
@@ -2184,6 +2213,10 @@ class SqlServerLineageVisitor extends SqlServerParserBaseVisitor<Void> {
             }
             relationVisitor.derivedColumnLineage.put(name, recursiveColumns);
             relationVisitor.derivedAliases.put(name, name);
+        }
+        relationVisitor.preserveDerivedPositions = true;
+        if (!columnAliases.isEmpty()) {
+            relationVisitor.setBranchSelect = explicitBranchSelect(query.queryTerm());
         }
         relationVisitor.visit(query);
         relationVisitor.refreshColumnLineage();
@@ -2318,23 +2351,26 @@ class SqlServerLineageVisitor extends SqlServerParserBaseVisitor<Void> {
             return;
         }
         List<ColumnLineage> columnLineage = new ArrayList<>();
+        List<ColumnLineage> unresolved = new ArrayList<>();
         int expandedColumns = 0;
         for (Projection projection : projections) {
             if (projection.wildcard()) {
                 expandedColumns += expandDerivedWildcard(projection, targetTable, columnLineage, expandedColumns);
                 continue;
             }
-            List<ColumnRef> sources = columnRefs(projection);
-            if (sources == null) {
-                if (setBranchSelect == null) {
-                    continue;
-                }
-                sources = Collections.emptyList();
-            }
+            List<ColumnRef> sources = projectionSources(projection.sourceColumns, projection.expressionTree);
             String targetColumn = targetColumn(projection.targetColumn, projection.ordinal + expandedColumns);
-            columnLineage.add(LineageModelUtils.columnLineage(targetTable, targetColumn, sources, projection.expression));
+            ColumnLineage column = LineageModelUtils.columnLineage(
+                    targetTable, targetColumn, sources, projection.expression);
+            if (sources.isEmpty() && ColumnSources.isIncomplete(sources)
+                    && setBranchSelect == null && !preserveDerivedPositions) {
+                unresolved.add(column);
+            } else {
+                columnLineage.add(column);
+            }
         }
         result.setColumnLineage(columnLineage);
+        result.setUnresolvedColumns(unresolved);
     }
 
     private int expandDerivedWildcard(Projection projection, TableRef targetTable, List<ColumnLineage> lineage,
@@ -2383,6 +2419,24 @@ class SqlServerLineageVisitor extends SqlServerParserBaseVisitor<Void> {
         return name;
     }
 
+    private List<ColumnRef> projectionSources(List<SourceColumn> columns, ParseTree expression) {
+        List<ColumnRef> sources = columnRefs(columns);
+        if (sources != null) {
+            List<ColumnRef> distinct = sources.size() < 2
+                    ? sources : LineageModelUtils.mergeColumnRefs(Collections.emptyList(), sources);
+            return incompleteScalarExpressions.contains(expression)
+                    ? ColumnSources.incomplete(distinct) : ColumnSources.complete(distinct);
+        }
+        List<ColumnRef> known = new ArrayList<>();
+        for (SourceColumn column : columns) {
+            List<ColumnRef> refs = columnRefs(Collections.singletonList(column));
+            if (refs != null) {
+                known.addAll(refs);
+            }
+        }
+        return ColumnSources.incomplete(LineageModelUtils.mergeColumnRefs(Collections.emptyList(), known));
+    }
+
     private List<ColumnRef> columnRefs(Projection projection) {
         List<ColumnRef> refs = columnRefs(projection.sourceColumns);
         return refs == null || refs.size() < 2
@@ -2396,6 +2450,7 @@ class SqlServerLineageVisitor extends SqlServerParserBaseVisitor<Void> {
                 ? inputTables.iterator().next()
                 : null;
         List<ColumnRef> refs = new ArrayList<>();
+        boolean incomplete = false;
         for (SourceColumn rawSourceColumn : sourceColumns) {
             if (rawSourceColumn.resolvedRef != null) {
                 refs.add(rawSourceColumn.resolvedRef);
@@ -2404,6 +2459,7 @@ class SqlServerLineageVisitor extends SqlServerParserBaseVisitor<Void> {
             SourceColumn sourceColumn = scopedSourceColumn(rawSourceColumn);
             List<ColumnRef> derivedRefs = derivedColumnRefs(sourceColumn);
             if (derivedRefs != null) {
+                incomplete |= ColumnSources.isIncomplete(derivedRefs);
                 refs.addAll(derivedRefs);
                 continue;
             }
@@ -2418,7 +2474,7 @@ class SqlServerLineageVisitor extends SqlServerParserBaseVisitor<Void> {
             }
             refs.add(new ColumnRef(table, sourceColumn.name));
         }
-        return refs;
+        return incomplete ? ColumnSources.incomplete(refs) : refs;
     }
 
     private SourceColumn scopedSourceColumn(SourceColumn sourceColumn) {
@@ -2716,7 +2772,9 @@ class SqlServerLineageVisitor extends SqlServerParserBaseVisitor<Void> {
         if (targetColumn == null) {
             return null;
         }
-        return new Projection(sourceColumns, targetColumn, expression, ordinal);
+        Projection projection = new Projection(sourceColumns, targetColumn, expression, ordinal);
+        projection.expressionTree = ctx.expression();
+        return projection;
     }
 
     private static boolean isVariableAssignmentExpression(String expression) {
@@ -2753,7 +2811,14 @@ class SqlServerLineageVisitor extends SqlServerParserBaseVisitor<Void> {
     }
 
     private void addScalarSubquerySourceColumns(SqlServerParser.QueryContext query, Set<SourceColumn> columns) {
-        for (ColumnLineage lineage : lineageForQuery(query).getColumnLineage()) {
+        LineageResult subResult = lineageForQuery(query);
+        if (subResult.getColumnLineage().isEmpty() || LineageModelUtils.hasIncompleteColumnSources(subResult)) {
+            ParseTree expression = query.getParent();
+            while (expression != null && incompleteScalarExpressions.add(expression)) {
+                expression = expression.getParent();
+            }
+        }
+        for (ColumnLineage lineage : subResult.getColumnLineage()) {
             for (ColumnRef source : lineage.getSources()) {
                 if (source.getTable() != null) {
                     columns.add(SourceColumn.resolved(source));
@@ -3196,6 +3261,7 @@ class SqlServerLineageVisitor extends SqlServerParserBaseVisitor<Void> {
         final String targetColumn;
         final String expression;
         final int ordinal;
+        ParseTree expressionTree;
 
         Projection(List<SourceColumn> sourceColumns, String targetColumn, String expression, int ordinal) {
             this.sourceColumns = sourceColumns;
