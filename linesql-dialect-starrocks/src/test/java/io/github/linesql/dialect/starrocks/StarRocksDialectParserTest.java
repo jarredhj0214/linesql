@@ -89,6 +89,49 @@ public class StarRocksDialectParserTest {
     }
 
     @Test
+    public void doesNotZipSetPositionsAfterAnUnknownExcludeWildcard() {
+        String sql = "SELECT o.id, o.* EXCLUDE (id), o.tax FROM app.orders o "
+                + "UNION ALL SELECT r.id, r.amount, r.cost, r.tax FROM app.tags r";
+        LineageResult query = LineSql.parse(sql, SqlDialect.STARROCKS);
+        assertColumnLineage(list("id <- app.orders.id, app.tags.id",
+                "* <- app.orders.*, app.orders.tax, app.tags.amount, app.tags.cost, app.tags.tax"), query);
+        LineageResult write = LineSql.parse("INSERT INTO app.summary (first_id, line_amount, line_cost, fee) " + sql,
+                SqlDialect.STARROCKS);
+        assertColumnLineage(list("app.summary.first_id <- app.orders.id, app.tags.id", "app.summary.line_amount <- ",
+                "app.summary.line_cost <- ", "app.summary.fee <- ",
+                "app.summary.* <- app.orders.*, app.orders.tax, app.tags.amount, app.tags.cost, app.tags.tax"), write);
+        assertTrue(write.getDiagnostics().stream().anyMatch(diagnostic ->
+                "COLUMN_LINEAGE_PARTIAL".equals(diagnostic.getCode())
+                        && diagnostic.getMessage().contains("line_amount, line_cost, fee")));
+    }
+
+    @Test
+    public void doesNotBindWriteColumnsBeyondAnUnknownExcludeWildcard() {
+        String sql = "INSERT INTO app.summary (first_id, left_value, right_value, tail_fee) "
+                + "SELECT o.id, o.* EXCLUDE (id), o.tax FROM app.orders o";
+        LineageResult unknown = LineSql.parse(sql, SqlDialect.STARROCKS);
+        assertColumnLineage(list("app.summary.first_id <- app.orders.id", "app.summary.left_value <- ",
+                "app.summary.right_value <- ", "app.summary.tail_fee <- ", "app.summary.* <- app.orders.*, app.orders.tax"),
+                unknown);
+        assertTrue(unknown.getDiagnostics().stream().anyMatch(diagnostic ->
+                "COLUMN_LINEAGE_PARTIAL".equals(diagnostic.getCode())
+                        && diagnostic.getMessage().contains("left_value, right_value, tail_fee")));
+
+        String viaCte = "INSERT INTO app.summary (first_id, left_value, right_value, tail_fee) "
+                + "WITH stage AS (SELECT o.id, o.* EXCLUDE (id), o.tax FROM app.orders o) SELECT * FROM stage";
+        assertColumnLineage(list("app.summary.first_id <- app.orders.id", "app.summary.left_value <- ",
+                "app.summary.right_value <- ", "app.summary.tail_fee <- ", "app.summary.* <- app.orders.*, app.orders.tax"),
+                LineSql.parse(viaCte, SqlDialect.STARROCKS));
+
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("app.orders", new LinkedHashSet<>(Arrays.asList("id", "amount", "tax")));
+        LineageResult known = LineSql.parse(sql, SqlDialect.STARROCKS, context);
+        assertColumnLineage(list("app.summary.first_id <- app.orders.id",
+                "app.summary.left_value <- app.orders.amount", "app.summary.right_value <- app.orders.tax",
+                "app.summary.tail_fee <- app.orders.tax"), known);
+    }
+
+    @Test
     public void expandsExcludeWithKnownSchemaAndMarksUnknownWildcard() {
         ParseContext context = new ParseContext();
         context.getTableColumns().put("app.orders", new LinkedHashSet<>(Arrays.asList("id", "amount", "tax")));
