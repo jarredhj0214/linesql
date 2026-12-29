@@ -131,6 +131,8 @@ Spark pipe `SET` resolves replacement expressions in order and preserves origina
 
 Spark can bind a single physical-table wildcard to explicit CTE and derived-table column aliases when `ParseContext` supplies the complete schema in column order as a `LinkedHashSet`.
 
+If a wildcard has unknown width within an explicitly renamed CTE or derived table, Spark preserves the positions before it. Referencing an alias at or after the wildcard returns `COLUMN_LINEAGE_PARTIAL`. A constant in the resolved prefix remains a source-free output.
+
 Spark analyzes recursive UNION ALL outputs by position and resolves correlated scalar projections. Literal SQL stored in a STRING session variable can be expanded by EXECUTE IMMEDIATE.
 
 ### MySQL

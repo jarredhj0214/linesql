@@ -17,6 +17,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -26,6 +27,44 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 public class SparkDialectParserTest {
+    @Test
+    public void reportsUnboundAliasesAfterUnknownWildcardWithoutShiftingTheSuffix() {
+        String sql = "WITH expanded AS (SELECT o.id, 1 AS flag, o.*, o.amount FROM app.orders o), "
+                + "renamed (order_key, marker, body_id, body_amount, tail_amount) AS (SELECT * FROM expanded) ";
+        LineageResult wildcard = LineSql.parse(sql + "SELECT * FROM renamed", SqlDialect.SPARK);
+        assertEquals(Arrays.asList("order_key", "marker", "body_id", "body_amount", "tail_amount"),
+                wildcard.getColumnLineage().stream().map(column -> column.getTarget().getName())
+                        .collect(Collectors.toList()));
+        assertEquals("app.orders.id", columnName(wildcard.getColumnLineage().get(0).getSources().get(0)));
+        for (int i = 1; i < wildcard.getColumnLineage().size(); i++) {
+            assertTrue(wildcard.getColumnLineage().get(i).getSources().isEmpty());
+        }
+        assertTrue(wildcard.getDiagnostics().stream().anyMatch(diagnostic ->
+                "COLUMN_LINEAGE_PARTIAL".equals(diagnostic.getCode())
+                        && diagnostic.getMessage().endsWith("include: body_id, body_amount, tail_amount.")));
+
+        LineageResult subset = LineSql.parse(sql + "SELECT order_key, marker FROM renamed", SqlDialect.SPARK);
+        assertTrue(subset.getDiagnostics().isEmpty());
+        LineageResult expression = LineSql.parse(sql + "SELECT order_key + tail_amount AS total FROM renamed",
+                SqlDialect.SPARK);
+        assertEquals("app.orders.id", columnName(expression.getColumnLineage().get(0).getSources().get(0)));
+        assertTrue(expression.getDiagnostics().stream().anyMatch(diagnostic ->
+                "COLUMN_LINEAGE_PARTIAL".equals(diagnostic.getCode())
+                        && diagnostic.getMessage().contains("total")));
+    }
+
+    @Test
+    public void reportsUnboundAliasesInDerivedTableWithAnUnorderedSchema() {
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("app.orders", new HashSet<>(Arrays.asList("order_id", "amount")));
+        String sql = "SELECT s.total FROM (SELECT o.* FROM app.orders o) s (order_key, total)";
+        LineageResult result = LineSql.parse(sql, SqlDialect.SPARK, context);
+        assertEquals("total", result.getColumnLineage().get(0).getTarget().getName());
+        assertTrue(result.getColumnLineage().get(0).getSources().isEmpty());
+        assertTrue(result.getDiagnostics().stream().anyMatch(diagnostic ->
+                "COLUMN_LINEAGE_PARTIAL".equals(diagnostic.getCode()) && diagnostic.getMessage().contains("total")));
+    }
+
     @Test
     public void bindsWildcardToExplicitDerivedAliasesInSchemaOrder() {
         ParseContext context = new ParseContext();
