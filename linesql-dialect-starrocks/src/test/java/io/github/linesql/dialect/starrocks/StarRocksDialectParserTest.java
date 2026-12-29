@@ -47,6 +47,27 @@ public class StarRocksDialectParserTest {
     }
 
     @Test
+    public void keepsAmbiguousDerivedNamesUnresolvedInJoinsAndSetOperations() {
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("app.orders", new LinkedHashSet<>(Arrays.asList("id", "amount", "status")));
+        context.getTableColumns().put("app.tags", new LinkedHashSet<>(Arrays.asList("id", "status")));
+        String paired = "WITH paired AS (SELECT * FROM app.orders o JOIN app.tags t ON o.id = t.id) ";
+        LineageResult joined = LineSql.parse(paired + "SELECT status AS ambiguous, t.status AS resolved "
+                + "FROM paired p JOIN app.tags t ON p.amount = t.id", SqlDialect.STARROCKS, context);
+        assertColumnLineage(list("ambiguous <- ", "resolved <- app.tags.status"), joined);
+        assertTrue(joined.getDiagnostics().stream().anyMatch(diagnostic ->
+                "COLUMN_LINEAGE_PARTIAL".equals(diagnostic.getCode())
+                        && diagnostic.getMessage().endsWith("include: ambiguous.")));
+
+        LineageResult set = LineSql.parse(paired + "SELECT status FROM paired "
+                + "UNION ALL SELECT t.status FROM app.tags t", SqlDialect.STARROCKS, context);
+        assertColumnLineage(list("status <- app.tags.status"), set);
+        assertTrue(set.getDiagnostics().stream().anyMatch(diagnostic ->
+                "COLUMN_LINEAGE_PARTIAL".equals(diagnostic.getCode())
+                        && diagnostic.getMessage().endsWith("include: status.")));
+    }
+
+    @Test
     public void carriesOrderedDuplicateWildcardColumnsThroughCteAndDerivedTable() {
         ParseContext context = new ParseContext();
         context.getTableColumns().put("app.orders", new LinkedHashSet<>(Arrays.asList("id", "status")));

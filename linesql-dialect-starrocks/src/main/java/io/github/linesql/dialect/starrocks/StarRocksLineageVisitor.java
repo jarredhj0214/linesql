@@ -1680,7 +1680,15 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         }
         LineageModelUtils.mergeColumnUsages(result, leftResult);
         LineageModelUtils.mergeColumnUsages(result, rightResult);
-        result.setColumnLineage(LineageModelUtils.mergeSetColumnLineage(leftResult, rightResult));
+        List<ColumnLineage> merged = LineageModelUtils.mergeSetColumnLineage(leftResult, rightResult);
+        for (int i = 0; i < merged.size(); i++) {
+            if (leftResult.getColumnLineage().get(i).getSources() instanceof UnresolvedDerivedSources
+                    || rightResult.getColumnLineage().get(i).getSources() instanceof UnresolvedDerivedSources) {
+                ColumnLineage column = merged.get(i);
+                column.setSources(new UnresolvedDerivedSources(column.getSources()));
+            }
+        }
+        result.setColumnLineage(merged);
         return null;
     }
 
@@ -3227,7 +3235,8 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             derivedName = derivedReferences.iterator().next();
         }
         if (derivedName == null) {
-            return null;
+            return sourceColumn.qualifier == null && hasAmbiguousJoinedDerivedColumn(sourceColumn.name)
+                    ? new UnresolvedDerivedSources(Collections.emptyList()) : null;
         }
         Map<String, List<ColumnRef>> columns = derivedColumnLineage.get(derivedName);
         if (columns == null) {
@@ -3238,6 +3247,28 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             return refs;
         }
         return wildcardDerivedColumnRefs(columns.get("*"), sourceColumn.name);
+    }
+
+    private boolean hasAmbiguousJoinedDerivedColumn(String name) {
+        boolean matchedDerived = false;
+        boolean matchedPhysical = false;
+        for (VisibleRelation relation : visibleRelations) {
+            if (relation.derivedName != null) {
+                Map<String, List<ColumnRef>> columns = derivedColumnLineage.get(relation.derivedName);
+                if (!derivedOutputPositions.containsKey(columns)) {
+                    continue;
+                }
+                List<ColumnRef> refs = caseInsensitiveColumnRefs(columns, name);
+                if (refs instanceof UnresolvedDerivedSources || (refs != null && matchedDerived)) {
+                    return true;
+                }
+                matchedDerived |= refs != null;
+            } else if (context != null && relation.table != null && !matchedPhysical) {
+                Set<String> schema = context.getTableColumns().get(relationKey(relation.table));
+                matchedPhysical = schema != null && schema.stream().anyMatch(name::equalsIgnoreCase);
+            }
+        }
+        return matchedDerived && matchedPhysical;
     }
 
     private static List<ColumnRef> wildcardDerivedColumnRefs(List<ColumnRef> wildcardRefs, String columnName) {
