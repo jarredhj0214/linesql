@@ -49,6 +49,7 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
     private final List<PendingColumnUsage> pendingColumnUsages = new ArrayList<>();
     private TableRef currentDmlTarget;
     private int visibleRelationCount;
+    private boolean hasSemiJoinOutput;
     private boolean suppressColumnLineage;
 
     HiveLineageVisitor(LineageResult result, ParseContext context) {
@@ -1143,6 +1144,7 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
             if (join.joinCriteria() != null) {
                 collectJoinColumnUsages(join.joinCriteria(), relationStart);
             }
+            hasSemiJoinOutput |= join.joinType() != null && join.joinType().SEMI_KW() != null;
         }
         return null;
     }
@@ -1475,6 +1477,7 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
         branch.derivedReferences.addAll(derivedReferences);
         branch.visibleRelations.addAll(visibleRelations);
         branch.visibleRelationCount = visibleRelationCount;
+        branch.hasSemiJoinOutput = hasSemiJoinOutput;
         return branch;
     }
 
@@ -1875,6 +1878,8 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
         TableRef defaultTable = visibleRelationCount <= 1 && inputTables.size() == 1
                 ? inputTables.iterator().next()
                 : null;
+        boolean physicalJoin = visibleRelations.size() > 1 && visibleRelationCount == visibleRelations.size()
+                && visibleRelations.stream().allMatch(relation -> relation.table != null);
         List<ColumnRef> refs = new ArrayList<>();
         boolean incomplete = false;
         for (SourceColumn rawSourceColumn : sourceColumns) {
@@ -1906,6 +1911,13 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
                 table = tableAliases.get(sourceColumn.qualifier.toLowerCase(Locale.ROOT));
             } else if (currentDmlTarget != null) {
                 table = currentDmlTarget;
+            } else if (physicalJoin) {
+                ColumnRef match = hasSemiJoinOutput ? null : resolvePhysicalJoinColumn(sourceColumn.name);
+                if (match == null) {
+                    return null;
+                }
+                refs.add(match);
+                continue;
             }
             if (table == null) {
                 return null;
@@ -1913,6 +1925,28 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
             refs.add(new ColumnRef(table, sourceColumn.name));
         }
         return incomplete ? ColumnSources.incomplete(refs) : refs;
+    }
+
+    private ColumnRef resolvePhysicalJoinColumn(String name) {
+        if (context == null) {
+            return null;
+        }
+        ColumnRef match = null;
+        for (VisibleRelation relation : visibleRelations) {
+            Set<String> schema = context.getTableColumns().get(catalogTableKey(relation.table));
+            if (schema == null || schema.isEmpty()) {
+                return null;
+            }
+            for (String column : schema) {
+                if (name.equalsIgnoreCase(column)) {
+                    if (match != null) {
+                        return null;
+                    }
+                    match = new ColumnRef(relation.table, column);
+                }
+            }
+        }
+        return match;
     }
 
     private void registerGeneratedColumn(String relationAlias, String columnName, List<SourceColumn> sources) {
@@ -2384,6 +2418,18 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
             return table;
         }
         return new TableRef(null, context.getDefaultSchema(), table.getName());
+    }
+
+    private static String catalogTableKey(TableRef table) {
+        List<String> parts = new ArrayList<>();
+        if (table.getCatalog() != null) {
+            parts.add(table.getCatalog());
+        }
+        if (table.getSchema() != null) {
+            parts.add(table.getSchema());
+        }
+        parts.add(table.getName());
+        return String.join(".", parts).toLowerCase(Locale.ROOT);
     }
 
     private static TableRef rawTableRef(HiveParser.MultipartIdentifierContext ctx) {

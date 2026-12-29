@@ -329,7 +329,7 @@ Hive tracks inherited named-window references in projections and filter dependen
 
 Hive covers Iceberg time-travel queries and snapshot commands and preserves positional sources from TABLE(VALUES) and its lateral form.
 
-Hive projection lineage distinguishes source-free expressions, unresolved outputs, and partial lineage. Explicit derived aliases and known-width CTE wildcards preserve these states in positional INSERT mappings. Scalar subqueries preserve incomplete source status and any known physical sources in the enclosing projection.
+Hive projection lineage distinguishes source-free expressions, unresolved outputs, and partial lineage. Explicit derived aliases and known-width CTE wildcards preserve these states in positional INSERT mappings. Scalar subqueries preserve incomplete source status and any known physical sources in the enclosing projection. Complete catalog schemas disambiguate bare column names across physical join inputs. Duplicate names and unknown schemas keep the source unresolved.
 
 ### Flink
 
