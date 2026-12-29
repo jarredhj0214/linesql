@@ -68,6 +68,52 @@ public class StarRocksDialectParserTest {
     }
 
     @Test
+    public void bindsUsingWildcardInJoinOrderAndKeepsNonKeyDuplicates() {
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("app.orders", new LinkedHashSet<>(Arrays.asList("status", "id", "amount")));
+        context.getTableColumns().put("app.tags", new LinkedHashSet<>(Arrays.asList("status", "id")));
+        for (String join : Arrays.asList("LEFT", "RIGHT", "FULL OUTER")) {
+            String sql = "WITH q (join_id, order_status, amount, tag_status) AS "
+                    + "(SELECT * FROM app.orders o " + join + " JOIN app.tags t USING (id)) "
+                    + "SELECT * FROM q ORDER BY 4";
+            String key = "LEFT".equals(join) ? "app.orders.id" : "RIGHT".equals(join)
+                    ? "app.tags.id" : "app.orders.id, app.tags.id";
+            LineageResult result = LineSql.parse(sql, SqlDialect.STARROCKS, context);
+            assertColumnLineage(list("join_id <- " + key, "order_status <- app.orders.status",
+                    "amount <- app.orders.amount", "tag_status <- app.tags.status"), result);
+            assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+            assertTrue(result.getColumnUsages().stream().anyMatch(usage ->
+                    "ORDER_BY".equals(usage.getType().name())
+                            && "app.tags.status".equals(columnName(usage.getColumn()))));
+        }
+    }
+
+    @Test
+    public void expandsExcludeWithKnownSchemaAndMarksUnknownWildcard() {
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("app.orders", new LinkedHashSet<>(Arrays.asList("id", "amount", "tax")));
+        for (String wildcard : Arrays.asList("*", "o.*")) {
+            String sql = "SELECT " + wildcard + " EXCLUDE (ID) FROM app.orders o";
+            LineageResult result = LineSql.parse(sql, SqlDialect.STARROCKS, context);
+            assertColumnLineage(list("amount <- app.orders.amount", "tax <- app.orders.tax"), result);
+            assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+            LineageResult unknown = LineSql.parse(sql, SqlDialect.STARROCKS);
+            assertColumnLineage(list("* <- app.orders.*"), unknown);
+            assertTrue(unknown.getDiagnostics().stream().anyMatch(diagnostic ->
+                    "COLUMN_LINEAGE_PARTIAL".equals(diagnostic.getCode())));
+            LineageResult derived = LineSql.parse("SELECT q.* FROM (" + sql + ") q (net, fee)",
+                    SqlDialect.STARROCKS, context);
+            assertColumnLineage(list("net <- app.orders.amount", "fee <- app.orders.tax"), derived);
+        }
+
+        context.getTableColumns().put("app.tags", new LinkedHashSet<>(Arrays.asList("id", "tag")));
+        LineageResult usingExcluded = LineSql.parse("SELECT * EXCLUDE (id) FROM app.orders o "
+                + "JOIN app.tags t USING (id)", SqlDialect.STARROCKS, context);
+        assertColumnLineage(list("amount <- app.orders.amount", "tax <- app.orders.tax",
+                "tag <- app.tags.tag"), usingExcluded);
+    }
+
+    @Test
     public void carriesOrderedDuplicateWildcardColumnsThroughCteAndDerivedTable() {
         ParseContext context = new ParseContext();
         context.getTableColumns().put("app.orders", new LinkedHashSet<>(Arrays.asList("id", "status")));

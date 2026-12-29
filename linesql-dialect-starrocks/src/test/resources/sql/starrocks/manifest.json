@@ -4196,8 +4196,15 @@
         "ods.users"
       ],
       "outputTables": [],
-      "columnLineage": [],
-      "description": "StarRocks SELECT * EXCLUDE column-list syntax keeps source table lineage"
+      "columnLineage": [
+        {
+          "target": "*",
+          "sources": [
+            "ods.users.*"
+          ]
+        }
+      ],
+      "description": "StarRocks SELECT * EXCLUDE retains a symbolic wildcard when the source schema is unavailable"
     },
     {
       "id": "select_qualified_star_exclude",
@@ -4209,6 +4216,12 @@
       ],
       "outputTables": [],
       "columnLineage": [
+        {
+          "target": "*",
+          "sources": [
+            "ods.users.*"
+          ]
+        },
         {
           "target": "order_id",
           "sources": [

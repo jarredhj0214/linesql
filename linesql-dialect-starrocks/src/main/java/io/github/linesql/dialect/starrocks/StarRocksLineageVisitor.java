@@ -58,6 +58,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
     private boolean suppressColumnLineage;
     private boolean preserveDerivedPositions;
     private boolean hasNonConcatenatingProjection;
+    private boolean hasBinaryUsingProjection;
     private ParseContext context;
 
     StarRocksLineageVisitor(LineageResult result) {
@@ -1924,7 +1925,20 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         usingJoinColumns = relations.size() == 1
                 ? usingKeysByRelation.getOrDefault(relations.get(0), Collections.emptyMap())
                 : Collections.emptyMap();
+        hasBinaryUsingProjection = relations.size() == 1 && visibleRelations.size() == 2
+                && isBinaryUsingProjection(relations.get(0));
         return null;
+    }
+
+    private boolean isBinaryUsingProjection(StarRocksParser.RelationContext relation) {
+        if (!relation.pivotClause().isEmpty() || relation.joinRelation().size() != 1) {
+            return false;
+        }
+        StarRocksParser.JoinRelationContext join = relation.joinRelation(0);
+        StarRocksParser.JoinTypeContext type = join.joinType();
+        return join.joinCriteria() != null && join.joinCriteria().identifierList() != null
+                && (type == null || (type.SEMI_JOIN() == null && type.ANTI() == null))
+                && usingJoinColumns.size() == identifierNames(join.joinCriteria().identifierList()).size();
     }
 
     private void addJoinPredicateUsages(ParseTree predicate, Map<String, List<ColumnRef>> joinKeys) {
@@ -2873,10 +2887,10 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             if (projection.wildcard) {
                 addPivotGeneratedColumnLineage(targetTable, projection, columnLineage);
             }
-            if (projection.wildcard && !projection.excludedColumns.isEmpty() && !preserveDerivedPositions) {
-                continue;
-            }
             List<ColumnRef> sources = columnRefs(projection);
+            if (projection.wildcard && !projection.excludedColumns.isEmpty()) {
+                sources = new UnresolvedDerivedSources(sources == null ? Collections.emptyList() : sources);
+            }
             if (sources == null) {
                 if (!preserveDerivedPositions && setBranchSelect == null) {
                     continue;
@@ -2934,13 +2948,22 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         if (columns == null || columns.isEmpty()) {
             return false;
         }
-        if (!preserveDerivedPositions && columns.size() == 1 && "*".equals(columns.get(0).getTarget().getName())) {
+        if (!preserveDerivedPositions && projection.excludedColumns.isEmpty()
+                && columns.size() == 1 && "*".equals(columns.get(0).getTarget().getName())) {
             return false;
         }
         for (ColumnLineage column : columns) {
             String name = column.getTarget().getName();
-            if (!isExcluded(projection, name) && (preserveDerivedPositions || !"*".equals(name))) {
-                columnLineage.add(LineageModelUtils.columnLineage(targetTable, name, column.getSources(),
+            List<ColumnRef> sources = column.getSources();
+            if ("*".equals(name)) {
+                if (!projection.excludedColumns.isEmpty()) {
+                    sources = new UnresolvedDerivedSources(sources);
+                } else if (!preserveDerivedPositions) {
+                    continue;
+                }
+            }
+            if (!isExcluded(projection, name)) {
+                columnLineage.add(LineageModelUtils.columnLineage(targetTable, name, sources,
                         projection.expression));
             }
         }
@@ -2964,7 +2987,10 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         if (derivedName != null) {
             return derivedWildcardColumns(derivedName);
         }
-        if (!preserveDerivedPositions) {
+        if (wildcard.qualifier == null && hasBinaryUsingProjection) {
+            return usingJoinWildcardColumns();
+        }
+        if (!preserveDerivedPositions && projection.excludedColumns.isEmpty()) {
             return null;
         }
         if (wildcard.qualifier != null) {
@@ -2975,8 +3001,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         }
         List<ColumnLineage> combined = new ArrayList<>();
         for (VisibleRelation relation : visibleRelations) {
-            List<ColumnLineage> columns = relation.table == null
-                    ? derivedWildcardColumns(relation.derivedName) : physicalWildcardColumns(relation.table);
+            List<ColumnLineage> columns = relationWildcardColumns(relation);
             if (columns == null || columns.isEmpty()) {
                 List<ColumnRef> symbolic = relation.table == null ? new ArrayList<>()
                         : Collections.singletonList(new ColumnRef(relation.table, "*"));
@@ -2989,6 +3014,41 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             }
         }
         return combined;
+    }
+
+    private List<ColumnLineage> usingJoinWildcardColumns() {
+        List<ColumnLineage> left = relationWildcardColumns(visibleRelations.get(0));
+        List<ColumnLineage> right = relationWildcardColumns(visibleRelations.get(1));
+        if (left == null || right == null || left.stream().anyMatch(column -> "*".equals(column.getTarget().getName()))
+                || right.stream().anyMatch(column -> "*".equals(column.getTarget().getName()))) {
+            return null;
+        }
+        List<ColumnLineage> output = new ArrayList<>();
+        for (Map.Entry<String, List<ColumnRef>> key : usingJoinColumns.entrySet()) {
+            String name = key.getKey();
+            if (countWildcardColumns(left, name) != 1 || countWildcardColumns(right, name) != 1
+                    || key.getValue() instanceof UnresolvedDerivedSources) {
+                return null;
+            }
+            output.add(LineageModelUtils.columnLineage(null, name, key.getValue(), null));
+        }
+        for (List<ColumnLineage> input : Arrays.asList(left, right)) {
+            for (ColumnLineage column : input) {
+                if (!usingJoinColumns.containsKey(column.getTarget().getName().toLowerCase(Locale.ROOT))) {
+                    output.add(column);
+                }
+            }
+        }
+        return output;
+    }
+
+    private static long countWildcardColumns(List<ColumnLineage> columns, String name) {
+        return columns.stream().filter(column -> name.equalsIgnoreCase(column.getTarget().getName())).count();
+    }
+
+    private List<ColumnLineage> relationWildcardColumns(VisibleRelation relation) {
+        return relation.table == null ? derivedWildcardColumns(relation.derivedName)
+                : physicalWildcardColumns(relation.table);
     }
 
     private List<ColumnLineage> derivedWildcardColumns(String derivedName) {
