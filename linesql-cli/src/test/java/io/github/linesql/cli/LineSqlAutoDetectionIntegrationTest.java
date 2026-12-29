@@ -175,6 +175,27 @@ public class LineSqlAutoDetectionIntegrationTest {
     }
 
     @Test
+    public void ignoresQuotedMysqlDmlKeywordsInSparkSelects() {
+        LineageResult change = LineSql.parse(
+                "WITH filter_values AS (SELECT 1 AS wanted_status), "
+                        + "filtered AS (SELECT order_id FROM app.orders o JOIN filter_values f "
+                        + "ON o.status = f.wanted_status) "
+                        + "SELECT 'DELETE' AS action, CAST(o.order_id AS STRING) AS order_id "
+                        + "FROM filtered o JOIN filter_values f ON 1 = f.wanted_status");
+        assertEquals(SqlDialect.SPARK, change.getDialect());
+        assertEquals(StatementType.SELECT, change.getStatementType());
+        assertTrue(change.getDiagnostics().isEmpty());
+        assertEquals("orders", change.getColumnLineage().get(1).getSources().get(0).getTable().getName());
+        assertEquals("order_id", change.getColumnLineage().get(1).getSources().get(0).getName());
+
+        assertDialect(SqlDialect.SPARK, "SELECT 'UPDATE' AS action FROM app.events e "
+                + "JOIN app.labels l ON e.id = l.event_id WHERE l.name = 'SET'");
+        assertDialect(SqlDialect.MYSQL, "DELETE o FROM app.orders o JOIN app.expired e ON o.id = e.id");
+        assertDialect(SqlDialect.MYSQL, "UPDATE app.orders o JOIN app.expired e "
+                + "ON o.id = e.id SET o.status = e.status");
+    }
+
+    @Test
     public void distinguishesPostgresDmlTargetsFromSharedDeleteUsing() {
         assertDialect(SqlDialect.POSTGRESQL, "DELETE FROM ONLY (mart.orders) USING staging.expired e"
                 + " WHERE orders.id = e.order_id");
