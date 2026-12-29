@@ -363,6 +363,8 @@ Script-declared Flink schemas retain column order through supported `ALTER TABLE
 
 Flink materialized table distribution changes retain key references, and dropping named constraints preserves the prior column layout.
 
+Flink projection lineage distinguishes source-free expressions, unresolved outputs, and partial lineage. The same states propagate through derived aliases, known-width CTE wildcards, and explicit INSERT column lists.
+
 ### Oracle
 
 | Domain | Grammar status | Table lineage | Column lineage | Column usage | Priority |
