@@ -22,7 +22,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -30,6 +32,58 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 public class StarRocksDialectParserTest {
+    @Test
+    public void retainsConstantAndComputedPositionsInCteAndDerivedAliases() {
+        for (String sql : Arrays.asList(
+                "WITH stage (flag, total, order_key) AS "
+                        + "(SELECT 7, o.amount + o.tax, o.id FROM app.orders o) SELECT * FROM stage",
+                "SELECT q.* FROM (SELECT 7, o.amount + o.tax, o.id FROM app.orders o) "
+                        + "q (flag, total, order_key)")) {
+            LineageResult result = LineSql.parse(sql, SqlDialect.STARROCKS);
+            assertColumnLineage(list("flag <- ", "total <- app.orders.amount, app.orders.tax",
+                    "order_key <- app.orders.id"), result);
+            assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        }
+    }
+
+    @Test
+    public void carriesOrderedDuplicateWildcardColumnsThroughCteAndDerivedTable() {
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("app.orders", new LinkedHashSet<>(Arrays.asList("id", "status")));
+        context.getTableColumns().put("app.tags", new LinkedHashSet<>(Arrays.asList("id", "status")));
+        for (String projection : Arrays.asList("*", "o.*, t.*")) {
+            String input = "WITH paired AS (SELECT " + projection
+                    + " FROM app.orders o JOIN app.tags t ON o.id = t.id) ";
+            LineageResult result = LineSql.parse(input + "SELECT q.* FROM (SELECT * FROM paired) "
+                    + "q (left_id, left_status, right_id, right_status) ORDER BY 4", SqlDialect.STARROCKS, context);
+            assertColumnLineage(list("left_id <- app.orders.id", "left_status <- app.orders.status",
+                    "right_id <- app.tags.id", "right_status <- app.tags.status"), result);
+            assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+            assertTrue(result.getColumnUsages().stream().anyMatch(usage ->
+                    "ORDER_BY".equals(usage.getType().name()) && "app.tags.status".equals(columnName(usage.getColumn()))));
+
+            LineageResult ambiguous = LineSql.parse(input + "SELECT paired.status AS unclear FROM paired",
+                    SqlDialect.STARROCKS, context);
+            assertColumnLineage(list("unclear <- "), ambiguous);
+            assertTrue(ambiguous.getDiagnostics().stream().anyMatch(diagnostic ->
+                    "COLUMN_LINEAGE_PARTIAL".equals(diagnostic.getCode()) && diagnostic.getMessage().contains("unclear")));
+        }
+    }
+
+    @Test
+    public void reportsNamedOutputsAfterUnknownStarWithoutShiftingKnownSources() {
+        String sql = "WITH stage (order_key, flag, body_id, body_amount, tail_amount) AS "
+                + "(SELECT o.id, 7, o.*, o.amount FROM app.orders o) ";
+        LineageResult result = LineSql.parse(sql + "SELECT * FROM stage", SqlDialect.STARROCKS);
+        assertColumnLineage(list("order_key <- app.orders.id", "flag <- ", "body_id <- ", "body_amount <- ",
+                "tail_amount <- "), result);
+        assertTrue(result.getDiagnostics().stream().anyMatch(diagnostic ->
+                "COLUMN_LINEAGE_PARTIAL".equals(diagnostic.getCode())
+                        && diagnostic.getMessage().endsWith("include: body_id, body_amount, tail_amount.")));
+        assertTrue(LineSql.parse(sql + "SELECT order_key, flag FROM stage", SqlDialect.STARROCKS)
+                .getDiagnostics().isEmpty());
+    }
+
     private final StarRocksDialectParser parser = new StarRocksDialectParser();
 
     @Test

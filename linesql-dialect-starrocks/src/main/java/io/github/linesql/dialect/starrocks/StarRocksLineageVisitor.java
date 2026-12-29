@@ -36,6 +36,8 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
     private final Map<String, TableRef> tableAliases = new LinkedHashMap<>();
     private final Set<String> cteNames = new LinkedHashSet<>();
     private final Map<String, Map<String, List<ColumnRef>>> derivedColumnLineage = new LinkedHashMap<>();
+    private final Map<Map<String, List<ColumnRef>>, List<ColumnLineage>> derivedOutputPositions =
+            new IdentityHashMap<>();
     private final Map<String, String> derivedAliases = new LinkedHashMap<>();
     private final Map<StarRocksParser.RelationContext, Map<String, List<ColumnRef>>> usingKeysByRelation =
             new IdentityHashMap<>();
@@ -54,6 +56,8 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
     private int visibleRelationCount;
     private int externalLoadCount;
     private boolean suppressColumnLineage;
+    private boolean preserveDerivedPositions;
+    private boolean hasNonConcatenatingProjection;
     private ParseContext context;
 
     StarRocksLineageVisitor(LineageResult result) {
@@ -1942,6 +1946,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         visit(ctx.relationPrimary());
         Map<String, List<ColumnRef>> joinedKeys = relationUsingKeys(ctx.relationPrimary());
         for (StarRocksParser.PivotClauseContext pivot : ctx.pivotClause()) {
+            hasNonConcatenatingProjection = true;
             visit(pivot);
             joinedKeys = Collections.emptyMap();
         }
@@ -1950,6 +1955,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             visit(join.relationPrimary());
             StarRocksParser.JoinCriteriaContext criteria = join.joinCriteria();
             if (criteria != null && criteria.identifierList() != null) {
+                hasNonConcatenatingProjection = true;
                 collectJoinColumnUsages(criteria, relationStart);
                 joinedKeys = joinUsingOutput(join, joinedKeys, relationStart, rightStart);
             } else {
@@ -1960,6 +1966,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
                 }
                 StarRocksParser.JoinTypeContext type = join.joinType();
                 if (type != null && (type.SEMI_JOIN() != null || type.ANTI() != null)) {
+                    hasNonConcatenatingProjection = true;
                     joinedKeys = type.RIGHT() != null ? rightKeys : joinedKeys;
                 } else {
                     joinedKeys = predicateKeys;
@@ -2105,7 +2112,8 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
                 }
                 Projection projection = projection(selected, i, positional);
                 outputColumnNames.add(projection == null ? selected.expression().getText() : projection.targetColumn);
-                if (projection == null && (ctx == setBranchSelect || (positional && expandedTarget))) {
+                if (projection == null && (preserveDerivedPositions || ctx == setBranchSelect
+                        || (positional && expandedTarget))) {
                     StarRocksParser.ExpressionContext expression = selected.expression();
                     projection = new Projection(sourceColumns(expression), expression.getText(), expression.getText(), i);
                 }
@@ -2247,14 +2255,18 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
                 }
                 continue;
             }
-            Map<String, List<ColumnRef>> columns = projection == null ? null : wildcardDerivedColumns(projection);
-            if (columns == null || columns.isEmpty() || columns.containsKey("*")) {
-                // The unresolved wildcard has unknown width, including for subsequent items.
+            List<ColumnLineage> columns = projection == null ? null : wildcardProjectionColumns(projection);
+            if (columns == null || columns.isEmpty()) {
                 return;
             }
-            for (Map.Entry<String, List<ColumnRef>> column : columns.entrySet()) {
-                if (!isExcluded(projection, column.getKey()) && ordinal-- == 0) {
-                    addProjectionUsageSources(usage, column.getValue());
+            for (ColumnLineage column : columns) {
+                String name = column.getTarget().getName();
+                if ("*".equals(name)) {
+                    // The unresolved wildcard has unknown width, including for subsequent items.
+                    return;
+                }
+                if (!isExcluded(projection, name) && ordinal-- == 0) {
+                    addProjectionUsageSources(usage, column.getSources());
                     return;
                 }
             }
@@ -2306,6 +2318,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
     void finalizeResult() {
         refreshColumnLineage();
         flushPendingColumnUsages();
+        reportIncompleteDerivedOutputs();
         if (result.getInputTables().isEmpty()) {
             result.setInputTables(new ArrayList<>(inputTables));
         }
@@ -2315,6 +2328,27 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         LineageModelUtils.recordProjectionReferences(result, referenceCandidates, outputColumnNames,
                 source -> columnRefs(Collections.singletonList(source), new LinkedHashSet<String>()),
                 source -> source.qualifier == null ? source.name : source.qualifier + "." + source.name);
+    }
+
+    private void reportIncompleteDerivedOutputs() {
+        boolean incomplete = false;
+        Set<String> names = new LinkedHashSet<>();
+        for (ColumnLineage column : result.getColumnLineage()) {
+            if (column.getSources() instanceof UnresolvedDerivedSources) {
+                incomplete = true;
+                String name = column.getTarget().getName();
+                if (names.size() < 10 && name.length() <= 80 && name.matches("[\\p{L}_][\\p{L}\\p{N}_$]*")) {
+                    names.add(name);
+                }
+            }
+        }
+        if (incomplete) {
+            String message = "StarRocks column lineage was partially extracted.";
+            if (!names.isEmpty()) {
+                message += " Output columns with unresolved sources include: " + String.join(", ", names) + ".";
+            }
+            result.getDiagnostics().add(Diagnostic.warning("COLUMN_LINEAGE_PARTIAL", message));
+        }
     }
 
     private void addInputTable(TableRef table, boolean visibleRelation) {
@@ -2385,19 +2419,52 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         LineageResult relationResult = new LineageResult();
         StarRocksLineageVisitor relationVisitor = new StarRocksLineageVisitor(relationResult);
         relationVisitor.setContext(context);
+        relationVisitor.preserveDerivedPositions = true;
         relationVisitor.cteNames.addAll(cteNames);
         relationVisitor.derivedColumnLineage.putAll(derivedColumnLineage);
+        relationVisitor.derivedOutputPositions.putAll(derivedOutputPositions);
         relationVisitor.derivedAliases.putAll(derivedAliases);
         relationVisitor.visit(query);
         relationVisitor.refreshColumnLineage();
 
         Map<String, List<ColumnRef>> columns = new LinkedHashMap<>();
-        List<ColumnLineage> lineages = relationResult.getColumnLineage();
-        for (int i = 0; i < lineages.size(); i++) {
-            ColumnLineage lineage = lineages.get(i);
-            String columnName = i < columnAliases.size() ? columnAliases.get(i) : lineage.getTarget().getName();
-            columns.put(columnName, lineage.getSources());
+        List<ColumnLineage> positions = new ArrayList<>();
+        Map<String, String> names = new LinkedHashMap<>();
+        boolean knownPosition = true;
+        for (ColumnLineage column : relationResult.getColumnLineage()) {
+            String columnName = column.getTarget().getName();
+            List<ColumnRef> sources = column.getSources();
+            if (!columnAliases.isEmpty()) {
+                knownPosition &= !"*".equals(columnName);
+                if (!knownPosition) {
+                    // A symbolic star has unknown width. Later projections cannot be renamed by ordinal.
+                    break;
+                }
+                if (positions.size() < columnAliases.size()) {
+                    columnName = columnAliases.get(positions.size());
+                }
+            }
+            positions.add(LineageModelUtils.columnLineage(null, columnName, sources, column.getExpression()));
+            if ("*".equals(columnName)) {
+                columns.merge(columnName, sources, LineageModelUtils::mergeColumnRefs);
+            } else {
+                String previousName = names.putIfAbsent(columnName.toLowerCase(Locale.ROOT), columnName);
+                if (previousName == null) {
+                    columns.put(columnName, sources);
+                } else {
+                    columns.put(previousName, new UnresolvedDerivedSources(Collections.emptyList()));
+                }
+            }
         }
+        if (!knownPosition) {
+            for (int i = positions.size(); i < columnAliases.size(); i++) {
+                String alias = columnAliases.get(i);
+                List<ColumnRef> unresolved = new UnresolvedDerivedSources(Collections.emptyList());
+                positions.add(LineageModelUtils.columnLineage(null, alias, unresolved, null));
+                columns.put(alias, unresolved);
+            }
+        }
+        derivedOutputPositions.put(columns, positions);
         derivedColumnLineage.put(name, columns);
         for (TableRef table : relationResult.getInputTables()) {
             addInputTable(table, false);
@@ -2412,6 +2479,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         queryVisitor.cteNames.addAll(cteNames);
         queryVisitor.tableAliases.putAll(tableAliases);
         queryVisitor.derivedColumnLineage.putAll(derivedColumnLineage);
+        queryVisitor.derivedOutputPositions.putAll(derivedOutputPositions);
         queryVisitor.derivedAliases.putAll(derivedAliases);
         queryVisitor.derivedReferences.addAll(derivedReferences);
         if (explicitOutput) {
@@ -2797,15 +2865,16 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             if (projection.wildcard) {
                 addPivotGeneratedColumnLineage(targetTable, projection, columnLineage);
             }
-            if (projection.wildcard && !projection.excludedColumns.isEmpty()) {
+            if (projection.wildcard && !projection.excludedColumns.isEmpty() && !preserveDerivedPositions) {
                 continue;
             }
             List<ColumnRef> sources = columnRefs(projection);
             if (sources == null) {
-                if (setBranchSelect == null) {
+                if (!preserveDerivedPositions && setBranchSelect == null) {
                     continue;
                 }
-                sources = Collections.emptyList();
+                sources = preserveDerivedPositions && !projection.wildcard
+                        ? new UnresolvedDerivedSources(Collections.emptyList()) : Collections.emptyList();
             }
             String targetColumn = followsWildcard ? projection.targetColumn : targetColumn(projection, projection.ordinal);
             columnLineage.add(LineageModelUtils.columnLineage(targetTable, targetColumn, sources, projection.expression));
@@ -2831,11 +2900,15 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
                 width++;
                 continue;
             }
-            Map<String, List<ColumnRef>> columns = wildcardDerivedColumns(projection);
-            if (columns == null || columns.isEmpty() || columns.containsKey("*")) {
+            List<ColumnLineage> columns = wildcardProjectionColumns(projection);
+            if (columns == null || columns.isEmpty()) {
                 return false;
             }
-            for (String name : columns.keySet()) {
+            for (ColumnLineage column : columns) {
+                String name = column.getTarget().getName();
+                if ("*".equals(name)) {
+                    return false;
+                }
                 if (!isExcluded(projection, name)) {
                     width++;
                 }
@@ -2849,27 +2922,24 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             TableRef targetTable,
             Projection projection,
             List<ColumnLineage> columnLineage) {
-        Map<String, List<ColumnRef>> columns = wildcardDerivedColumns(projection);
-        if (columns == null || columns.isEmpty() || (columns.size() == 1 && columns.containsKey("*"))) {
+        List<ColumnLineage> columns = wildcardProjectionColumns(projection);
+        if (columns == null || columns.isEmpty()) {
             return false;
         }
-        for (Map.Entry<String, List<ColumnRef>> entry : columns.entrySet()) {
-            if ("*".equals(entry.getKey())) {
-                continue;
+        if (!preserveDerivedPositions && columns.size() == 1 && "*".equals(columns.get(0).getTarget().getName())) {
+            return false;
+        }
+        for (ColumnLineage column : columns) {
+            String name = column.getTarget().getName();
+            if (!isExcluded(projection, name) && (preserveDerivedPositions || !"*".equals(name))) {
+                columnLineage.add(LineageModelUtils.columnLineage(targetTable, name, column.getSources(),
+                        projection.expression));
             }
-            if (isExcluded(projection, entry.getKey())) {
-                continue;
-            }
-            columnLineage.add(LineageModelUtils.columnLineage(
-                    targetTable,
-                    entry.getKey(),
-                    entry.getValue(),
-                    projection.expression));
         }
         return true;
     }
 
-    private Map<String, List<ColumnRef>> wildcardDerivedColumns(Projection projection) {
+    private List<ColumnLineage> wildcardProjectionColumns(Projection projection) {
         if (projection.sourceColumns.size() != 1) {
             return null;
         }
@@ -2883,10 +2953,66 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         } else if (visibleRelations.size() == 1 && visibleRelations.get(0).derivedName != null) {
             derivedName = visibleRelations.get(0).derivedName;
         }
-        if (derivedName == null) {
+        if (derivedName != null) {
+            return derivedWildcardColumns(derivedName);
+        }
+        if (!preserveDerivedPositions) {
             return null;
         }
-        return derivedColumnLineage.get(derivedName);
+        if (wildcard.qualifier != null) {
+            return physicalWildcardColumns(tableAliases.get(wildcard.qualifier.toLowerCase(Locale.ROOT)));
+        }
+        if (hasNonConcatenatingProjection || visibleRelations.isEmpty()) {
+            return null;
+        }
+        List<ColumnLineage> combined = new ArrayList<>();
+        for (VisibleRelation relation : visibleRelations) {
+            List<ColumnLineage> columns = relation.table == null
+                    ? derivedWildcardColumns(relation.derivedName) : physicalWildcardColumns(relation.table);
+            if (columns == null || columns.isEmpty()) {
+                List<ColumnRef> symbolic = relation.table == null ? new ArrayList<>()
+                        : Collections.singletonList(new ColumnRef(relation.table, "*"));
+                if (relation.table == null) {
+                    addDerivedWildcardRefs(symbolic, relation.derivedName);
+                }
+                combined.add(LineageModelUtils.columnLineage(null, "*", symbolic, null));
+            } else {
+                combined.addAll(columns);
+            }
+        }
+        return combined;
+    }
+
+    private List<ColumnLineage> derivedWildcardColumns(String derivedName) {
+        Map<String, List<ColumnRef>> columns = derivedColumnLineage.get(derivedName);
+        List<ColumnLineage> positions = derivedOutputPositions.get(columns);
+        if (positions != null || columns == null) {
+            return positions;
+        }
+        List<ColumnLineage> result = new ArrayList<>();
+        for (Map.Entry<String, List<ColumnRef>> column : columns.entrySet()) {
+            result.add(LineageModelUtils.columnLineage(null, column.getKey(), column.getValue(), null));
+        }
+        return result;
+    }
+
+    private List<ColumnLineage> physicalWildcardColumns(TableRef table) {
+        Set<String> schema = table == null || context == null ? null : context.getTableColumns().get(relationKey(table));
+        if (!(schema instanceof LinkedHashSet) || schema.isEmpty()) {
+            return null;
+        }
+        List<ColumnLineage> result = new ArrayList<>();
+        for (String name : schema) {
+            result.add(LineageModelUtils.columnLineage(null, name,
+                    Collections.singletonList(new ColumnRef(table, name)), null));
+        }
+        return result;
+    }
+
+    private static final class UnresolvedDerivedSources extends ArrayList<ColumnRef> {
+        UnresolvedDerivedSources(List<ColumnRef> knownSources) {
+            super(knownSources);
+        }
     }
 
     private static boolean isExcluded(Projection projection, String column) {
@@ -2947,6 +3073,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
     private List<ColumnRef> columnRefs(List<SourceColumn> sourceColumns, Set<String> resolving) {
         TableRef defaultTable = singleVisiblePhysicalTable();
         List<ColumnRef> refs = new ArrayList<>();
+        boolean incomplete = false;
         for (SourceColumn rawSourceColumn : sourceColumns) {
             if (rawSourceColumn.resolvedRef != null) {
                 refs.add(rawSourceColumn.resolvedRef);
@@ -2970,6 +3097,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             }
             List<ColumnRef> derivedRefs = derivedColumnRefs(sourceColumn);
             if (derivedRefs != null) {
+                incomplete |= derivedRefs instanceof UnresolvedDerivedSources;
                 refs.addAll(derivedRefs);
                 continue;
             }
@@ -2999,7 +3127,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             }
             refs.add(new ColumnRef(table, sourceColumn.name));
         }
-        return refs;
+        return incomplete ? new UnresolvedDerivedSources(refs) : refs;
     }
 
     private List<ColumnRef> wildcardColumnRefs(String qualifier) {
@@ -3673,6 +3801,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         queryVisitor.cteNames.addAll(cteNames);
         queryVisitor.tableAliases.putAll(tableAliases);
         queryVisitor.derivedColumnLineage.putAll(derivedColumnLineage);
+        queryVisitor.derivedOutputPositions.putAll(derivedOutputPositions);
         queryVisitor.derivedAliases.putAll(derivedAliases);
         queryVisitor.derivedReferences.addAll(derivedReferences);
         queryVisitor.visit(query);
