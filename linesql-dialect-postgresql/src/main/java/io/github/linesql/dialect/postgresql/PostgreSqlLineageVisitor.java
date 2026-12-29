@@ -2,7 +2,10 @@ package io.github.linesql.dialect.postgresql;
 
 import io.github.linesql.core.model.ColumnLineage;
 import io.github.linesql.core.model.ColumnRef;
+import io.github.linesql.core.model.ColumnSourceStatus;
+import io.github.linesql.core.model.ColumnSources;
 import io.github.linesql.core.model.ColumnUsageType;
+import io.github.linesql.core.model.Diagnostic;
 import io.github.linesql.core.model.LineageResult;
 import io.github.linesql.core.model.ParseContext;
 import io.github.linesql.core.model.SqlDialect;
@@ -30,6 +33,8 @@ import java.util.Set;
 class PostgreSqlLineageVisitor extends PostgreSqlParserBaseVisitor<Void> {
     private static final String EXCLUDED_RELATION = "$on_conflict_excluded";
     private final LineageResult result;
+    private final Set<ParseTree> incompleteScalarExpressions = new LinkedHashSet<>();
+    private boolean preserveDerivedPositions;
     private final List<SourceColumn> referenceCandidates = new ArrayList<>();
     private final List<String> outputColumnNames = new ArrayList<>();
     private final Set<TableRef> inputTables = new LinkedHashSet<>();
@@ -2554,6 +2559,7 @@ class PostgreSqlLineageVisitor extends PostgreSqlParserBaseVisitor<Void> {
                             expression.getText(), ordinal);
                 }
                 if (projection != null) {
+                    projection.expressionTree = select.expression();
                     projections.add(projection);
                 } else {
                     unnamedSelectExpressions.put(ordinal, select.expression());
@@ -2994,6 +3000,7 @@ class PostgreSqlLineageVisitor extends PostgreSqlParserBaseVisitor<Void> {
     void finalizeResult() {
         refreshColumnLineage();
         flushPendingColumnUsages();
+        reportIncompleteOutputs();
         if (result.getInputTables().isEmpty()) {
             result.setInputTables(new ArrayList<>(inputTables));
         }
@@ -3006,6 +3013,29 @@ class PostgreSqlLineageVisitor extends PostgreSqlParserBaseVisitor<Void> {
         LineageModelUtils.recordProjectionReferences(result, referenceCandidates, outputColumnNames,
                 source -> columnRefs(Collections.singletonList(source)),
                 source -> source.qualifier == null ? source.name : source.qualifier + "." + source.name);
+    }
+
+    private void reportIncompleteOutputs() {
+        List<ColumnLineage> outputs = new ArrayList<>(result.getColumnLineage());
+        outputs.addAll(result.getUnresolvedColumns());
+        boolean incomplete = false;
+        Set<String> names = new LinkedHashSet<>();
+        for (ColumnLineage column : outputs) {
+            if (ColumnSources.isIncomplete(column.getSources())) {
+                incomplete = true;
+                String name = column.getTarget().getName();
+                if (names.size() < 10 && name.length() <= 80 && name.matches("[\\p{L}_][\\p{L}\\p{N}_$]*")) {
+                    names.add(name);
+                }
+            }
+        }
+        if (incomplete) {
+            String message = "Some output column sources could not be resolved.";
+            if (!names.isEmpty()) {
+                message += " Affected columns include: " + String.join(", ", names) + ".";
+            }
+            result.getDiagnostics().add(Diagnostic.warning("COLUMN_LINEAGE_PARTIAL", message));
+        }
     }
 
     private Map<String, LineageResult> temporaryViews() {
@@ -3239,6 +3269,7 @@ class PostgreSqlLineageVisitor extends PostgreSqlParserBaseVisitor<Void> {
         if (!columnAliases.isEmpty()) {
             relationVisitor.positionalSelect = fullyExplicitSelect(query.queryTerm());
         }
+        relationVisitor.preserveDerivedPositions = true;
         relationVisitor.visit(query);
         relationVisitor.finalizeResult();
 
@@ -3469,19 +3500,22 @@ class PostgreSqlLineageVisitor extends PostgreSqlParserBaseVisitor<Void> {
             return;
         }
         List<ColumnLineage> columnLineage = new ArrayList<>();
+        List<ColumnLineage> unresolved = new ArrayList<>();
         for (int i = 0; i < projections.size(); i++) {
             Projection projection = projections.get(i);
-            List<ColumnRef> sources = columnRefs(projection);
-            if (sources == null && positionalSelect == null) {
-                continue;
-            }
-            if (sources == null) {
-                sources = Collections.emptyList();
-            }
+            List<ColumnRef> sources = projectionSources(projection.sourceColumns, projection.expressionTree);
             String targetColumn = targetColumn(projection, projection.ordinal);
-            columnLineage.add(LineageModelUtils.columnLineage(targetTable, targetColumn, sources, projection.expression));
+            ColumnLineage column = LineageModelUtils.columnLineage(
+                    targetTable, targetColumn, sources, projection.expression);
+            if (sources.isEmpty() && ColumnSources.isIncomplete(sources)
+                    && positionalSelect == null && !preserveDerivedPositions) {
+                unresolved.add(column);
+            } else {
+                columnLineage.add(column);
+            }
         }
         result.setColumnLineage(columnLineage);
+        result.setUnresolvedColumns(unresolved);
     }
 
     private void flushPendingColumnUsages() {
@@ -3506,6 +3540,26 @@ class PostgreSqlLineageVisitor extends PostgreSqlParserBaseVisitor<Void> {
             return insertTargetColumns.get(index);
         }
         return projection.targetColumn;
+    }
+
+    private List<ColumnRef> projectionSources(List<SourceColumn> columns, ParseTree expression) {
+        List<ColumnRef> sources = columnRefs(columns);
+        if (sources != null) {
+            if (expression == null && sources.isEmpty() && ColumnSources.status(sources) == ColumnSourceStatus.UNKNOWN) {
+                // Existing wildcard paths can expose generated columns without classified sources.
+                return sources;
+            }
+            return incompleteScalarExpressions.contains(expression)
+                    ? ColumnSources.incomplete(sources) : ColumnSources.complete(sources);
+        }
+        List<ColumnRef> known = new ArrayList<>();
+        for (SourceColumn column : columns) {
+            List<ColumnRef> refs = columnRefs(Collections.singletonList(column));
+            if (refs != null) {
+                known.addAll(refs);
+            }
+        }
+        return ColumnSources.incomplete(LineageModelUtils.mergeColumnRefs(Collections.emptyList(), known));
     }
 
     private List<ColumnRef> columnRefs(Projection projection) {
@@ -3534,6 +3588,8 @@ class PostgreSqlLineageVisitor extends PostgreSqlParserBaseVisitor<Void> {
             defaultTable = inputTables.iterator().next();
         }
         List<ColumnRef> refs = new ArrayList<>();
+        boolean incomplete = false;
+        boolean knownSourceFree = false;
         for (SourceColumn rawSourceColumn : sourceColumns) {
             SourceColumn sourceColumn = scopedSourceColumn(rawSourceColumn);
             if (sourceColumn.resolvedRef != null) {
@@ -3543,6 +3599,7 @@ class PostgreSqlLineageVisitor extends PostgreSqlParserBaseVisitor<Void> {
             List<ColumnRef> joinRefs = sourceColumn.qualifier == null
                     ? unqualifiedJoinKeys.get(columnBindingName(sourceColumn)) : null;
             if (joinRefs != null) {
+                incomplete |= ColumnSources.isIncomplete(joinRefs);
                 refs.addAll(joinRefs);
                 continue;
             }
@@ -3550,6 +3607,8 @@ class PostgreSqlLineageVisitor extends PostgreSqlParserBaseVisitor<Void> {
                     ? unqualifiedDerivedColumnRefs(sourceColumn)
                     : derivedColumnRefs(sourceColumn);
             if (derivedRefs != null) {
+                incomplete |= ColumnSources.isIncomplete(derivedRefs);
+                knownSourceFree |= ColumnSources.status(derivedRefs) == ColumnSourceStatus.SOURCE_FREE;
                 refs.addAll(derivedRefs);
                 continue;
             }
@@ -3564,7 +3623,10 @@ class PostgreSqlLineageVisitor extends PostgreSqlParserBaseVisitor<Void> {
             }
             refs.add(new ColumnRef(table, sourceColumn.name));
         }
-        return refs;
+        if (incomplete) {
+            return ColumnSources.incomplete(refs);
+        }
+        return knownSourceFree && refs.isEmpty() ? ColumnSources.complete(refs) : refs;
     }
 
     private SourceColumn scopedSourceColumn(SourceColumn sourceColumn) {
@@ -4207,6 +4269,10 @@ class PostgreSqlLineageVisitor extends PostgreSqlParserBaseVisitor<Void> {
         queryVisitor.knownColumnRelations.addAll(knownColumnRelations);
         queryVisitor.derivedAliases.putAll(derivedAliases);
         queryVisitor.derivedReferences.addAll(derivedReferences);
+        if (query.getParent() instanceof PostgreSqlParser.ScalarSubqueryContext
+                || query.getParent() instanceof PostgreSqlParser.ArrayConstructorQueryContext) {
+            queryVisitor.positionalSelect = fullyExplicitSelect(query.queryTerm());
+        }
         queryVisitor.visit(query);
         queryVisitor.collectTopLevelQueryProjections(query);
         queryVisitor.finalizeResult();
@@ -4230,7 +4296,9 @@ class PostgreSqlLineageVisitor extends PostgreSqlParserBaseVisitor<Void> {
         PostgreSqlParser.SelectClauseContext select = insertTargetColumns.isEmpty()
                 ? null : fullyExplicitSelect(query.queryTerm());
         if (select != null) {
-            result.setColumnLineage(queryVisitor.positionalInsertLineage(select, target, insertTargetColumns));
+            List<ColumnLineage> unresolved = new ArrayList<>();
+            result.setColumnLineage(queryVisitor.positionalInsertLineage(select, target, insertTargetColumns, unresolved));
+            result.setUnresolvedColumns(unresolved);
             return;
         }
         if (queryVisitor.projections.isEmpty()) {
@@ -4240,34 +4308,47 @@ class PostgreSqlLineageVisitor extends PostgreSqlParserBaseVisitor<Void> {
             return;
         }
         List<ColumnLineage> lineages = new ArrayList<>();
+        List<ColumnLineage> unresolved = new ArrayList<>();
         for (Projection projection : queryVisitor.projections) {
             if (!insertTargetColumns.isEmpty() && projection.ordinal >= queryVisitor.firstUnknownStarOrdinal) {
                 break;
             }
-            List<ColumnRef> sources = queryVisitor.columnRefs(projection);
-            if (sources == null || sources.isEmpty()) {
+            List<ColumnRef> sources = queryVisitor.projectionSources(projection.sourceColumns, projection.expressionTree);
+            if (sources.isEmpty() && ColumnSources.status(sources) == ColumnSourceStatus.UNKNOWN) {
                 continue;
             }
             String targetColumn = targetColumn(projection, projection.ordinal);
-            lineages.add(LineageModelUtils.columnLineage(target, targetColumn, sources, projection.expression));
+            addWriteProjection(target, targetColumn, sources, projection.expression, lineages, unresolved);
         }
         result.setColumnLineage(lineages);
+        result.setUnresolvedColumns(unresolved);
     }
 
     private List<ColumnLineage> positionalInsertLineage(PostgreSqlParser.SelectClauseContext select,
                                                          TableRef target,
-                                                         List<String> targetColumns) {
+                                                         List<String> targetColumns, List<ColumnLineage> unresolved) {
         List<PostgreSqlParser.SelectItemContext> items = select.selectItemList().selectItem();
         List<ColumnLineage> lineages = new ArrayList<>();
         for (int i = 0; i < Math.min(items.size(), targetColumns.size()); i++) {
-            PostgreSqlParser.ExpressionContext expression =
-                    ((PostgreSqlParser.SelectExpressionContext) items.get(i)).expression();
-            List<ColumnRef> sources = columnRefs(sourceColumns(expression));
-            if (sources != null && !sources.isEmpty()) {
-                lineages.add(LineageModelUtils.columnLineage(target, targetColumns.get(i), sources, expression.getText()));
+            PostgreSqlParser.SelectExpressionContext item = (PostgreSqlParser.SelectExpressionContext) items.get(i);
+            PostgreSqlParser.ExpressionContext expression = item.expression();
+            List<SourceColumn> columns = sourceColumns(expression);
+            List<ColumnRef> sources = projectionSources(columns, expression);
+            if (item.alias != null || !columns.isEmpty() || ColumnSources.isIncomplete(sources)) {
+                addWriteProjection(target, targetColumns.get(i), sources, expression.getText(), lineages, unresolved);
             }
         }
         return lineages;
+    }
+
+    private static void addWriteProjection(TableRef table, String name, List<ColumnRef> sources, String expression,
+                                           List<ColumnLineage> lineages, List<ColumnLineage> unresolved) {
+        ColumnLineage column = LineageModelUtils.columnLineage(table, name, sources, expression);
+        if (sources.isEmpty() && ColumnSources.isIncomplete(sources)) {
+            unresolved.add(column);
+        } else {
+            lineages.add(column);
+        }
     }
 
     private void collectTopLevelQueryProjections(PostgreSqlParser.QueryContext query) {
@@ -4318,7 +4399,9 @@ class PostgreSqlLineageVisitor extends PostgreSqlParserBaseVisitor<Void> {
         if (targetColumn == null) {
             return null;
         }
-        return new Projection(sourceColumns, targetColumn, expression, ordinal);
+        Projection projection = new Projection(sourceColumns, targetColumn, expression, ordinal);
+        projection.expressionTree = ctx.expression();
+        return projection;
     }
 
     private static String defaultSetColumnName(PostgreSqlParser.ExpressionContext expression) {
@@ -4378,7 +4461,12 @@ class PostgreSqlLineageVisitor extends PostgreSqlParserBaseVisitor<Void> {
 
     private void addScalarSubquerySourceColumns(PostgreSqlParser.QueryContext query, Set<SourceColumn> columns) {
         LineageResult subResult = lineageForQuery(query);
-        int before = columns.size();
+        if (subResult.getColumnLineage().isEmpty() || LineageModelUtils.hasIncompleteColumnSources(subResult)) {
+            ParseTree expression = query.getParent();
+            while (expression != null && incompleteScalarExpressions.add(expression)) {
+                expression = expression.getParent();
+            }
+        }
         for (ColumnLineage lineage : subResult.getColumnLineage()) {
             for (ColumnRef source : lineage.getSources()) {
                 if (source.getTable() != null) {
@@ -4386,17 +4474,9 @@ class PostgreSqlLineageVisitor extends PostgreSqlParserBaseVisitor<Void> {
                 }
             }
         }
-        if (columns.size() > before) {
-            return;
-        }
-        for (ColumnRef source : scalarSubqueryProjectionRefs(query)) {
-            if (source.getTable() != null) {
-                columns.add(SourceColumn.resolved(source));
-            }
-        }
     }
 
-    private List<ColumnRef> scalarSubqueryProjectionRefs(PostgreSqlParser.QueryContext query) {
+    private List<ColumnRef> predicateSubqueryProjectionRefs(PostgreSqlParser.QueryContext query) {
         PostgreSqlLineageVisitor queryVisitor = subqueryVisitor(query);
         PostgreSqlParser.QuerySpecificationContext specification = topLevelQuerySpecification(query);
         if (specification == null || specification.selectClause() == null) {
@@ -4475,7 +4555,7 @@ class PostgreSqlLineageVisitor extends PostgreSqlParserBaseVisitor<Void> {
                         collectSourceColumns(child, columns);
                     }
                 }
-                for (ColumnRef source : scalarSubqueryProjectionRefs(predicate.query())) {
+                for (ColumnRef source : predicateSubqueryProjectionRefs(predicate.query())) {
                     if (source.getTable() != null) {
                         columns.add(SourceColumn.resolved(source));
                     }
@@ -4627,6 +4707,7 @@ class PostgreSqlLineageVisitor extends PostgreSqlParserBaseVisitor<Void> {
         final String targetColumn;
         final String expression;
         final int ordinal;
+        ParseTree expressionTree;
 
         Projection(List<SourceColumn> sourceColumns, String targetColumn, String expression, int ordinal) {
             this.sourceColumns = sourceColumns;
