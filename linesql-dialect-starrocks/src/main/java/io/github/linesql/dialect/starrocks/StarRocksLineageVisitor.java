@@ -1841,8 +1841,8 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             collectSourceColumns(argument, argumentColumns);
         }
         List<ColumnRef> sources = columnRefs(new ArrayList<>(argumentColumns), new LinkedHashSet<>());
-        boolean constantUnnest = builtinUnnest && !arguments.isEmpty() && argumentColumns.isEmpty();
-        if (sources == null || (sources.isEmpty() && !constantUnnest)) {
+        if (sources == null || (sources.isEmpty()
+                && (!builtinUnnest || arguments.isEmpty() || ColumnSources.isIncomplete(sources)))) {
             addOpaqueTableFunction(functionName, aliasCtx);
             return;
         }
