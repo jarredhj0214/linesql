@@ -805,6 +805,26 @@ public class StarRocksDialectParserTest {
     }
 
     @Test
+    public void preservesSourceFreeUnnestColumnsFromDerivedArrays() {
+        LineageResult result = parser.parse(
+                "WITH expanded AS (SELECT u.unnest AS item FROM (SELECT [1, 2] AS items) d "
+                        + "CROSS JOIN LATERAL UNNEST(d.items) AS u) SELECT item FROM expanded",
+                ParseOptions.defaults(), new ParseContext());
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertTrue(result.getInputTables().isEmpty());
+        assertColumnLineage(list("item <- "), result);
+        assertEquals(ColumnSourceStatus.SOURCE_FREE, result.getColumnLineage().get(0).getSourceStatus());
+
+        LineageResult unresolved = parser.parse(
+                "SELECT u.unnest AS item FROM (SELECT [1, 2] AS items) d "
+                        + "CROSS JOIN LATERAL UNNEST(d.missing_items) AS u",
+                ParseOptions.defaults(), new ParseContext());
+        assertTrue(unresolved.getDiagnostics().stream()
+                .anyMatch(diagnostic -> "COLUMN_LINEAGE_PARTIAL".equals(diagnostic.getCode())));
+        assertEquals(ColumnSourceStatus.UNRESOLVED, unresolved.getUnresolvedColumns().get(0).getSourceStatus());
+    }
+
+    @Test
     public void resolvesQualifiedFunctionArgumentsWithoutInventingTables() {
         LineageResult result = parser.parse(
                 "SELECT util.normalize(o.note) AS label, u.token FROM sales.orders o, "
