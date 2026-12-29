@@ -2,7 +2,9 @@ package io.github.linesql.dialect.oracle;
 
 import io.github.linesql.core.model.ColumnLineage;
 import io.github.linesql.core.model.ColumnRef;
+import io.github.linesql.core.model.ColumnSources;
 import io.github.linesql.core.model.ColumnUsageType;
+import io.github.linesql.core.model.Diagnostic;
 import io.github.linesql.core.model.LineageResult;
 import io.github.linesql.core.model.StatementType;
 import io.github.linesql.core.model.TableRef;
@@ -42,6 +44,8 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
     private static final Pattern STRING_ARGUMENT_PATTERN = Pattern.compile("'([^']*)'");
 
     private final LineageResult result;
+    private final Set<ParseTree> incompleteScalarExpressions = new LinkedHashSet<>();
+    private boolean preserveDerivedPositions;
     private final List<SourceColumn> referenceCandidates = new ArrayList<>();
     private final List<String> outputColumnNames = new ArrayList<>();
     private final Set<TableRef> inputTables = new LinkedHashSet<>();
@@ -1451,6 +1455,7 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
                     projection = new Projection(sourceColumns(expression), expression.getText(), expression.getText(), i);
                 }
                 if (projection != null) {
+                    projection.expressionTree = selected.expression();
                     projections.add(projection);
                 }
             } else if (item instanceof OracleParser.SelectQualifiedStarContext) {
@@ -1782,6 +1787,7 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
     void finalizeResult() {
         refreshColumnLineage();
         flushPendingColumnUsages();
+        reportIncompleteOutputs();
         if (result.getInputTables().isEmpty()) {
             result.setInputTables(new ArrayList<>(inputTables));
         }
@@ -1791,6 +1797,29 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
         LineageModelUtils.recordProjectionReferences(result, referenceCandidates, outputColumnNames,
                 source -> columnRefs(Collections.singletonList(source)),
                 source -> source.qualifier == null ? source.name : source.qualifier + "." + source.name);
+    }
+
+    private void reportIncompleteOutputs() {
+        List<ColumnLineage> outputs = new ArrayList<>(result.getColumnLineage());
+        outputs.addAll(result.getUnresolvedColumns());
+        boolean incomplete = false;
+        Set<String> names = new LinkedHashSet<>();
+        for (ColumnLineage column : outputs) {
+            if (ColumnSources.isIncomplete(column.getSources())) {
+                incomplete = true;
+                String name = column.getTarget().getName();
+                if (names.size() < 10 && name.length() <= 80 && name.matches("[\\p{L}_][\\p{L}\\p{N}_$]*")) {
+                    names.add(name);
+                }
+            }
+        }
+        if (incomplete) {
+            String message = "Some output column sources could not be resolved.";
+            if (!names.isEmpty()) {
+                message += " Affected columns include: " + String.join(", ", names) + ".";
+            }
+            result.getDiagnostics().add(Diagnostic.warning("COLUMN_LINEAGE_PARTIAL", message));
+        }
     }
 
     private TableRef firstOutputTable() {
@@ -1892,6 +1921,10 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
             relationVisitor.tableAliases.putAll(tableAliases);
             relationVisitor.visibleRelations.addAll(visibleRelations);
             relationVisitor.visibleRelationCount = visibleRelationCount;
+        }
+        relationVisitor.preserveDerivedPositions = true;
+        if (!columnAliases.isEmpty()) {
+            relationVisitor.setBranchSelect = explicitBranchSelect(query.queryTerm());
         }
         relationVisitor.visit(query);
         relationVisitor.refreshColumnLineage();
@@ -2033,29 +2066,26 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
             return;
         }
         List<ColumnLineage> columnLineage = new ArrayList<>();
+        List<ColumnLineage> unresolved = new ArrayList<>();
         int expandedColumns = 0;
         for (Projection projection : projections) {
             if (projection.wildcard()) {
                 expandedColumns += expandWildcardProjection(projection, targetTable, columnLineage, expandedColumns);
                 continue;
             }
-            List<ColumnRef> sources = columnRefs(projection);
-            if (sources == null) {
-                if (setBranchSelect == null) {
-                    continue;
-                }
-                sources = Collections.emptyList();
-            }
-            if (setBranchSelect == null && sources.isEmpty()
-                    && targetTable == null
-                    && inputTables.isEmpty()
-                    && !isSequencePseudocolumnExpression(projection.expression)) {
-                continue;
-            }
+            List<ColumnRef> sources = projectionSources(projection.sourceColumns, projection.expressionTree);
             String targetColumn = targetColumn(projection.targetColumn, projection.ordinal + expandedColumns);
-            columnLineage.add(LineageModelUtils.columnLineage(targetTable, targetColumn, sources, projection.expression));
+            ColumnLineage column = LineageModelUtils.columnLineage(
+                    targetTable, targetColumn, sources, projection.expression);
+            if (sources.isEmpty() && ColumnSources.isIncomplete(sources)
+                    && setBranchSelect == null && !preserveDerivedPositions) {
+                unresolved.add(column);
+            } else {
+                columnLineage.add(column);
+            }
         }
         result.setColumnLineage(columnLineage);
+        result.setUnresolvedColumns(unresolved);
     }
 
     private int expandWildcardProjection(Projection projection, TableRef targetTable, List<ColumnLineage> lineage,
@@ -2111,6 +2141,22 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
         return name;
     }
 
+    private List<ColumnRef> projectionSources(List<SourceColumn> columns, ParseTree expression) {
+        List<ColumnRef> sources = columnRefs(columns);
+        if (sources != null) {
+            return incompleteScalarExpressions.contains(expression)
+                    ? ColumnSources.incomplete(sources) : ColumnSources.complete(sources);
+        }
+        List<ColumnRef> known = new ArrayList<>();
+        for (SourceColumn column : columns) {
+            List<ColumnRef> refs = columnRefs(Collections.singletonList(column));
+            if (refs != null) {
+                known.addAll(refs);
+            }
+        }
+        return ColumnSources.incomplete(LineageModelUtils.mergeColumnRefs(Collections.emptyList(), known));
+    }
+
     private List<ColumnRef> columnRefs(Projection projection) {
         return columnRefs(projection.sourceColumns);
     }
@@ -2137,6 +2183,7 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
             defaultTable = inputTables.iterator().next();
         }
         List<ColumnRef> refs = new ArrayList<>();
+        boolean incomplete = false;
         for (SourceColumn rawSourceColumn : sourceColumns) {
             if (rawSourceColumn.resolvedRef != null) {
                 refs.add(rawSourceColumn.resolvedRef);
@@ -2146,11 +2193,13 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
             List<ColumnRef> usingRefs = sourceColumn.qualifier == null
                     ? usingJoinKeys.get(sourceColumn.name.toLowerCase(Locale.ROOT)) : null;
             if (usingRefs != null) {
+                incomplete |= ColumnSources.isIncomplete(usingRefs);
                 refs.addAll(usingRefs);
                 continue;
             }
             List<ColumnRef> derivedRefs = derivedColumnRefs(sourceColumn);
             if (derivedRefs != null) {
+                incomplete |= ColumnSources.isIncomplete(derivedRefs);
                 refs.addAll(derivedRefs);
                 continue;
             }
@@ -2165,7 +2214,7 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
             }
             refs.add(new ColumnRef(table, sourceColumn.name));
         }
-        return refs;
+        return incomplete ? ColumnSources.incomplete(refs) : refs;
     }
 
     private SourceColumn scopedSourceColumn(SourceColumn sourceColumn) {
@@ -2480,6 +2529,9 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
         queryVisitor.derivedColumnLineage.putAll(derivedColumnLineage);
         queryVisitor.derivedAliases.putAll(derivedAliases);
         queryVisitor.derivedReferences.addAll(derivedReferences);
+        if (query.getParent() instanceof OracleParser.ScalarSubqueryContext) {
+            queryVisitor.setBranchSelect = explicitBranchSelect(query.queryTerm());
+        }
         queryVisitor.visit(query);
         queryVisitor.collectTopLevelQueryProjections(query);
         queryVisitor.finalizeResult();
@@ -2536,7 +2588,9 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
         if (targetColumn == null) {
             return null;
         }
-        return new Projection(sourceColumns, targetColumn, expression, ordinal);
+        Projection projection = new Projection(sourceColumns, targetColumn, expression, ordinal);
+        projection.expressionTree = ctx.expression();
+        return projection;
     }
 
     private static boolean isDirectColumnExpression(String expression, SourceColumn column) {
@@ -2544,10 +2598,6 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
         return expression.equals(raw) || expression.endsWith("." + column.name);
     }
 
-    private static boolean isSequencePseudocolumnExpression(String expression) {
-        String normalized = expression == null ? "" : expression.toLowerCase(Locale.ROOT);
-        return normalized.endsWith(".nextval") || normalized.endsWith(".currval");
-    }
 
     private static String unqualifiedName(String raw) {
         int dot = raw.lastIndexOf('.');
@@ -2562,7 +2612,12 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
 
     private void addScalarSubquerySourceColumns(OracleParser.QueryContext query, Set<SourceColumn> columns) {
         LineageResult subResult = lineageForQuery(query);
-        int before = columns.size();
+        if (subResult.getColumnLineage().isEmpty() || LineageModelUtils.hasIncompleteColumnSources(subResult)) {
+            ParseTree expression = query.getParent();
+            while (expression != null && incompleteScalarExpressions.add(expression)) {
+                expression = expression.getParent();
+            }
+        }
         for (ColumnLineage lineage : subResult.getColumnLineage()) {
             for (ColumnRef source : lineage.getSources()) {
                 if (source.getTable() != null) {
@@ -2570,17 +2625,9 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
                 }
             }
         }
-        if (columns.size() > before) {
-            return;
-        }
-        for (ColumnRef source : scalarSubqueryProjectionRefs(query)) {
-            if (source.getTable() != null) {
-                columns.add(SourceColumn.resolved(source));
-            }
-        }
     }
 
-    private List<ColumnRef> scalarSubqueryProjectionRefs(OracleParser.QueryContext query) {
+    private List<ColumnRef> predicateSubqueryProjectionRefs(OracleParser.QueryContext query) {
         OracleLineageVisitor queryVisitor = subqueryVisitor(query);
         OracleParser.QuerySpecificationContext specification = topLevelQuerySpecification(query);
         if (specification == null || specification.selectClause() == null) {
@@ -2688,7 +2735,7 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
         if (tree instanceof OracleParser.PredicateContext) {
             OracleParser.PredicateContext predicate = (OracleParser.PredicateContext) tree;
             if (predicate.query() != null) {
-                for (ColumnRef source : scalarSubqueryProjectionRefs(predicate.query())) {
+                for (ColumnRef source : predicateSubqueryProjectionRefs(predicate.query())) {
                     if (source.getTable() != null) {
                         columns.add(SourceColumn.resolved(source));
                     }
@@ -2949,6 +2996,7 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
         final String targetColumn;
         final String expression;
         final int ordinal;
+        ParseTree expressionTree;
 
         Projection(List<SourceColumn> sourceColumns, String targetColumn, String expression, int ordinal) {
             this.sourceColumns = sourceColumns;
