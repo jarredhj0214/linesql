@@ -142,7 +142,8 @@ Prefer an explicit dialect when the engine is known. Automatic detection uses sy
 | `dialect`, `dialectConfidence`, `dialectDetectionReason` | Which parser ran and how it was selected |
 | `statementType` | Statement category such as `SELECT` or `INSERT` |
 | `inputTables`, `outputTables` | Physical inputs and affected tables |
-| `columnLineage` | Target, physical sources and the projection expression |
+| `columnLineage` | Target, physical sources, projection expression and per-column `sourceStatus` |
+| `unresolvedColumns` | Outputs with known names and unresolved sources that are omitted from the legacy edge list |
 | `columnUsages` | Roles such as `WHERE`, `JOIN_ON`, `GROUP_BY` and `ORDER_BY` |
 | `referencedColumns`, `outputColumns` | Referenced and projected columns |
 | `diagnostics` | Errors, warnings and reported gaps |
@@ -150,7 +151,7 @@ Prefer an explicit dialect when the engine is known. Automatic detection uses sy
 ### Where static analysis stops
 
 - **Unknown schemas.** A wildcard can expand over a known CTE projection. For an unknown physical table, it may remain a wildcard.
-- **Missing sources.** In 2.0.1, a constant and an unresolved column passed through a CTE can both produce an empty source list with no diagnostics. Check critical mappings explicitly.
+- **Missing sources.** Spark and StarRocks projection analysis reports `SOURCE_FREE` for expressions without source columns, `UNRESOLVED` when no source could be resolved, and `PARTIAL` when some sources were resolved. Fully resolved projections report `RESOLVED`. Other analysis paths can return `UNKNOWN`. Inspect both output lists to distinguish an unresolved output from an empty source list that is expected.
 - **Runtime behavior.** Dynamic SQL, procedural code and complex nested queries can yield partial results. LineSQL does not validate runtime types, evaluate predicates or compute row counts.
 
 ## Build from source

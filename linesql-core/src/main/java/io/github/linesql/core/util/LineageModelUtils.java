@@ -2,6 +2,7 @@ package io.github.linesql.core.util;
 
 import io.github.linesql.core.model.ColumnLineage;
 import io.github.linesql.core.model.ColumnRef;
+import io.github.linesql.core.model.ColumnSources;
 import io.github.linesql.core.model.ColumnUsage;
 import io.github.linesql.core.model.ColumnUsageType;
 import io.github.linesql.core.model.DiagnosticSeverity;
@@ -30,6 +31,7 @@ public final class LineageModelUtils {
         target.setInputTables(source.getInputTables());
         target.setOutputTables(source.getOutputTables());
         target.setColumnLineage(source.getColumnLineage());
+        target.setUnresolvedColumns(source.getUnresolvedColumns());
         target.setColumnUsages(source.getColumnUsages());
         target.setReferencedColumns(source.getReferencedColumns());
         target.setOutputColumns(source.getOutputColumns());
@@ -86,7 +88,7 @@ public final class LineageModelUtils {
         for (ColumnRef ref : right) {
             refs.put(columnIdentity(ref), ref);
         }
-        return new ArrayList<ColumnRef>(refs.values());
+        return ColumnSources.combined(left, right, new ArrayList<>(refs.values()));
     }
 
     public static boolean registerRecursiveColumnSources(

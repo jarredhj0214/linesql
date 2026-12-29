@@ -716,15 +716,22 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
         result.setOutputColumns(result.getOutputColumns().stream().map(column).collect(Collectors.toList()));
         result.setColumnUsages(result.getColumnUsages().stream()
                 .map(usage -> new ColumnUsage(usage.getType(), column.apply(usage.getColumn()))).collect(Collectors.toList()));
+        result.setColumnLineage(remapColumnLineage(result.getColumnLineage(), column));
+        result.setUnresolvedColumns(remapColumnLineage(result.getUnresolvedColumns(), column));
+    }
+
+    private static List<ColumnLineage> remapColumnLineage(List<ColumnLineage> originals,
+                                                          Function<ColumnRef, ColumnRef> column) {
         List<ColumnLineage> lineages = new ArrayList<>();
-        for (ColumnLineage original : result.getColumnLineage()) {
+        for (ColumnLineage original : originals) {
             ColumnLineage copy = new ColumnLineage();
             copy.setTarget(column.apply(original.getTarget()));
             copy.setSources(original.getSources().stream().map(column).collect(Collectors.toList()));
+            copy.setSourceStatus(original.getSourceStatus());
             copy.setExpression(original.getExpression());
             lineages.add(copy);
         }
-        result.setColumnLineage(lineages);
+        return lineages;
     }
 
     public ParsedSql parseSyntax(String sql, SqlDialect dialect, ParseOptions options) {

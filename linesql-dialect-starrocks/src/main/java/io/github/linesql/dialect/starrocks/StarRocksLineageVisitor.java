@@ -2,6 +2,7 @@ package io.github.linesql.dialect.starrocks;
 
 import io.github.linesql.core.model.ColumnLineage;
 import io.github.linesql.core.model.ColumnRef;
+import io.github.linesql.core.model.ColumnSources;
 import io.github.linesql.core.model.ColumnUsage;
 import io.github.linesql.core.model.ColumnUsageType;
 import io.github.linesql.core.model.Diagnostic;
@@ -1684,13 +1685,6 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         LineageModelUtils.mergeColumnUsages(result, leftResult);
         LineageModelUtils.mergeColumnUsages(result, rightResult);
         List<ColumnLineage> merged = LineageModelUtils.mergeSetColumnLineage(leftResult, rightResult);
-        for (int i = 0; i < merged.size(); i++) {
-            if (leftResult.getColumnLineage().get(i).getSources() instanceof UnresolvedDerivedSources
-                    || rightResult.getColumnLineage().get(i).getSources() instanceof UnresolvedDerivedSources) {
-                ColumnLineage column = merged.get(i);
-                column.setSources(new UnresolvedDerivedSources(column.getSources()));
-            }
-        }
         List<ColumnLineage> left = leftResult.getColumnLineage();
         List<ColumnLineage> right = rightResult.getColumnLineage();
         if (preserveExclusionPositions || hasUnresolvedWildcard(left) || hasUnresolvedWildcard(right)) {
@@ -2175,6 +2169,8 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
                     projection = new Projection(sourceColumns(expression), expression.getText(), expression.getText(), i);
                 }
                 if (projection != null) {
+                    projection.incompleteExpression = containsSubquery(selected.expression())
+                            && projection.sourceColumns.isEmpty();
                     projections.add(projection);
                 }
             } else if (item instanceof StarRocksParser.SelectQualifiedStarContext) {
@@ -2390,8 +2386,10 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
     private void reportIncompleteDerivedOutputs() {
         boolean incomplete = false;
         Set<String> names = new LinkedHashSet<>();
-        for (ColumnLineage column : result.getColumnLineage()) {
-            if (column.getSources() instanceof UnresolvedDerivedSources) {
+        List<ColumnLineage> outputs = new ArrayList<>(result.getColumnLineage());
+        outputs.addAll(result.getUnresolvedColumns());
+        for (ColumnLineage column : outputs) {
+            if (ColumnSources.isIncomplete(column.getSources())) {
                 incomplete = true;
                 String name = column.getTarget().getName();
                 if (names.size() < 10 && name.length() <= 80 && name.matches("[\\p{L}_][\\p{L}\\p{N}_$]*")) {
@@ -2509,14 +2507,14 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
                 if (previousName == null) {
                     columns.put(columnName, sources);
                 } else {
-                    columns.put(previousName, new UnresolvedDerivedSources(Collections.emptyList()));
+                    columns.put(previousName, ColumnSources.incomplete(Collections.emptyList()));
                 }
             }
         }
         if (!knownPosition) {
             for (int i = positions.size(); i < columnAliases.size(); i++) {
                 String alias = columnAliases.get(i);
-                List<ColumnRef> unresolved = new UnresolvedDerivedSources(Collections.emptyList());
+                List<ColumnRef> unresolved = ColumnSources.incomplete(Collections.emptyList());
                 positions.add(LineageModelUtils.columnLineage(null, alias, unresolved, null));
                 columns.put(alias, unresolved);
             }
@@ -2920,6 +2918,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             return;
         }
         List<ColumnLineage> columnLineage = new ArrayList<>();
+        List<ColumnLineage> unresolved = new ArrayList<>();
         boolean positionalExclusion = targetTable != null && !insertTargetColumns.isEmpty()
                 && projections.stream().anyMatch(this::requiresExclusionPositions);
         boolean followsWildcard = false;
@@ -2938,18 +2937,32 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
                 addPivotGeneratedColumnLineage(targetTable, projection, columnLineage);
             }
             List<ColumnRef> sources = columnRefs(projection);
+            boolean failedToResolve = sources == null;
             if (projection.wildcard && !projection.excludedColumns.isEmpty()) {
-                sources = new UnresolvedDerivedSources(sources == null ? Collections.emptyList() : sources);
+                sources = ColumnSources.incomplete(sources == null ? Collections.emptyList() : sources);
             }
-            if (sources == null) {
+            if (!projection.wildcard) {
+                if (sources == null) {
+                    sources = resolveProjectionSources(projection.sourceColumns);
+                } else if (projection.incompleteExpression) {
+                    sources = ColumnSources.incomplete(sources);
+                } else {
+                    sources = ColumnSources.complete(sources);
+                }
+            } else if (sources == null) {
                 if (!positionalExclusion && !preserveDerivedPositions && setBranchSelect == null) {
                     continue;
                 }
-                sources = (positionalExclusion || preserveDerivedPositions) && !projection.wildcard
-                        ? new UnresolvedDerivedSources(Collections.emptyList()) : Collections.emptyList();
+                sources = Collections.emptyList();
             }
             String targetColumn = followsWildcard ? projection.targetColumn : targetColumn(projection, projection.ordinal);
-            columnLineage.add(LineageModelUtils.columnLineage(targetTable, targetColumn, sources, projection.expression));
+            ColumnLineage column = LineageModelUtils.columnLineage(targetTable, targetColumn, sources, projection.expression);
+            if (failedToResolve && sources.isEmpty() && !projection.wildcard
+                    && !positionalExclusion && !preserveDerivedPositions && setBranchSelect == null) {
+                unresolved.add(column);
+            } else {
+                columnLineage.add(column);
+            }
         }
         if (hasFullyExpandedTargetPositions(columnLineage)) {
             columnLineage = LineageModelUtils.retargetColumnLineage(columnLineage, targetTable, insertTargetColumns);
@@ -2961,6 +2974,18 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             }
         }
         result.setColumnLineage(columnLineage);
+        result.setUnresolvedColumns(unresolved);
+    }
+
+    private List<ColumnRef> resolveProjectionSources(List<SourceColumn> columns) {
+        List<ColumnRef> known = new ArrayList<>();
+        for (SourceColumn column : columns) {
+            List<ColumnRef> sources = columnRefs(Collections.singletonList(column), new LinkedHashSet<>());
+            if (sources != null) {
+                known.addAll(sources);
+            }
+        }
+        return ColumnSources.incomplete(distinctColumnRefs(known));
     }
 
     private boolean requiresExclusionPositions(Projection projection) {
@@ -2976,7 +3001,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
 
     private static boolean hasUnresolvedWildcard(List<ColumnLineage> columns) {
         return columns.stream().anyMatch(column -> "*".equals(column.getTarget().getName())
-                && column.getSources() instanceof UnresolvedDerivedSources);
+                && ColumnSources.isIncomplete(column.getSources()));
     }
 
     private static int firstWildcardPosition(List<ColumnLineage> columns) {
@@ -2994,7 +3019,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
                 columns.subList(0, width), target, insertTargetColumns);
         for (int i = width; i < insertTargetColumns.size(); i++) {
             result.add(LineageModelUtils.columnLineage(target, insertTargetColumns.get(i),
-                    new UnresolvedDerivedSources(Collections.emptyList()), null));
+                    ColumnSources.incomplete(Collections.emptyList()), null));
         }
         // Preserve source evidence beyond the known prefix without inventing a destination column.
         List<ColumnRef> unassigned = new ArrayList<>();
@@ -3011,7 +3036,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
 
     private static ColumnLineage symbolicColumn(TableRef target, List<ColumnRef> sources) {
         return LineageModelUtils.columnLineage(target, "*",
-                new UnresolvedDerivedSources(distinctColumnRefs(sources)), null);
+                ColumnSources.incomplete(distinctColumnRefs(sources)), null);
     }
 
     private boolean hasFullyExpandedTargetPositions(List<ColumnLineage> lineages) {
@@ -3059,7 +3084,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         if (!preserveWritePositions && !preserveDerivedPositions && projection.excludedColumns.isEmpty()
 
                 && columns.size() == 1 && "*".equals(columns.get(0).getTarget().getName())
-                && !(columns.get(0).getSources() instanceof UnresolvedDerivedSources)) {
+                && !(ColumnSources.isIncomplete(columns.get(0).getSources()))) {
             return false;
         }
         for (ColumnLineage column : columns) {
@@ -3067,9 +3092,9 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             List<ColumnRef> sources = column.getSources();
             if ("*".equals(name)) {
                 if (!projection.excludedColumns.isEmpty()) {
-                    sources = new UnresolvedDerivedSources(sources);
+                    sources = ColumnSources.incomplete(sources);
                 } else if (!preserveWritePositions && !preserveDerivedPositions
-                        && !(sources instanceof UnresolvedDerivedSources)) {
+                        && !(ColumnSources.isIncomplete(sources))) {
                     continue;
                 }
             }
@@ -3138,7 +3163,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         for (Map.Entry<String, List<ColumnRef>> key : usingJoinColumns.entrySet()) {
             String name = key.getKey();
             if (countWildcardColumns(left, name) != 1 || countWildcardColumns(right, name) != 1
-                    || key.getValue() instanceof UnresolvedDerivedSources) {
+                    || ColumnSources.isIncomplete(key.getValue())) {
                 return null;
             }
             output.add(LineageModelUtils.columnLineage(null, name, key.getValue(), null));
@@ -3183,16 +3208,11 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         List<ColumnLineage> result = new ArrayList<>();
         for (String name : schema) {
             result.add(LineageModelUtils.columnLineage(null, name,
-                    Collections.singletonList(new ColumnRef(table, name)), null));
+                    ColumnSources.complete(Collections.singletonList(new ColumnRef(table, name))), null));
         }
         return result;
     }
 
-    private static final class UnresolvedDerivedSources extends ArrayList<ColumnRef> {
-        UnresolvedDerivedSources(List<ColumnRef> knownSources) {
-            super(knownSources);
-        }
-    }
 
     private static boolean isExcluded(Projection projection, String column) {
         return projection.excludedColumns.contains(column.toLowerCase(Locale.ROOT));
@@ -3235,7 +3255,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         List<ColumnLineage> columns = result.getColumnLineage();
         int wildcard = firstWildcardPosition(columns);
         if (!insertTargetColumns.isEmpty() && wildcard >= 0
-                && columns.get(wildcard).getSources() instanceof UnresolvedDerivedSources) {
+                && ColumnSources.isIncomplete(columns.get(wildcard).getSources())) {
             result.setColumnLineage(bindKnownWritePrefix(columns, targetTable, wildcard));
         } else {
             result.setColumnLineage(LineageModelUtils.retargetColumnLineage(columns, targetTable, insertTargetColumns));
@@ -3274,13 +3294,14 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             if (sourceColumn.qualifier == null) {
                 List<ColumnRef> joinedRefs = usingJoinColumns.get(sourceColumn.name.toLowerCase(Locale.ROOT));
                 if (joinedRefs != null) {
+                    incomplete |= ColumnSources.isIncomplete(joinedRefs);
                     refs.addAll(joinedRefs);
                     continue;
                 }
             }
             List<ColumnRef> derivedRefs = derivedColumnRefs(sourceColumn);
             if (derivedRefs != null) {
-                incomplete |= derivedRefs instanceof UnresolvedDerivedSources;
+                incomplete |= ColumnSources.isIncomplete(derivedRefs);
                 refs.addAll(derivedRefs);
                 continue;
             }
@@ -3310,7 +3331,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             }
             refs.add(new ColumnRef(table, sourceColumn.name));
         }
-        return incomplete ? new UnresolvedDerivedSources(refs) : refs;
+        return incomplete ? ColumnSources.incomplete(refs) : refs;
     }
 
     private List<ColumnRef> wildcardColumnRefs(String qualifier) {
@@ -3411,7 +3432,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         }
         if (derivedName == null) {
             return sourceColumn.qualifier == null && hasAmbiguousJoinedDerivedColumn(sourceColumn.name)
-                    ? new UnresolvedDerivedSources(Collections.emptyList()) : null;
+                    ? ColumnSources.incomplete(Collections.emptyList()) : null;
         }
         Map<String, List<ColumnRef>> columns = derivedColumnLineage.get(derivedName);
         if (columns == null) {
@@ -3434,7 +3455,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
                     continue;
                 }
                 List<ColumnRef> refs = caseInsensitiveColumnRefs(columns, name);
-                if (refs instanceof UnresolvedDerivedSources || (refs != null && matchedDerived)) {
+                if (ColumnSources.isIncomplete(refs) || (refs != null && matchedDerived)) {
                     return true;
                 }
                 matchedDerived |= refs != null;
@@ -4765,6 +4786,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         final String expression;
         final boolean wildcard;
         final Set<String> excludedColumns;
+        boolean incompleteExpression;
         final int ordinal;
 
         Projection(List<SourceColumn> sourceColumns, String targetColumn, String expression) {

@@ -2,6 +2,7 @@ package io.github.linesql.dialect.spark;
 
 import io.github.linesql.core.model.ColumnLineage;
 import io.github.linesql.core.model.ColumnRef;
+import io.github.linesql.core.model.ColumnSources;
 import io.github.linesql.core.model.ColumnUsageType;
 import io.github.linesql.core.model.Diagnostic;
 import io.github.linesql.core.model.LineageResult;
@@ -1309,7 +1310,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
                 terms.push(operation.left);
                 continue;
             }
-            LineageResult branch = lineageForQueryTerm(term);
+            LineageResult branch = lineageForQueryTerm(term, true);
             for (TableRef table : branch.getInputTables()) {
                 addInputTable(table, false);
             }
@@ -1811,10 +1812,10 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         Set<SourceColumn> sources = new LinkedHashSet<>();
         sources.addAll(sourceColumnsExcludingSubqueries(ctx.expression()));
         sources.addAll(queryProjectionSourceColumns(ctx.expression()));
-        if (sources.isEmpty()) {
-            return projection;
-        }
-        return new Projection(new ArrayList<>(sources), projection.targetColumn, projection.expression, projection.ordinal);
+        Projection resolved = new Projection(new ArrayList<>(sources), projection.targetColumn,
+                projection.expression, projection.ordinal);
+        resolved.incompleteExpression = sources.isEmpty();
+        return resolved;
     }
 
     @Override
@@ -2565,11 +2566,11 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     void addColumnLineageDiagnostics() {
         refreshColumnLineage();
         for (ColumnLineage column : result.getColumnLineage()) {
-            if (column.getSources() instanceof IncompleteWildcardSources) {
+            if (ColumnSources.isIncomplete(column.getSources())) {
                 recordUnresolvedProjection(column.getTarget().getName());
             }
         }
-        if (!result.getColumnLineage().isEmpty()
+        if ((!result.getColumnLineage().isEmpty() || !result.getUnresolvedColumns().isEmpty())
                 && (unresolvedProjectionCount > 0 || (selectExpressionCount > 0
                         && (skippedProjectionCount > 0 || projections.size() > result.getColumnLineage().size())))) {
             Set<String> columns = new LinkedHashSet<>(unresolvedOutputColumns);
@@ -2750,7 +2751,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
                 // An unknown-width wildcard also makes the following positions unknown.
                 for (int alias = i; alias < columnAliases.size(); alias++) {
                     String name = columnAliases.get(alias);
-                    List<ColumnRef> sources = new IncompleteWildcardSources(Collections.emptyList());
+                    List<ColumnRef> sources = ColumnSources.incomplete(Collections.emptyList());
                     columns.put(name, sources);
                     positions.add(columnLineage(null, name, sources, null));
                 }
@@ -2771,10 +2772,6 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             addInputTable(table, false);
         }
         mergeChildReferences(relationResult);
-    }
-
-    private LineageResult lineageForQueryTerm(SqlBaseParser.QueryTermContext queryTerm) {
-        return lineageForQueryTerm(queryTerm, preserveProjectionPositions);
     }
 
     private LineageResult lineageForQueryTerm(SqlBaseParser.QueryTermContext queryTerm, boolean preservePositions) {
@@ -2902,12 +2899,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             ColumnLineage rightColumn = right.getColumnLineage().get(i);
             ColumnLineage lineage = new ColumnLineage();
             lineage.setTarget(leftColumn.getTarget());
-            List<ColumnRef> sources = LineageModelUtils.mergeColumnRefs(leftColumn.getSources(), rightColumn.getSources());
-            if (leftColumn.getSources() instanceof IncompleteWildcardSources
-                    || rightColumn.getSources() instanceof IncompleteWildcardSources) {
-                sources = new IncompleteWildcardSources(sources);
-            }
-            lineage.setSources(sources);
+            lineage.setSources(LineageModelUtils.mergeColumnRefs(leftColumn.getSources(), rightColumn.getSources()));
             lineage.setExpression(leftColumn.getExpression());
             merged.add(lineage);
         }
@@ -3077,6 +3069,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         }
         TableRef targetTable = outputTables.size() == 1 ? outputTables.iterator().next() : null;
         List<ColumnLineage> columnLineage = new ArrayList<>();
+        List<ColumnLineage> unresolved = new ArrayList<>();
         for (Projection projection : projections) {
             if (projection.star) {
                 if (!suppressStarColumnLineage) {
@@ -3086,20 +3079,29 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             }
             String targetColumn = targetColumn(projection, projection.ordinal);
             List<ColumnRef> sources = columnRefs(projection);
-            if (sources == null) {
+            boolean failedToResolve = sources == null;
+            if (failedToResolve) {
+                sources = ColumnSources.incomplete(strictPartialColumnRefs(projection.sourceColumns));
+            } else if (projection.incompleteExpression) {
+                sources = ColumnSources.incomplete(sources);
+            } else {
+                sources = ColumnSources.complete(sources);
+            }
+            if (ColumnSources.isIncomplete(sources)) {
                 recordUnresolvedProjection(targetColumn);
-                sources = strictPartialColumnRefs(projection.sourceColumns);
-                if (sources.isEmpty() && !preserveProjectionPositions) {
-                    continue;
-                }
             }
             ColumnLineage lineage = new ColumnLineage();
             lineage.setTarget(new ColumnRef(targetTable, targetColumn));
             lineage.setSources(sources);
             lineage.setExpression(projection.expression);
-            columnLineage.add(lineage);
+            if (failedToResolve && sources.isEmpty() && !preserveProjectionPositions) {
+                unresolved.add(lineage);
+            } else {
+                columnLineage.add(lineage);
+            }
         }
         result.setColumnLineage(columnLineage);
+        result.setUnresolvedColumns(unresolved);
     }
 
     private void addStarColumnLineage(List<ColumnLineage> columnLineage,
@@ -3128,8 +3130,8 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             if (schema instanceof LinkedHashSet && !schema.isEmpty() && !projection.hasNestedStarExclusion) {
                 for (String column : schema) {
                     if (!projection.excludedStarColumns.contains(column.toLowerCase(Locale.ROOT))) {
-                        lineages.add(columnLineage(targetTable, column, singletonColumnRef(table, column),
-                                projection.expression));
+                        lineages.add(columnLineage(targetTable, column,
+                                ColumnSources.complete(singletonColumnRef(table, column)), projection.expression));
                     }
                 }
                 return lineages;
@@ -3639,6 +3641,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
                 if (assigned == null) {
                     return null;
                 }
+                incomplete |= ColumnSources.isIncomplete(assigned);
                 refs.addAll(assigned);
                 continue;
             }
@@ -3646,12 +3649,13 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             List<ColumnRef> usingRefs = sourceColumn.qualifier == null
                     ? usingJoinKeys.get(sourceColumn.name.toLowerCase(Locale.ROOT)) : null;
             if (usingRefs != null) {
+                incomplete |= ColumnSources.isIncomplete(usingRefs);
                 refs.addAll(usingRefs);
                 continue;
             }
             List<ColumnRef> derivedRefs = derivedColumnRefs(sourceColumn);
             if (derivedRefs != null) {
-                incomplete |= derivedRefs instanceof IncompleteWildcardSources;
+                incomplete |= ColumnSources.isIncomplete(derivedRefs);
                 refs.addAll(derivedRefs);
                 continue;
             }
@@ -3663,7 +3667,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
                 if (generatedRefs == null) {
                     return null;
                 }
-                incomplete |= generatedRefs instanceof IncompleteWildcardSources;
+                incomplete |= ColumnSources.isIncomplete(generatedRefs);
                 refs.addAll(generatedRefs);
                 continue;
             }
@@ -3690,7 +3694,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             }
             refs.add(new ColumnRef(table, sourceColumn.name));
         }
-        return incomplete ? new IncompleteWildcardSources(refs) : refs;
+        return incomplete ? ColumnSources.incomplete(refs) : refs;
     }
 
     private SourceColumn scopedSourceColumn(SourceColumn sourceColumn) {
@@ -4290,6 +4294,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         final int ordinal;
         final Set<String> excludedStarColumns;
         final boolean hasNestedStarExclusion;
+        boolean incompleteExpression;
 
         Projection(List<SourceColumn> sourceColumns, String targetColumn, String expression) {
             this(sourceColumns, targetColumn, expression, -1);
@@ -4418,10 +4423,4 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
 
     }
 
-    /** Known source columns of an expression that also uses an unresolved wildcard alias. */
-    private static final class IncompleteWildcardSources extends ArrayList<ColumnRef> {
-        IncompleteWildcardSources(List<ColumnRef> knownSources) {
-            super(knownSources);
-        }
-    }
 }
