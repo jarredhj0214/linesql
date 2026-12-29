@@ -167,7 +167,7 @@ MySQL `VALUES ROW(...)` resolves default and explicit output names, scalar subqu
 
 MySQL resolves recursive CTE column dependencies and preserves directional `JOIN USING` keys in queries and DML. Literal prepared queries and writes retain physical table and column dependencies in MySQL and OceanBase MySQL mode.
 
-MySQL projection lineage distinguishes source-free expressions, unresolved outputs, and partial lineage. Named CTE outputs and positional INSERT mappings retain these states. Standalone wildcard results retain their aggregate output shape.
+MySQL projection lineage distinguishes source-free expressions, unresolved outputs, and partial lineage. Named CTE outputs and positional INSERT mappings retain these states. Standalone wildcard results retain their aggregate output shape. Scalar subqueries preserve incomplete source status and any known physical sources in the enclosing projection.
 
 ### StarRocks
 
@@ -329,7 +329,7 @@ Hive tracks inherited named-window references in projections and filter dependen
 
 Hive covers Iceberg time-travel queries and snapshot commands and preserves positional sources from TABLE(VALUES) and its lateral form.
 
-Hive projection lineage distinguishes source-free expressions, unresolved outputs, and partial lineage. Explicit derived aliases and known-width CTE wildcards preserve these states in positional INSERT mappings.
+Hive projection lineage distinguishes source-free expressions, unresolved outputs, and partial lineage. Explicit derived aliases and known-width CTE wildcards preserve these states in positional INSERT mappings. Scalar subqueries preserve incomplete source status and any known physical sources in the enclosing projection.
 
 ### Flink
 
@@ -365,7 +365,7 @@ Script-declared Flink schemas retain column order through supported `ALTER TABLE
 
 Flink materialized table distribution changes retain key references, and dropping named constraints preserves the prior column layout.
 
-Flink projection lineage distinguishes source-free expressions, unresolved outputs, and partial lineage. The same states propagate through derived aliases, known-width CTE wildcards, and explicit INSERT column lists.
+Flink projection lineage distinguishes source-free expressions, unresolved outputs, and partial lineage. The same states propagate through derived aliases, known-width CTE wildcards, and explicit INSERT column lists. Scalar subqueries preserve incomplete source status and any known physical sources in the enclosing projection.
 
 ### Oracle
 

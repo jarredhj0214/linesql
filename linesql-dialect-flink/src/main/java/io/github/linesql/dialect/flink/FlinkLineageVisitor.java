@@ -29,6 +29,7 @@ import java.util.Set;
 
 class FlinkLineageVisitor extends FlinkParserBaseVisitor<Void> {
     private final LineageResult result;
+    private final Set<ParseTree> incompleteScalarExpressions = new LinkedHashSet<>();
     private final List<SourceColumn> referenceCandidates = new ArrayList<>();
     private final List<String> outputColumnNames = new ArrayList<>();
     private final Set<TableRef> inputTables = new LinkedHashSet<>();
@@ -2891,7 +2892,8 @@ class FlinkLineageVisitor extends FlinkParserBaseVisitor<Void> {
     private List<ColumnRef> projectionSources(Projection projection) {
         List<ColumnRef> sources = columnRefs(projection);
         if (sources != null) {
-            return ColumnSources.complete(sources);
+            return incompleteScalarExpressions.contains(projection.expressionTree)
+                    ? ColumnSources.incomplete(sources) : ColumnSources.complete(sources);
         }
         List<ColumnRef> known = new ArrayList<>();
         for (SourceColumn source : projection.sourceColumns) {
@@ -3632,6 +3634,9 @@ class FlinkLineageVisitor extends FlinkParserBaseVisitor<Void> {
         queryVisitor.incompleteDerivedSchemas.addAll(incompleteDerivedSchemas);
         queryVisitor.derivedAliases.putAll(derivedAliases);
         queryVisitor.derivedReferences.addAll(derivedReferences);
+        if (query.getParent() instanceof FlinkParser.ScalarSubqueryContext) {
+            queryVisitor.positionalProjectionSelect = explicitSelectClause(query.queryTerm());
+        }
         queryVisitor.visit(query);
         queryVisitor.collectTopLevelQueryProjections(query);
         queryVisitor.finalizeResult();
@@ -3674,6 +3679,7 @@ class FlinkLineageVisitor extends FlinkParserBaseVisitor<Void> {
                 if (projection == null && ctx == positionalProjectionSelect) {
                     FlinkParser.ExpressionContext expression = selected.expression();
                     projection = new Projection(sourceColumns(expression), "EXPR$" + i, expression.getText(), i);
+                    projection.expressionTree = expression;
                 }
                 if (projection != null) {
                     projections.add(projection);
@@ -3742,7 +3748,9 @@ class FlinkLineageVisitor extends FlinkParserBaseVisitor<Void> {
         if (targetColumn == null) {
             return null;
         }
-        return new Projection(sourceColumns, targetColumn, expression, ordinal);
+        Projection projection = new Projection(sourceColumns, targetColumn, expression, ordinal);
+        projection.expressionTree = ctx.expression();
+        return projection;
     }
 
     private String inferredSingleSourceTarget(
@@ -3831,26 +3839,23 @@ class FlinkLineageVisitor extends FlinkParserBaseVisitor<Void> {
         LineageResult subResult = lineageForQuery(query);
         inputTables.addAll(subResult.getInputTables());
         result.setInputTables(new ArrayList<>(inputTables));
-        boolean hasSources = false;
+        if (subResult.getColumnLineage().isEmpty() || LineageModelUtils.hasIncompleteColumnSources(subResult)) {
+            // Keep the status on the enclosing expressions without adding a synthetic source column.
+            ParseTree expression = query.getParent();
+            while (expression != null && incompleteScalarExpressions.add(expression)) {
+                expression = expression.getParent();
+            }
+        }
         for (ColumnLineage lineage : subResult.getColumnLineage()) {
             for (ColumnRef source : lineage.getSources()) {
                 if (source.getTable() != null) {
                     columns.add(SourceColumn.resolved(source));
-                    hasSources = true;
                 }
-            }
-        }
-        if (hasSources) {
-            return;
-        }
-        for (ColumnRef source : scalarSubqueryProjectionRefs(query)) {
-            if (source.getTable() != null) {
-                columns.add(SourceColumn.resolved(source));
             }
         }
     }
 
-    private List<ColumnRef> scalarSubqueryProjectionRefs(FlinkParser.QueryContext query) {
+    private List<ColumnRef> predicateSubqueryProjectionRefs(FlinkParser.QueryContext query) {
         FlinkLineageVisitor queryVisitor = new FlinkLineageVisitor(new LineageResult());
         queryVisitor.correlatedQuery = true;
         queryVisitor.setContext(context);
@@ -3960,7 +3965,7 @@ class FlinkLineageVisitor extends FlinkParserBaseVisitor<Void> {
                         collectSourceColumns(child, columns, inputScopeForWindows);
                     }
                 }
-                for (ColumnRef source : scalarSubqueryProjectionRefs(predicate.query())) {
+                for (ColumnRef source : predicateSubqueryProjectionRefs(predicate.query())) {
                     if (source.getTable() != null) {
                         columns.add(SourceColumn.resolved(source));
                     }
@@ -4212,6 +4217,7 @@ class FlinkLineageVisitor extends FlinkParserBaseVisitor<Void> {
         final String expression;
         final boolean wildcard;
         final int ordinal;
+        ParseTree expressionTree;
 
         Projection(List<SourceColumn> sourceColumns, String targetColumn, String expression) {
             this(sourceColumns, targetColumn, expression, -1);

@@ -154,7 +154,7 @@ The CLI and the standard Jackson bean serializer keep the existing JSON fields b
 ### Where static analysis stops
 
 - **Unknown schemas.** A wildcard can expand over a known CTE projection. For an unknown physical table, it may remain a wildcard.
-- **Missing sources.** Spark and StarRocks projection analysis reports `SOURCE_FREE` for expressions without source columns, `UNRESOLVED` when no source could be resolved, and `PARTIAL` when some sources were resolved. Fully resolved projections report `RESOLVED`. Other analysis paths can return `UNKNOWN`. Inspect both output lists to distinguish an unresolved output from an empty source list that is expected.
+- **Missing sources.** Spark, StarRocks, Hive, Flink, and MySQL projection analysis reports `SOURCE_FREE` for expressions without source columns, `UNRESOLVED` when no source could be resolved, and `PARTIAL` when some sources were resolved. Fully resolved projections report `RESOLVED`. Other analysis paths can return `UNKNOWN`. Inspect both output lists to distinguish an unresolved output from an empty source list that is expected.
 - **Runtime behavior.** Dynamic SQL, procedural code and complex nested queries can yield partial results. LineSQL does not validate runtime types, evaluate predicates or compute row counts.
 
 ## Build from source

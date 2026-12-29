@@ -23,6 +23,11 @@ public final class LineageModelUtils {
     private LineageModelUtils() {
     }
 
+    public static boolean hasIncompleteColumnSources(LineageResult result) {
+        return !result.getUnresolvedColumns().isEmpty() || result.getColumnLineage().stream()
+                .anyMatch(column -> ColumnSources.isIncomplete(column.getSources()));
+    }
+
     public static void copySuccessfulLineage(LineageResult target, LineageResult source) {
         if (source.getStatementType() == StatementType.UNKNOWN || source.getDiagnostics().stream()
                 .anyMatch(diagnostic -> diagnostic.getSeverity() == DiagnosticSeverity.ERROR)) {

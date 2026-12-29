@@ -27,6 +27,8 @@ import java.util.Set;
 class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
     private boolean preserveDerivedPositions;
     private final LineageResult result;
+    private final Set<ParseTree> incompleteScalarExpressions = new LinkedHashSet<>();
+    private final Map<HiveParser.QueryContext, LineageResult> collectedScalarQueries = new LinkedHashMap<>();
     private final List<SourceColumn> referenceCandidates = new ArrayList<>();
     private final List<String> outputColumnNames = new ArrayList<>();
     private final ParseContext context;
@@ -1224,10 +1226,10 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
 
     @Override
     public Void visitScalarSubquery(HiveParser.ScalarSubqueryContext ctx) {
-        if (setBranchSelect == null) {
-            return visitChildren(ctx);
+        LineageResult inner = collectedScalarQueries.remove(ctx.query());
+        if (inner == null) {
+            inner = lineageForQuery(ctx.query());
         }
-        LineageResult inner = lineageForQuery(ctx.query());
         for (TableRef table : inner.getInputTables()) {
             addInputTable(table, false);
         }
@@ -1253,6 +1255,7 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
                 if (projection == null && ctx == setBranchSelect) {
                     HiveParser.ExpressionContext expression = selected.expression();
                     projection = new Projection(sourceColumns(expression), "_c" + i, expression.getText(), i);
+                    projection.expressionTree = expression;
                 }
                 if (projection != null) {
                     projections.add(projection);
@@ -1831,7 +1834,8 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
     private List<ColumnRef> projectionSources(Projection projection) {
         List<ColumnRef> sources = columnRefs(projection);
         if (sources != null) {
-            return ColumnSources.complete(sources);
+            return incompleteScalarExpressions.contains(projection.expressionTree)
+                    ? ColumnSources.incomplete(sources) : ColumnSources.complete(sources);
         }
         List<ColumnRef> known = new ArrayList<>();
         for (SourceColumn source : projection.sourceColumns) {
@@ -2128,9 +2132,17 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
         queryVisitor.derivedAliases.putAll(derivedAliases);
         queryVisitor.generatedColumns.putAll(generatedColumns);
         queryVisitor.derivedReferences.addAll(derivedReferences);
+        boolean scalar = query.getParent() instanceof HiveParser.ScalarSubqueryContext;
+        if (scalar) {
+            queryVisitor.setBranchSelect = explicitSelect(unwrapQueryTerm(query.queryTerm()));
+        }
         queryVisitor.visit(query);
         queryVisitor.collectTopLevelQueryProjections(query);
-        queryVisitor.refreshColumnLineage();
+        if (scalar) {
+            queryVisitor.finalizeResult();
+        } else {
+            queryVisitor.refreshColumnLineage();
+        }
         return queryResult;
     }
 
@@ -2187,7 +2199,9 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
         if (targetColumn == null) {
             return null;
         }
-        return new Projection(sourceColumns, targetColumn, expression, ordinal);
+        Projection projection = new Projection(sourceColumns, targetColumn, expression, ordinal);
+        projection.expressionTree = ctx.expression();
+        return projection;
     }
 
     private static boolean isDirectColumnExpression(String expression, SourceColumn column) {
@@ -2207,8 +2221,14 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
     }
 
     private void addScalarSubquerySourceColumns(HiveParser.QueryContext query, Set<SourceColumn> columns) {
-        LineageResult subResult = lineageForQuery(query);
-        int before = columns.size();
+        LineageResult subResult = collectedScalarQueries.computeIfAbsent(query, this::lineageForQuery);
+        if (subResult.getColumnLineage().isEmpty() || LineageModelUtils.hasIncompleteColumnSources(subResult)) {
+            // Keep the status on the enclosing expressions without adding a synthetic source column.
+            ParseTree expression = query.getParent();
+            while (expression != null && incompleteScalarExpressions.add(expression)) {
+                expression = expression.getParent();
+            }
+        }
         for (ColumnLineage lineage : subResult.getColumnLineage()) {
             for (ColumnRef source : lineage.getSources()) {
                 if (source.getTable() != null) {
@@ -2216,17 +2236,9 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
                 }
             }
         }
-        if (columns.size() > before) {
-            return;
-        }
-        for (ColumnRef source : scalarSubqueryProjectionRefs(query)) {
-            if (source.getTable() != null) {
-                columns.add(SourceColumn.resolved(source));
-            }
-        }
     }
 
-    private List<ColumnRef> scalarSubqueryProjectionRefs(HiveParser.QueryContext query) {
+    private List<ColumnRef> predicateSubqueryProjectionRefs(HiveParser.QueryContext query) {
         HiveLineageVisitor queryVisitor = new HiveLineageVisitor(new LineageResult(), context);
         queryVisitor.cteNames.addAll(cteNames);
         queryVisitor.tableAliases.putAll(tableAliases);
@@ -2328,7 +2340,7 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
                         collectSourceColumns(child, columns);
                     }
                 }
-                for (ColumnRef source : scalarSubqueryProjectionRefs(predicate.query())) {
+                for (ColumnRef source : predicateSubqueryProjectionRefs(predicate.query())) {
                     if (source.getTable() != null) {
                         columns.add(SourceColumn.resolved(source));
                     }
@@ -2439,6 +2451,7 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
         final String targetColumn;
         final String expression;
         final int ordinal;
+        ParseTree expressionTree;
 
         Projection(List<SourceColumn> sourceColumns, String targetColumn, String expression, int ordinal) {
             this.sourceColumns = sourceColumns;
