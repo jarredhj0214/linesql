@@ -142,11 +142,14 @@ Prefer an explicit dialect when the engine is known. Automatic detection uses sy
 | `dialect`, `dialectConfidence`, `dialectDetectionReason` | Which parser ran and how it was selected |
 | `statementType` | Statement category such as `SELECT` or `INSERT` |
 | `inputTables`, `outputTables` | Physical inputs and affected tables |
-| `columnLineage` | Target, physical sources, projection expression and per-column `sourceStatus` |
-| `unresolvedColumns` | Outputs with known names and unresolved sources that are omitted from the legacy edge list |
+| `columnLineage` | Target, physical sources and projection expression |
+| `sourceStatus` | Per-column source resolution, available in Java and in JSON with `--source-status` |
+| `unresolvedColumns` | Outputs with known names and unresolved sources omitted from the legacy edge list, available in Java and in JSON with `--source-status` |
 | `columnUsages` | Roles such as `WHERE`, `JOIN_ON`, `GROUP_BY` and `ORDER_BY` |
 | `referencedColumns`, `outputColumns` | Referenced and projected columns |
 | `diagnostics` | Errors, warnings and reported gaps |
+
+The CLI and the standard Jackson bean serializer keep the existing JSON fields by default. Use `linesql --source-status ...` for the extended CLI output, or use `getSourceStatus()` and `getUnresolvedColumns()` from Java.
 
 ### Where static analysis stops
 

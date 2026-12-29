@@ -53,14 +53,16 @@ public class ColumnSourceStatusTest {
             assertColumn(subset.getColumnLineage(), "flag", ColumnSourceStatus.SOURCE_FREE);
             assertColumn(subset.getColumnLineage(), "order_key", ColumnSourceStatus.RESOLVED, "id");
 
-            LineageResult insert = LineSql.parse("INSERT INTO app.summary (marker, unknown_col, total_amount, id) "
-                    + CTE + "SELECT flag, missing, total, order_key FROM stage", dialect);
-            assertColumn(insert.getColumnLineage(), "marker", ColumnSourceStatus.SOURCE_FREE);
-            assertColumn(insert.getColumnLineage(), "unknown_col", ColumnSourceStatus.UNRESOLVED);
-            assertColumn(insert.getColumnLineage(), "total_amount", ColumnSourceStatus.PARTIAL, "amount");
-            assertColumn(insert.getColumnLineage(), "id", ColumnSourceStatus.RESOLVED, "id");
-            assertEquals(new TableRef(null, "app", "summary"), insert.getColumnLineage().get(2).getTarget().getTable());
-            assertPartialDiagnostic(insert);
+            for (String projection : Arrays.asList("flag, missing, total, order_key", "*")) {
+                LineageResult insert = LineSql.parse("INSERT INTO app.summary (marker, unknown_col, total_amount, id) "
+                        + CTE + "SELECT " + projection + " FROM stage", dialect);
+                assertColumn(insert.getColumnLineage(), "marker", ColumnSourceStatus.SOURCE_FREE);
+                assertColumn(insert.getColumnLineage(), "unknown_col", ColumnSourceStatus.UNRESOLVED);
+                assertColumn(insert.getColumnLineage(), "total_amount", ColumnSourceStatus.PARTIAL, "amount");
+                assertColumn(insert.getColumnLineage(), "id", ColumnSourceStatus.RESOLVED, "id");
+                assertEquals(new TableRef(null, "app", "summary"), insert.getColumnLineage().get(2).getTarget().getTable());
+                assertPartialDiagnostic(insert);
+            }
         }
     }
 

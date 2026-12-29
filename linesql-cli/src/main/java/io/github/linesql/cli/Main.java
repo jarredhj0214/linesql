@@ -1,8 +1,12 @@
 package io.github.linesql.cli;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import io.github.linesql.core.LineSql;
+import io.github.linesql.core.model.ColumnLineage;
+import io.github.linesql.core.model.ColumnSourceStatus;
 import io.github.linesql.core.model.LineageResult;
 import io.github.linesql.core.model.SqlDialect;
 
@@ -50,15 +54,32 @@ public final class Main {
                 ? LineSql.parseScript(sql)
                 : LineSql.parseScript(sql, options.dialect);
         ObjectMapper mapper = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
+        if (options.sourceStatus) {
+            mapper.addMixIn(LineageResult.class, SourceStatusResult.class);
+            mapper.addMixIn(ColumnLineage.class, SourceStatusColumn.class);
+        }
         mapper.writeValue(output, results);
         output.println();
         return 0;
+    }
+
+    private abstract static class SourceStatusResult {
+        @JsonIgnore(false)
+        @JsonProperty("unresolvedColumns")
+        abstract List<ColumnLineage> getUnresolvedColumns();
+    }
+
+    private abstract static class SourceStatusColumn {
+        @JsonIgnore(false)
+        @JsonProperty("sourceStatus")
+        abstract ColumnSourceStatus getSourceStatus();
     }
 
     private static class CliOptions {
         private final List<String> sqlParts = new ArrayList<>();
         private SqlDialect dialect;
         private boolean help;
+        private boolean sourceStatus;
 
         private static CliOptions parse(String[] args) {
             CliOptions options = new CliOptions();
@@ -66,6 +87,10 @@ public final class Main {
                 String arg = args[i];
                 if ("--help".equals(arg) || "-h".equals(arg)) {
                     options.help = true;
+                    continue;
+                }
+                if ("--source-status".equals(arg)) {
+                    options.sourceStatus = true;
                     continue;
                 }
                 if ("--dialect".equals(arg)) {
@@ -118,6 +143,7 @@ public final class Main {
         output.println("  linesql \"select id from db.table\"");
         output.println("  linesql --dialect HIVE \"select id from db.table\"");
         output.println("  cat script.sql | linesql");
+        output.println("  linesql --source-status --dialect SPARK \"SELECT 1 AS flag\"");
         output.println();
         output.println("Dialects: SPARK, HIVE, FLINK, STARROCKS, MYSQL, ORACLE, SQLSERVER, POSTGRESQL, OCEANBASE");
         output.println("Aliases: postgres, pg, sql-server, mssql");

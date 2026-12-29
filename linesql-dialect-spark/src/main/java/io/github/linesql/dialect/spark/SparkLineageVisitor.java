@@ -3070,11 +3070,19 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         TableRef targetTable = outputTables.size() == 1 ? outputTables.iterator().next() : null;
         List<ColumnLineage> columnLineage = new ArrayList<>();
         List<ColumnLineage> unresolved = new ArrayList<>();
+        List<Integer> unresolvedPositions = new ArrayList<>();
+        boolean positionalStar = targetTable != null && !insertTargetColumns.isEmpty()
+                && projections.stream().anyMatch(projection -> projection.star);
+        boolean fullyExpanded = positionalStar;
+        int ordinal = 0;
         for (Projection projection : projections) {
+            fullyExpanded &= projection.ordinal == ordinal++;
             if (projection.star) {
+                int before = columnLineage.size();
                 if (!suppressStarColumnLineage) {
                     addStarColumnLineage(columnLineage, targetTable, projection);
                 }
+                fullyExpanded &= columnLineage.size() > before;
                 continue;
             }
             String targetColumn = targetColumn(projection, projection.ordinal);
@@ -3096,9 +3104,21 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             lineage.setExpression(projection.expression);
             if (failedToResolve && sources.isEmpty() && !preserveProjectionPositions) {
                 unresolved.add(lineage);
+                if (positionalStar) {
+                    unresolvedPositions.add(columnLineage.size());
+                    columnLineage.add(lineage);
+                }
             } else {
                 columnLineage.add(lineage);
             }
+        }
+        if (fullyExpanded && columnLineage.size() == insertTargetColumns.size()
+                && columnLineage.stream().noneMatch(column -> "*".equals(column.getTarget().getName()))) {
+            columnLineage = LineageModelUtils.retargetColumnLineage(columnLineage, targetTable, insertTargetColumns);
+        }
+        for (int i = unresolvedPositions.size() - 1; i >= 0; i--) {
+            int position = unresolvedPositions.get(i);
+            unresolved.set(i, columnLineage.remove(position));
         }
         result.setColumnLineage(columnLineage);
         result.setUnresolvedColumns(unresolved);

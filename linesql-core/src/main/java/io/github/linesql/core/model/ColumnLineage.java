@@ -1,5 +1,6 @@
 package io.github.linesql.core.model;
 
+import java.beans.Transient;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -26,6 +27,7 @@ public class ColumnLineage {
     }
 
     /** Returns UNKNOWN for lineage produced without a source classification. */
+    @Transient
     public ColumnSourceStatus getSourceStatus() {
         return sourceStatus == null ? ColumnSources.status(sources) : sourceStatus;
     }

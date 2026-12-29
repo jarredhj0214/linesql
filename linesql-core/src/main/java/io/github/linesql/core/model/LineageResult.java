@@ -1,5 +1,6 @@
 package io.github.linesql.core.model;
 
+import java.beans.Transient;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -108,6 +109,7 @@ public class LineageResult {
     }
 
     /** Projection outputs without source edges that are omitted from the legacy columnLineage list. */
+    @Transient
     public List<ColumnLineage> getUnresolvedColumns() {
         return unresolvedColumns;
     }
