@@ -16,6 +16,7 @@ import org.antlr.v4.runtime.tree.ParseTree;
 
 import java.util.ArrayList;
 import java.util.ArrayDeque;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.IdentityHashMap;
@@ -2758,8 +2759,9 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
                 break;
             }
             String columnName = i < columnAliases.size() ? columnAliases.get(i) : projectedName;
-            columns.put(columnName, lineage.getSources());
-            positions.add(columnLineage(null, columnName, lineage.getSources(), lineage.getExpression()));
+            List<ColumnRef> sources = distinctProjectionSources(lineage.getSources());
+            columns.put(columnName, sources);
+            positions.add(columnLineage(null, columnName, sources, lineage.getExpression()));
         }
         if (!positions.isEmpty()) {
             derivedOutputPositions.put(columns, positions);
@@ -3274,6 +3276,18 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         lineage.setSources(sources);
         lineage.setExpression(expression);
         return lineage;
+    }
+
+    private static List<ColumnRef> distinctProjectionSources(List<ColumnRef> sources) {
+        if (sources.size() < 2) {
+            return sources;
+        }
+        // Derived queries reuse these results. Keep one edge per physical source before propagating them.
+        Map<List<Object>, ColumnRef> distinct = new LinkedHashMap<>();
+        for (ColumnRef source : sources) {
+            distinct.putIfAbsent(Arrays.asList(source.getTable(), source.getName()), source);
+        }
+        return ColumnSources.combined(sources, sources, new ArrayList<>(distinct.values()));
     }
 
     private void clearPipeOutputProjections() {
