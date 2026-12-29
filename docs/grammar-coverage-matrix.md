@@ -169,6 +169,8 @@ MySQL resolves recursive CTE column dependencies and preserves directional `JOIN
 
 ### StarRocks
 
+[StarRocks 4.0.2+ JOIN USING](https://docs.starrocks.io/docs/sql-reference/sql-statements/table_bucket_part_index/SELECT/SELECT_JOIN/#join-with-the-using-clause) orders unqualified wildcard output by merged keys followed by left and right non-key columns. LineSQL uses that order for binary inner and outer joins with known input layouts and keeps repeated non-key names in their positions. With ordered schemas, `EXCLUDE` filters the wildcard before alias or write binding. If the wildcard width is unknown, LineSQL retains symbolic sources and reports partial lineage for `EXCLUDE`. In positional writes and set operations, only the proven prefix is bound; later source evidence stays symbolic.
+
 StarRocks preserves projection positions through CTEs and derived tables, including constants and unnamed expressions. Ordered physical schemas in `ParseContext` let supported wildcard projections keep repeated column names in their original positions. A wildcard of unknown width limits alias binding to the preceding positions and produces `COLUMN_LINEAGE_PARTIAL` when unresolved aliases are selected.
 
 Use the [StarRocks SQL Reference](https://docs.starrocks.io/docs/sql-reference/) as the inventory of user-facing syntax, and the [StarRocks 4.1.4 FE grammar](https://github.com/StarRocks/starrocks/blob/4.1.4/fe/fe-grammar/src/main/antlr/com/starrocks/grammar/StarRocks.g4) to check grammar alternatives and token boundaries. The live 4.1 documentation can describe features ahead of that tag. Record them separately until the minimum engine version is verified.
