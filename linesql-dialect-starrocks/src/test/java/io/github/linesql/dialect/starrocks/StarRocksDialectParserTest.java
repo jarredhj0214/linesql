@@ -410,6 +410,39 @@ public class StarRocksDialectParserTest {
         }
     }
 
+    @Test
+    public void resolvesLeftSemiAndAntiOutputsInTheirOwnStarRocksScope() {
+        for (String join : list("LEFT SEMI JOIN", "LEFT ANTI JOIN")) {
+            ParseContext context = physicalJoinContext();
+            context.getTableColumns().get("app.tags").add("amount");
+            String from = " FROM app.orders o " + join + " app.tags t ON o.id = t.order_id";
+            LineageResult projected = LineSql.parse("SELECT amount, t.code AS hidden" + from,
+                    SqlDialect.STARROCKS, context);
+            assertEquals(list("app.orders", "app.tags"), projected.getInputTables().stream()
+                    .map(StarRocksDialectParserTest::tableName).collect(Collectors.toList()));
+            assertColumnLineage(list("amount <- app.orders.amount"), projected);
+            assertEquals(list("hidden"), projected.getUnresolvedColumns().stream()
+                    .map(column -> column.getTarget().getName()).collect(Collectors.toList()));
+            assertEquals(list("JOIN_ON:app.orders.id", "JOIN_ON:app.tags.order_id"), projected.getColumnUsages()
+                    .stream().map(usage -> usage.getType() + ":" + columnName(usage.getColumn()))
+                    .collect(Collectors.toList()));
+
+            String derived = "WITH stage AS (SELECT id, amount FROM app.orders), "
+                    + "filtered AS (SELECT * FROM stage s " + join + " app.tags t ON s.id = t.order_id) "
+                    + "SELECT id, amount FROM filtered";
+            LineageResult wildcard = LineSql.parse(derived, SqlDialect.STARROCKS, context);
+            assertColumnLineage(list("id <- app.orders.id", "amount <- app.orders.amount"), wildcard);
+
+            context.getTableColumns().get("app.tags").add("id");
+            LineageResult using = LineSql.parse("SELECT id, amount FROM app.orders o " + join
+                    + " app.tags t USING (id)", SqlDialect.STARROCKS, context);
+            assertColumnLineage(list("id <- app.orders.id", "amount <- app.orders.amount"), using);
+            assertEquals(list("JOIN_ON:app.orders.id", "JOIN_ON:app.tags.id"), using.getColumnUsages()
+                    .stream().map(usage -> usage.getType() + ":" + columnName(usage.getColumn()))
+                    .collect(Collectors.toList()));
+        }
+    }
+
     private static ParseContext physicalJoinContext() {
         ParseContext context = new ParseContext();
         context.getTableColumns().put("app.orders", new HashSet<>(Arrays.asList("id", "amount")));
