@@ -31,9 +31,17 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.ServiceLoader;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 public class DefaultSqlLineageParser implements SqlLineageParser {
+    private static final Pattern SHARED_TRANSACTION_CONTROL = Pattern.compile(
+            "^(?:START\\s+TRANSACTION|BEGIN(?:\\s+(?:WORK|TRANSACTION))?"
+                    + "|(?:COMMIT|ROLLBACK)(?:\\s+(?:WORK|TRANSACTION))?(?:\\s+AND\\s+(?:NO\\s+)?CHAIN)?"
+                    + "|(?:(?:RELEASE\\s+)?SAVEPOINT|ROLLBACK\\s+TO(?:\\s+SAVEPOINT)?)\\s+[\\p{L}_][\\p{L}\\p{N}_$]*"
+                    + ")\\s*;?$", Pattern.CASE_INSENSITIVE);
+
+
     private final Map<SqlDialect, DialectParser> parsers = new EnumMap<>(SqlDialect.class);
     private final DialectDetector dialectDetector;
     private final StatementSplitter statementSplitter;
@@ -96,7 +104,9 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
                 }
             }
 
-            LineageResult recovered = (statements.size() == 1 || isExplainStatement(statement))
+            boolean transactionControl = canRecoverSpark(options, candidate, result)
+                    && SHARED_TRANSACTION_CONTROL.matcher(SqlTextNormalizer.normalize(statement).trim()).matches();
+            LineageResult recovered = (statements.size() == 1 || transactionControl || isExplainStatement(statement))
                     ? recoverDetectedAlternative(statement, options, context, candidate, result) : null;
             if (recovered != null) {
                 results.add(recovered);
@@ -337,8 +347,8 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
                 if (tablePrivilege) {
                     break;
                 }
-                if (!normalized.matches("(?is)^(?:(?:START\\s+TRANSACTION|BEGIN|COMMIT|ROLLBACK)\\s*;?"
-                        + "|(?:EXECUTE|DEALLOCATE|DROP\\s+USER|SET\\s+ROLE|KILL)\\b.*)$")
+                if ((!SHARED_TRANSACTION_CONTROL.matcher(normalized).matches()
+                        && !normalized.matches("(?is)^(?:EXECUTE|DEALLOCATE|DROP\\s+USER|SET\\s+ROLE|KILL)\\b.*$"))
                         || !common.getInputTables().isEmpty() || !common.getOutputTables().isEmpty()
                         || !common.getColumnLineage().isEmpty() || !common.getColumnUsages().isEmpty()) {
                     return null;

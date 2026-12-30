@@ -42,6 +42,31 @@ public class SqlManagementIntegrationTest {
     }
 
     @Test
+    public void retainsSharedTransactionControlsWithoutGuessingAnExecutionDialect() {
+        for (String sql : new String[]{"BEGIN TRANSACTION", "COMMIT AND CHAIN", "ROLLBACK WORK AND NO CHAIN",
+                "SAVEPOINT sp_orders", "ROLLBACK TO SAVEPOINT sp_orders", "RELEASE SAVEPOINT sp_orders"}) {
+            LineageResult result = LineSql.parse(sql);
+            noErrors(result);
+            assertEquals(sql, StatementType.CONTROL, result.getStatementType());
+            assertEquals(sql, SqlDialect.UNKNOWN, result.getDialect());
+            assertTrue(sql, result.getInputTables().isEmpty());
+            assertTrue(sql, result.getOutputTables().isEmpty());
+            assertTrue(sql, result.getColumnUsages().isEmpty());
+            assertTrue(sql, result.getDiagnostics().stream().anyMatch(d ->
+                    "DIALECT_AMBIGUOUS_SHARED_LINEAGE".equals(d.getCode())));
+        }
+        List<LineageResult> script = LineSql.parseScript("BEGIN TRANSACTION; SAVEPOINT sp_orders; "
+                + "SELECT id FROM app.orders; ROLLBACK TO SAVEPOINT sp_orders; COMMIT AND CHAIN;");
+        assertEquals(Arrays.asList(StatementType.CONTROL, StatementType.CONTROL, StatementType.SELECT,
+                StatementType.CONTROL, StatementType.CONTROL), script.stream()
+                .map(LineageResult::getStatementType).collect(java.util.stream.Collectors.toList()));
+        for (LineageResult statement : script) {
+            noErrors(statement);
+        }
+        assertEquals(Collections.singletonList(new TableRef(null, "app", "orders")), script.get(2).getInputTables());
+    }
+
+    @Test
     public void extractsRefreshTableWithoutTreatingItAsAWrite() {
         for (String sql : new String[]{"REFRESH TABLE cat.db.orders", "REFRESH EXTERNAL TABLE cat.db.orders", "REFRESH EXTERNAL TABLE cat.db.orders PARTITION ('dt=2026-11-19')"}) {
             LineageResult result = LineSql.parse(sql);
