@@ -299,6 +299,21 @@ public class LineSqlAutoDetectionIntegrationTest {
     }
 
     @Test
+    public void detectsSqlServerCreateOrAlterWithoutABatchSeparator() {
+        String procedure = "CREATE OR ALTER PROC dbo.refresh_orders AS BEGIN SELECT id FROM dbo.orders; END";
+        assertDialect(SqlDialect.SQLSERVER, procedure);
+        List<LineageResult> script = LineSql.parseScript("-- deploy the routine\n" + procedure);
+        assertEquals(1, script.size());
+        assertEquals(SqlDialect.SQLSERVER, script.get(0).getDialect());
+        assertEquals(StatementType.CREATE_ROUTINE, script.get(0).getStatementType());
+        assertEquals(Collections.singletonList(new TableRef(null, "dbo", "orders")), script.get(0).getInputTables());
+        assertDialect(SqlDialect.SQLSERVER,
+                "CREATE OR ALTER FUNCTION dbo.constant_value() RETURNS int AS BEGIN RETURN 1; END");
+        assertDialect(SqlDialect.SQLSERVER, "CREATE OR ALTER TRIGGER dbo.orders_after_insert "
+                + "ON dbo.orders AFTER INSERT AS BEGIN SET NOCOUNT ON; END");
+    }
+
+    @Test
     public void detectsSqlServerTableAndQueryHints() {
         String script = "SELECT o.id FROM dbo.orders AS o WITH (UPDLOCK, READPAST, ROWLOCK) WHERE o.status = 1;"
                 + " SELECT o.id FROM dbo.orders AS o WHERE o.status = 1 OPTION (RECOMPILE, MAXDOP 2);";

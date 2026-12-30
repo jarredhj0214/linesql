@@ -35,6 +35,9 @@ public class SimpleStatementSplitter implements StatementSplitter {
             Pattern.CASE_INSENSITIVE);
     private static final Pattern MYSQL_BEGIN = Pattern.compile("\\bBEGIN\\b", Pattern.CASE_INSENSITIVE);
 
+    private static final Pattern SQL_SERVER_CREATE_OR_ALTER_ROUTINE = Pattern.compile(
+            "^\\s*CREATE\\s+OR\\s+ALTER\\s+(?:PROC(?:EDURE)?|FUNCTION|TRIGGER)\\b", Pattern.CASE_INSENSITIVE);
+
     private static final Pattern SQL_SERVER_ROUTINE = Pattern.compile(
             "^\\s*(?:CREATE\\s+(?:OR\\s+ALTER\\s+)?(?:PROC(?:EDURE)?|FUNCTION|TRIGGER)"
                     + "|ALTER\\s+(?:PROC(?:EDURE)?|FUNCTION))\\b", Pattern.CASE_INSENSITIVE);
@@ -95,7 +98,14 @@ public class SimpleStatementSplitter implements StatementSplitter {
         return splitWithDelimiters(script, dialect).statements;
     }
 
+    static boolean startsSqlServerCreateOrAlterRoutine(String sql) {
+        return SQL_SERVER_CREATE_OR_ALTER_ROUTINE.matcher(sql).find();
+    }
+
     ScriptStatements splitDetectedSqlServerBatches(String script) {
+        if (startsSqlServerCreateOrAlterRoutine(stripComments(script, true))) {
+            return splitWithDelimiters(script, SqlDialect.SQLSERVER);
+        }
         if (containsSqlServerGo(script)) {
             ScriptStatements batches = splitWithDelimiters(script, SqlDialect.SQLSERVER);
             if (batches.sqlServerGo) {
