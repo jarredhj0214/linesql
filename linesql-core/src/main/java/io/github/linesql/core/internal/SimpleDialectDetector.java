@@ -604,6 +604,14 @@ public class SimpleDialectDetector implements DialectDetector {
             "(?:^|;)\\s*insert\\s+into\\s+blackhole\\s*\\(\\s*\\)");
     private static final Pattern STARROCKS_ASSERT_ROWS = Pattern.compile(
             "\\b(?:from|join)\\s+assert_rows\\s*\\(\\s*(?:select|with)\\b");
+    private static final String STARROCKS_ARRAY_ELEMENT =
+            "(?:" + SINGLE_QUOTED_STRING + "|[+-]?\\d+(?:\\.\\d+)?|true|false|null)";
+    private static final Pattern STARROCKS_BARE_ARRAY_LITERAL_OR_QUOTE = Pattern.compile(
+            "((?:\\bselect\\s+|[,=(]\\s*)\\[\\s*" + STARROCKS_ARRAY_ELEMENT
+                    + "(?:\\s*,\\s*" + STARROCKS_ARRAY_ELEMENT + ")+\\s*\\])|"
+                    + SINGLE_QUOTED_STRING + "|" + QUOTED_IDENTIFIER.pattern());
+    private static final Pattern STARROCKS_UNNEST_JOIN = Pattern.compile(
+            "\\b(?:from|join)\\s+(?:lateral\\s+)?unnest\\s*\\(");
     private static final Pattern STARROCKS_BRACKET_JOIN_HINT = Pattern.compile(
             "\\bjoin\\s+\\[\\s*(?:broadcast|shuffle|bucket|colocate)\\s*\\]\\s+"
                     + "(?:" + SQL_IDENTIFIER + "\\s*\\.\\s*" + SQL_IDENTIFIER
@@ -1217,6 +1225,9 @@ public class SimpleDialectDetector implements DialectDetector {
                 QUOTED_IDENTIFIER.matcher(relationSyntax).replaceAll("quoted_identifier")).find())
                 || (relationSyntax.indexOf('[') >= 0 && STARROCKS_BRACKET_JOIN_HINT.matcher(relationSyntax).find())) {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.99, "StarRocks index or bracketed join hint syntax"));
+        } else if (relationSyntax.indexOf('[') >= 0 && STARROCKS_UNNEST_JOIN.matcher(unquotedSyntax).find()
+                && containsSignatureOutsideQuotes(STARROCKS_BARE_ARRAY_LITERAL_OR_QUOTE, normalized)) {
+            candidates.add(candidate(SqlDialect.STARROCKS, 0.99, "StarRocks bare array literal with UNNEST"));
         } else if (STARROCKS_JOIN.matcher(unquotedSyntax).find()
                 || (!sparkAsofJoin && STARROCKS_ASOF_ON.matcher(unquotedSyntax).find())) {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.98, "StarRocks ASOF or directional semi/anti join"));

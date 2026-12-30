@@ -887,6 +887,24 @@ public class LineSqlAutoDetectionIntegrationTest {
     }
 
     @Test
+    public void detectsStarRocksBareArraysWithUnnestAndSharedJsonFunctions() {
+        LineageResult result = LineSql.parse("WITH dimensions AS (SELECT ['a', 'b'] AS tags) "
+                + "SELECT u.tag, JSON_QUERY(e.payload, '$.data') AS detail FROM app.events e "
+                + "CROSS JOIN dimensions d CROSS JOIN UNNEST(d.tags) u(tag)");
+
+        assertEquals(SqlDialect.STARROCKS, result.getDialect());
+        assertEquals(StatementType.SELECT, result.getStatementType());
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertTrue(result.getColumnLineage().get(0).getSources().isEmpty());
+        assertEquals("events", result.getColumnLineage().get(1).getSources().get(0).getTable().getName());
+        assertEquals("payload", result.getColumnLineage().get(1).getSources().get(0).getName());
+
+        assertDialect(SqlDialect.FLINK, "SELECT '[1, 2]' AS note, JSON_QUERY(e.payload, '$.data') "
+                + "FROM app.events e CROSS JOIN UNNEST(e.tags) u(tag)");
+        assertDialect(SqlDialect.SQLSERVER, "SELECT e.[1, 2] FROM dbo.events e");
+    }
+
+    @Test
     public void detectsStarRocksBracketedJoinHintWithAliasedCteOrTable() {
         LineageResult cte = LineSql.parse("WITH recent AS (SELECT order_id FROM app.tags) "
                 + "SELECT r.order_id FROM app.orders o JOIN [BROADCAST] recent r ON o.id = r.order_id");
