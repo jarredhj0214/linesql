@@ -706,6 +706,34 @@ public class StarRocksDialectParserTest {
     }
 
     @Test
+    public void distinguishesUpdateAssignmentSourcesInAJoinedScope() {
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("sales.current_orders", new LinkedHashSet<>(list("id", "amount")));
+        context.getTableColumns().put("sales.incoming", new LinkedHashSet<>(list("order_id", "price", "fee")));
+        String input = " FROM sales.incoming WHERE current_orders.id = incoming.order_id";
+        String update = "UPDATE sales.current_orders SET amount = incoming.price + fee" + input;
+        LineageResult unique = parser.parse(update, ParseOptions.defaults(), context);
+        assertColumnLineage(list("sales.current_orders.amount <- sales.incoming.price, sales.incoming.fee"), unique);
+        assertEquals(ColumnSourceStatus.RESOLVED, unique.getColumnLineage().get(0).getSourceStatus());
+
+        context.getTableColumns().get("sales.current_orders").add("fee");
+        LineageResult ambiguous = parser.parse(update, ParseOptions.defaults(), context);
+        assertColumnLineage(list("sales.current_orders.amount <- sales.incoming.price"), ambiguous);
+        assertEquals(ColumnSourceStatus.PARTIAL, ambiguous.getColumnLineage().get(0).getSourceStatus());
+        assertTrue(ambiguous.getDiagnostics().stream().anyMatch(d -> d.getCode().equals("COLUMN_LINEAGE_PARTIAL")));
+
+        context.getTableColumns().remove("sales.current_orders");
+        LineageResult unknown = parser.parse("UPDATE sales.current_orders SET amount = fee" + input,
+                ParseOptions.defaults(), context);
+        assertEquals(ColumnSourceStatus.UNRESOLVED, unknown.getColumnLineage().get(0).getSourceStatus());
+        assertTrue(unknown.getColumnLineage().get(0).getSources().isEmpty());
+
+        LineageResult constant = parser.parse("UPDATE sales.current_orders SET amount = 0" + input,
+                ParseOptions.defaults(), context);
+        assertEquals(ColumnSourceStatus.SOURCE_FREE, constant.getColumnLineage().get(0).getSourceStatus());
+    }
+
+    @Test
     public void scriptKeepsKnownRelationsAfterCreateIfNotExists() {
         List<LineageResult> results = LineSql.parseScript(
                 "CREATE TABLE sales.t (id INT, price INT) DUPLICATE KEY(id);"
