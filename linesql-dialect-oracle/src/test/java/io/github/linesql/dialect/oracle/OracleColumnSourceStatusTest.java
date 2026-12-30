@@ -22,6 +22,39 @@ public class OracleColumnSourceStatusTest {
     private static final String CTE = "WITH stage(marker, unresolved_value, amount, source_id) AS (" + PROJECTION + ") ";
 
     @Test
+    public void resolvesPatternVariablesInMatchRecognizeMeasures() {
+        String pattern = " MATCH_RECOGNIZE (PARTITION BY user_id ORDER BY event_time "
+                + "MEASURES FIRST(A.id) AS first_id, LAST(B.id) AS last_id "
+                + "PATTERN (A B) DEFINE A AS A.kind = 'first', B AS B.kind = 'last') m";
+        String[] inputs = {
+            "SELECT m.first_id, m.last_id FROM app.events" + pattern,
+            "SELECT m.first_id, m.last_id FROM app.users u JOIN app.events" + pattern + " ON u.id = m.first_id"
+        };
+        for (String sql : inputs) {
+            LineageResult result = LineSql.parse(sql, SqlDialect.ORACLE);
+            assertEquals(Arrays.asList("first_id", "last_id"), result.getColumnLineage().stream()
+                    .map(output -> output.getTarget().getName()).collect(Collectors.toList()));
+            for (ColumnLineage output : result.getColumnLineage()) {
+                assertEquals(ColumnSourceStatus.RESOLVED, output.getSourceStatus());
+                assertEquals("id", output.getSources().get(0).getName());
+                assertEquals(new TableRef(null, "app", "events"), output.getSources().get(0).getTable());
+            }
+        }
+    }
+
+    @Test
+    public void preservesIncompleteAndSourceFreeMatchRecognizeMeasuresThroughACte() {
+        String sql = "WITH input_rows AS (SELECT id, kind, event_time FROM app.orders) "
+                + "SELECT m.total, m.marker FROM input_rows "
+                + "MATCH_RECOGNIZE (ORDER BY event_time "
+                + "MEASURES FIRST(A.id) + LAST(B.missing) AS total, 7 AS marker "
+                + "PATTERN (A B) DEFINE A AS A.kind = 'first', B AS B.kind = 'last') m";
+        LineageResult result = parse(sql);
+        assertColumn(result, "total", ColumnSourceStatus.PARTIAL, "id");
+        assertColumn(result, "marker", ColumnSourceStatus.SOURCE_FREE);
+    }
+
+    @Test
     public void distinguishesSourceFreeUnresolvedPartialAndResolvedOutputs() {
         LineageResult result = parse(PROJECTION);
         assertColumn(result, "flag", ColumnSourceStatus.SOURCE_FREE);
