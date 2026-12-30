@@ -3072,7 +3072,8 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         }
         finalizeResult();
         finalizeResult();
-        context.getTemporaryRelations().put(relationKey(table), copyResult(result));
+        Set<List<String>> excluded = insertTargetColumns.isEmpty() ? commonStarExclusions() : Collections.emptySet();
+        context.getTemporaryRelations().put(relationKey(table), copyResult(result, excluded));
     }
 
     private void unregisterTemporaryRelation(SqlBaseParser.IdentifierReferenceContext identifier) {
@@ -3103,6 +3104,10 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             columns.put("*", singletonColumnRef(relation.getInputTables().get(0), "*"));
         }
         derivedColumnLineage.put(relationName, columns);
+        Set<List<String>> excluded = temporaryViewExclusions(relation);
+        if (columns.containsKey("*") && !excluded.isEmpty()) {
+            derivedStarExclusions.put(columns, excluded);
+        }
         for (TableRef table : relation.getInputTables()) {
             addInputTable(table, false);
         }
@@ -3121,8 +3126,17 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         return null;
     }
 
+    private static Set<List<String>> temporaryViewExclusions(LineageResult source) {
+        return source instanceof TemporaryViewLineage
+                ? ((TemporaryViewLineage) source).starExclusions : Collections.emptySet();
+    }
+
     private static LineageResult copyResult(LineageResult source) {
-        LineageResult copy = new LineageResult();
+        return copyResult(source, temporaryViewExclusions(source));
+    }
+
+    private static LineageResult copyResult(LineageResult source, Set<List<String>> starExclusions) {
+        LineageResult copy = starExclusions.isEmpty() ? new LineageResult() : new TemporaryViewLineage(starExclusions);
         copy.setDialect(source.getDialect());
         copy.setDialectConfidence(source.getDialectConfidence());
         copy.setStatementType(source.getStatementType());
@@ -4968,6 +4982,14 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         private LateralViewOutput(String name, List<SourceColumn> sources) {
             this.name = name;
             this.sources = sources;
+        }
+    }
+
+    private static final class TemporaryViewLineage extends LineageResult {
+        private final Set<List<String>> starExclusions;
+
+        private TemporaryViewLineage(Set<List<String>> starExclusions) {
+            this.starExclusions = Collections.unmodifiableSet(new LinkedHashSet<>(starExclusions));
         }
     }
 
