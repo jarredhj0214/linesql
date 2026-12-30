@@ -3312,6 +3312,39 @@ public class LineSqlAutoDetectionIntegrationTest {
         assertDialect(SqlDialect.POSTGRESQL, "CREATE TYPE app.priority AS ENUM ('low', 'high')");
     }
 
+    @Test
+    public void keepsSqlServerTryCatchBodiesTogetherWithoutSwallowingFollowingStatements() {
+        String block = "BEGIN TRY SELECT 'END CATCH;'; SELECT 3; END TRY "
+                + "BEGIN CATCH SELECT 'BEGIN TRY;'; THROW; END CATCH";
+        for (List<LineageResult> script : java.util.Arrays.asList(
+                LineSql.parseScript(block + "; SELECT 4;"),
+                LineSql.parseScript(block + "; SELECT 4;", SqlDialect.SQLSERVER))) {
+            assertEquals(2, script.size());
+            assertEquals(SqlDialect.SQLSERVER, script.get(0).getDialect());
+            assertEquals(StatementType.CONTROL, script.get(0).getStatementType());
+            assertTrue(script.get(0).getDiagnostics().stream()
+                    .noneMatch(diagnostic -> diagnostic.getSeverity().name().equals("ERROR")));
+            assertEquals(StatementType.SELECT, script.get(1).getStatementType());
+        }
+        List<LineageResult> mixed = LineSql.parseScript("SELECT 0; " + block + "; SELECT 4;");
+        assertEquals(3, mixed.size());
+        assertEquals(SqlDialect.SQLSERVER, mixed.get(1).getDialect());
+        assertEquals(StatementType.CONTROL, mixed.get(1).getStatementType());
+
+        String nested = "BEGIN /* pattern boundary */ TRY " + block + "; SELECT 5; END TRY "
+                + "BEGIN CATCH SELECT 6; END CATCH";
+        List<LineageResult> batches = LineSql.parseScript(nested + "\nGO\nSELECT 7;");
+        assertEquals(2, batches.size());
+        assertEquals(SqlDialect.SQLSERVER, batches.get(0).getDialect());
+        assertEquals(StatementType.CONTROL, batches.get(0).getStatementType());
+        assertTrue(batches.get(0).getDiagnostics().stream()
+                .noneMatch(diagnostic -> diagnostic.getSeverity().name().equals("ERROR")));
+
+        List<LineageResult> quoted = LineSql.parseScript("SELECT 'BEGIN TRY; END CATCH' AS note; SELECT 8;");
+        assertEquals(2, quoted.size());
+        assertEquals(SqlDialect.SPARK, quoted.get(0).getDialect());
+    }
+
     private static void assertDialect(SqlDialect expected, String sql) {
         LineageResult result = LineSql.parse(sql);
 
