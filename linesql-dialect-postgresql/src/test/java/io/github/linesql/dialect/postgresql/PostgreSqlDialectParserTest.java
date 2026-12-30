@@ -3,6 +3,7 @@ package io.github.linesql.dialect.postgresql;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.linesql.core.LineSql;
+import io.github.linesql.core.model.ColumnRef;
 import io.github.linesql.core.model.ColumnSourceStatus;
 import io.github.linesql.core.model.ColumnLineage;
 import io.github.linesql.core.model.LineageResult;
@@ -35,6 +36,34 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 public class PostgreSqlDialectParserTest {
+
+    @Test
+    public void bindsPostgresMergeInsertValuesToTheOrderedTargetPrefix() {
+        String sql = "MERGE INTO reports.orders t USING stage.events s ON t.order_key = s.event_id "
+                + "WHEN NOT MATCHED THEN INSERT VALUES (s.event_id, s.amount + s.tax)";
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("reports.orders",
+                new LinkedHashSet<>(Arrays.asList("order_key", "total_amount", "marker")));
+
+        List<ColumnLineage> output = LineSql.parse(sql, SqlDialect.POSTGRESQL, context).getColumnLineage();
+        assertEquals(Arrays.asList("order_key", "total_amount"), output.stream()
+                .map(column -> column.getTarget().getName()).collect(Collectors.toList()));
+        assertEquals(Arrays.asList("amount", "tax"), output.get(1).getSources().stream()
+                .map(ColumnRef::getName).collect(Collectors.toList()));
+        assertEquals("*", LineSql.parse(sql, SqlDialect.POSTGRESQL).getColumnLineage().get(0).getTarget().getName());
+
+        String returning = "WITH merged AS (" + sql + " RETURNING total_amount) SELECT total_amount FROM merged";
+        List<ColumnLineage> returned = LineSql.parse(returning, SqlDialect.POSTGRESQL, context).getColumnLineage();
+        assertEquals("total_amount", returned.get(0).getTarget().getName());
+        assertEquals(Arrays.asList("amount", "tax"), returned.get(0).getSources().stream()
+                .map(ColumnRef::getName).collect(Collectors.toList()));
+
+        context.getTableColumns().put("reports.orders", new LinkedHashSet<>(Arrays.asList("order_key")));
+        assertEquals("*", LineSql.parse(sql, SqlDialect.POSTGRESQL, context).getColumnLineage().get(0).getTarget().getName());
+
+        context.getTableColumns().put("reports.orders", new HashSet<>(Arrays.asList("order_key", "total_amount")));
+        assertEquals("*", LineSql.parse(sql, SqlDialect.POSTGRESQL, context).getColumnLineage().get(0).getTarget().getName());
+    }
 
     @Test
     public void bindsPostgresWildcardAliasesOnlyWithOrderedInputColumns() {
