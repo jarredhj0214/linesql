@@ -4,6 +4,7 @@ import io.github.linesql.core.facade.SqlLineageParser;
 import io.github.linesql.core.model.ColumnLineage;
 import io.github.linesql.core.model.ColumnRef;
 import io.github.linesql.core.model.ColumnSourceStatus;
+import io.github.linesql.core.model.ColumnSources;
 import io.github.linesql.core.model.ColumnUsage;
 import io.github.linesql.core.model.Diagnostic;
 import io.github.linesql.core.model.DiagnosticSeverity;
@@ -532,16 +533,20 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
                 continue;
             }
             ColumnLineage column = output.getValue().get(0);
-            ColumnSourceStatus status = column.getSourceStatus();
-            boolean sourceFree = status == ColumnSourceStatus.SOURCE_FREE && column.getSources().isEmpty();
-            boolean resolved = status == ColumnSourceStatus.RESOLVED && !column.getSources().isEmpty()
-                    && column.getSources().stream().allMatch(source -> source.getTable() != null
-                            && sharedTables.contains(source.getTable()) && !"*".equals(source.getName()));
-            if ((sourceFree || resolved) && indexed.stream().allMatch(candidate ->
-                    agreesOnReadColumn(column, candidate.get(output.getKey())))) {
-                ColumnLineage consensus = LineageModelUtils.columnLineage(column.getTarget(), column.getSources(), null);
-                consensus.setSourceStatus(status);
-                agreed.add(consensus);
+            List<ColumnLineage> peers = new ArrayList<>();
+            for (Map<String, List<ColumnLineage>> candidate : indexed) {
+                List<ColumnLineage> matches = candidate.get(output.getKey());
+                if (matches == null || matches.size() != 1
+                        || !sameColumnRef(matches.get(0).getTarget(), column.getTarget())) {
+                    break;
+                }
+                peers.add(matches.get(0));
+            }
+            if (peers.size() == indexed.size()) {
+                ColumnLineage consensus = commonReadColumn(column, peers, sharedTables);
+                if (consensus != null) {
+                    agreed.add(consensus);
+                }
             }
         }
         return agreed;
@@ -562,15 +567,30 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
         return columns;
     }
 
-    private static boolean agreesOnReadColumn(ColumnLineage reference, List<ColumnLineage> matches) {
-        if (matches == null || matches.size() != 1) {
-            return false;
+    private static ColumnLineage commonReadColumn(ColumnLineage column, List<ColumnLineage> peers,
+                                                  List<TableRef> sharedTables) {
+        if (peers.stream().allMatch(peer -> peer.getSourceStatus() == ColumnSourceStatus.SOURCE_FREE
+                && peer.getSources().isEmpty())) {
+            return LineageModelUtils.columnLineage(column.getTarget(), ColumnSources.complete(Collections.emptyList()), null);
         }
-        ColumnLineage candidate = matches.get(0);
-        return candidate.getSourceStatus() == reference.getSourceStatus()
-                && sameColumnRef(candidate.getTarget(), reference.getTarget())
-                && sameSourceSet(candidate.getSources(), reference.getSources())
-                && sameSourceSet(reference.getSources(), candidate.getSources());
+        if (peers.stream().anyMatch(peer -> peer.getSourceStatus() != ColumnSourceStatus.RESOLVED
+                && peer.getSourceStatus() != ColumnSourceStatus.PARTIAL)) {
+            return null;
+        }
+        List<ColumnRef> sharedSources = column.getSources().stream()
+                .filter(source -> source.getTable() != null && sharedTables.contains(source.getTable())
+                        && source.getName() != null && !"*".equals(source.getName()))
+                .filter(source -> peers.stream().allMatch(peer -> peer.getSources().stream()
+                        .anyMatch(other -> sameColumnRef(source, other))))
+                .collect(Collectors.toList());
+        if (sharedSources.isEmpty()) {
+            return null;
+        }
+        boolean complete = peers.stream().allMatch(peer -> peer.getSourceStatus() == ColumnSourceStatus.RESOLVED
+                && sameSourceSet(peer.getSources(), sharedSources));
+        ColumnLineage consensus = LineageModelUtils.columnLineage(column.getTarget(), sharedSources, null);
+        consensus.setSourceStatus(complete ? ColumnSourceStatus.RESOLVED : ColumnSourceStatus.PARTIAL);
+        return consensus;
     }
 
     private static boolean sameSourceSet(List<ColumnRef> left, List<ColumnRef> right) {
