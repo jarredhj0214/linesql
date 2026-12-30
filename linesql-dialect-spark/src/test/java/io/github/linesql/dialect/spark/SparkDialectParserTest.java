@@ -474,6 +474,32 @@ public class SparkDialectParserTest {
     }
 
     @Test
+    public void preservesSparkStarExclusionsAcrossTemporaryViewStatements() {
+        List<LineageResult> script = LineSql.parseScript(
+                "CREATE TEMPORARY VIEW sanitized AS SELECT * EXCEPT (email, address.zip) FROM app.users; "
+                        + "SELECT s.email, s.address.zip AS outer_zip, s.address.city AS city, "
+                        + "s.`address.zip` AS literal_zip FROM sanitized s; "
+                        + "CREATE OR REPLACE TEMPORARY VIEW sanitized AS SELECT email, id FROM app.users; "
+                        + "SELECT email FROM sanitized;", SqlDialect.SPARK);
+
+        assertEquals(4, script.size());
+        LineageResult filtered = script.get(1);
+        for (String name : Arrays.asList("email", "outer_zip")) {
+            ColumnLineage removed = java.util.stream.Stream.concat(filtered.getColumnLineage().stream(),
+                    filtered.getUnresolvedColumns().stream()).filter(c -> c.getTarget().getName().equals(name))
+                    .findFirst().get();
+            assertEquals(ColumnSourceStatus.UNRESOLVED, removed.getSourceStatus());
+            assertTrue(removed.getSources().isEmpty());
+        }
+        assertEquals(Arrays.asList("app.users.address.city", "app.users.address.zip"),
+                filtered.getColumnLineage().stream().flatMap(column -> column.getSources().stream())
+                        .map(SparkDialectParserTest::columnName).collect(Collectors.toList()));
+        ColumnLineage restored = script.get(3).getColumnLineage().get(0);
+        assertEquals(ColumnSourceStatus.RESOLVED, restored.getSourceStatus());
+        assertEquals("app.users.email", columnName(restored.getSources().get(0)));
+    }
+
+    @Test
     public void bindsWildcardToExplicitDerivedAliasesInSchemaOrder() {
         ParseContext context = new ParseContext();
         context.getTableColumns().put("app.orders", new LinkedHashSet<>(Arrays.asList("order_id", "amount")));
