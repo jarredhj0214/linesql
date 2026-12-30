@@ -45,6 +45,8 @@ Each grammar domain should be evaluated across these lineage outputs:
 | Column usage | Clause-level columns used in `WHERE`, `JOIN`, `GROUP_BY`, `HAVING`, `ORDER_BY`, and DML predicates. |
 | Degradation | Partial result and diagnostics when syntax or lineage is incomplete. |
 
+In automatic mode, an ambiguous read can retain an individual output column when each accepted parser reports a unique output name and agrees on the complete source set. The result keeps the unknown dialect and the ambiguity error. For a shared multi-object `DROP TABLE` or `DROP VIEW`, agreeing parsers preserve all named targets in the static result.
+
 ## Grammar Domains
 
 These domains are the shared planning vocabulary across dialects.
@@ -137,6 +139,8 @@ Ordered schemas also let Spark expand set-operation wildcards and bind branch an
 
 For a bare column in a mixed join, Spark uses complete physical schemas and known derived projections to find the sole owner. Resolved, source-free, partial, and unresolved states carry through that lookup.
 
+Spark tracks top-level `* EXCEPT (...)` exclusions through CTE and derived-table references, including passthrough wildcards. An explicit projection can reintroduce a removed name.
+
 Spark resolves projected columns and wildcards against the left output of semi and anti joins. Join predicate usages retain sources from both sides. [Spark JOIN reference](https://spark.apache.org/docs/3.5.6/sql-ref-syntax-qry-select-join.html)
 
 Spark analyzes recursive UNION ALL outputs by position and resolves correlated scalar projections. Literal SQL stored in a STRING session variable can be expanded by EXECUTE IMMEDIATE.
@@ -172,6 +176,8 @@ MySQL routine cursor controls are accepted; `DECLARE CURSOR FOR SELECT` preserve
 MySQL `VALUES ROW(...)` resolves default and explicit output names, scalar subqueries across rows, and sorting by output alias.
 
 MySQL resolves recursive CTE column dependencies and preserves directional `JOIN USING` keys in queries and DML. Literal prepared queries and writes retain physical table and column dependencies in MySQL and OceanBase MySQL mode.
+
+Automatic detection recognizes MySQL-compatible insert modifiers, scheduled events, explicit storage engines and key partitioning, top-level `DELETE ... LIMIT`, and `LOAD DATA ... INFILE`. Spark and Hive use `LOAD DATA ... INPATH`.
 
 MySQL projection lineage distinguishes source-free expressions, unresolved outputs, and partial lineage. Named CTE outputs and positional INSERT mappings retain these states. Standalone wildcard results retain their aggregate output shape. Scalar subqueries preserve incomplete source status and any known physical sources in the enclosing projection. Complete physical schemas and known derived projections disambiguate bare names in joins when exactly one input owns the column. Duplicate names and incomplete input shapes keep the source unresolved.
 
@@ -252,6 +258,8 @@ Track syntax acceptance, table and column lineage, and clause usage independentl
 StarRocks tracks local `ORDER BY` in `ARRAY_AGG` and `GROUP_CONCAT`, and supports positional `UNNEST` outputs from multiple arrays.
 
 StarRocks preserves configured catalog and schema through session switches, nested and recursive queries, and scalar projections. Prepared SELECT statements preserve the dependencies of their literal or direct query. Native temporary partition syntax identifies StarRocks for reads, writes and maintenance.
+
+StarRocks resolves `UPDATE ... FROM` assignments and `UPDATE ... FROM` or `DELETE ... USING` predicates against the target and source scope. Complete schemas and explicit derived projections can establish unique ownership. Qualified operands can retain their source when another operand is unresolved. Fields removed by `* EXCLUDE (...)` remain excluded through derived scopes unless an explicit projection reintroduces them. In an asymmetric set operation, an unknown-width wildcard preserves proven left-hand sources with partial status. Ordered schemas allow the right-hand source to bind by position. Scalar subqueries preserve known sources and incomplete dependencies for both named and unnamed value expressions. A scalar literal remains source-free.
 
 #### StarRocks 4.1.4 execution matrix
 
@@ -414,6 +422,8 @@ Oracle `JSON_TABLE` and `XMLTABLE` trace generated columns to the input expressi
 
 Oracle recursive SEARCH and CYCLE columns retain their key dependencies. Vector types, exact and approximate searches, serializers, HNSW and IVF indexes, and SQL/JSON aggregates are covered by corpus cases.
 
+Automatic detection preserves Oracle package definitions and anonymous PL/SQL blocks with distinct procedural syntax. The Oracle splitter keeps statements inside a block together for static lineage extraction.
+
 ### SQL Server
 
 SQL Server projection lineage distinguishes source-free expressions, unresolved columns, and partial sources. Known edges and the source status carry through named CTE outputs, scalar subqueries, set operations, and explicit INSERT projections. Complete physical schemas and known derived projections resolve exact names in joins with a single owner. Case-only matches and case variants in competing inputs remain unresolved when the database identifier collation is unknown.
@@ -447,6 +457,8 @@ SQL Server relation coverage includes regular table references, derived tables, 
 SQL Server `OPENJSON` and `STRING_SPLIT` trace generated columns to input expressions. `TABLESAMPLE` preserves source aliases and join dependencies.
 
 SQL Server preserves scalar-subquery scope and recursive CTE member dependencies. Native vector searches, generated embeddings and chunk columns, and DiskANN index inputs retain their physical sources.
+
+Automatic detection preserves SQL Server `CREATE OR ALTER` routine bodies, the short `CREATE PROC` and `ALTER PROC` forms, and `ALTER FUNCTION ... RETURNS` bodies as batches. Internal semicolons stay inside the routine.
 
 ### PostgreSQL
 
