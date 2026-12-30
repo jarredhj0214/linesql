@@ -454,14 +454,18 @@ public class SimpleDialectDetector implements DialectDetector {
     private static final String SINGLE_QUOTED_STRING = "'(?:''|\\\\.|[^'\\\\])*+'";
     private static final Pattern SINGLE_QUOTED = Pattern.compile(SINGLE_QUOTED_STRING);
     private static final String POSTGRES_COPY_IDENTIFIER = "(?:" + POSTGRES_NAME + "|" + DOUBLE_QUOTED_IDENTIFIER + ")";
-    private static final String POSTGRES_PARTITION_RELATION = POSTGRES_COPY_IDENTIFIER
+    private static final String POSTGRES_QUALIFIED_NAME = POSTGRES_COPY_IDENTIFIER
             + "(?:\\s*\\.\\s*" + POSTGRES_COPY_IDENTIFIER + ")*";
     private static final Pattern POSTGRES_PARTITION_MAINTENANCE = Pattern.compile(
-            "^\\s*alter\\s+table\\s+(?:if\\s+exists\\s+)?" + POSTGRES_PARTITION_RELATION
-                    + "\\s+(?:attach\\s+partition\\s+" + POSTGRES_PARTITION_RELATION
+            "^\\s*alter\\s+table\\s+(?:if\\s+exists\\s+)?" + POSTGRES_QUALIFIED_NAME
+                    + "\\s+(?:attach\\s+partition\\s+" + POSTGRES_QUALIFIED_NAME
                     + "\\s+(?:for\\s+values\\b|default\\b)"
-                    + "|detach\\s+partition\\s+" + POSTGRES_PARTITION_RELATION
+                    + "|detach\\s+partition\\s+" + POSTGRES_QUALIFIED_NAME
                     + "(?:\\s+(?:concurrently|finalize))?\\s*;?\\s*$)");
+
+    private static final Pattern POSTGRES_VIEW_SET_SCHEMA = Pattern.compile(
+            "^\\s*alter\\s+(?:materialized\\s+)?view\\s+(?:if\\s+exists\\s+)?" + POSTGRES_QUALIFIED_NAME
+                    + "\\s+set\\s+schema\\s+" + POSTGRES_COPY_IDENTIFIER + "(?=\\s*(?:;|$))");
 
     private static final Pattern POSTGRES_COPY_COMMAND = Pattern.compile(
             "^\\s*copy\\b\\s*(?:\\(\\s*(?:select|with|table|values|insert|update|delete|merge)\\b"
@@ -1065,6 +1069,8 @@ public class SimpleDialectDetector implements DialectDetector {
             candidates.add(candidate(SqlDialect.POSTGRESQL, 0.98, "PostgreSQL temporal row OVERLAPS expression"));
         } else if (POSTGRES_ROW_LOCKING.matcher(unquotedSyntax).find()) {
             candidates.add(candidate(SqlDialect.POSTGRESQL, 0.98, "PostgreSQL query row-lock strength"));
+        } else if (unquotedSyntax.contains("schema") && POSTGRES_VIEW_SET_SCHEMA.matcher(relationSyntax).find()) {
+            candidates.add(candidate(SqlDialect.POSTGRESQL, 0.99, "PostgreSQL view schema move"));
         } else if (POSTGRES_PARTITION_MAINTENANCE.matcher(relationSyntax).find()) {
             candidates.add(candidate(SqlDialect.POSTGRESQL, 0.99, "PostgreSQL partition attachment or detachment"));
         } else if (unquotedSyntax.contains("table") && POSTGRES_TABLE_INHERITANCE.matcher(identifierPlaceholderSyntax).find()) {
