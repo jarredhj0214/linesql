@@ -1,11 +1,17 @@
 package io.github.linesql.dialect.spark;
 
 import io.github.linesql.core.model.LineageResult;
+import io.github.linesql.core.model.SqlDialect;
 import io.github.linesql.core.model.StatementType;
 import io.github.linesql.core.model.TableRef;
+import io.github.linesql.core.util.SqlTextNormalizer;
+import io.github.linesql.dialect.spark.antlr.SqlBaseLexer;
+import org.antlr.v4.runtime.CharStreams;
+import org.antlr.v4.runtime.Token;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -25,10 +31,11 @@ final class SparkPartialLineageExtractor {
     }
 
     static void extract(String sql, LineageResult result) {
-        String normalized = stripComments(sql);
+        String normalized = SqlTextNormalizer.normalize(sql, SqlDialect.SPARK);
+        BitSet relationKeywords = relationKeywordPositions(normalized);
         result.setStatementType(detectStatementType(normalized));
-        result.setInputTables(new ArrayList<>(extractTables(normalized, SOURCE_PATTERN)));
-        result.setOutputTables(new ArrayList<>(extractTables(normalized, TARGET_PATTERN)));
+        result.setInputTables(new ArrayList<>(extractTables(normalized, SOURCE_PATTERN, relationKeywords)));
+        result.setOutputTables(new ArrayList<>(extractTables(normalized, TARGET_PATTERN, relationKeywords)));
     }
 
     private static StatementType detectStatementType(String sql) {
@@ -69,10 +76,17 @@ final class SparkPartialLineageExtractor {
         return StatementType.UNKNOWN;
     }
 
-    private static Set<TableRef> extractTables(String sql, Pattern pattern) {
+    private static Set<TableRef> extractTables(String sql, Pattern pattern, BitSet relationKeywords) {
         Set<TableRef> tables = new LinkedHashSet<>();
         Matcher matcher = pattern.matcher(sql);
+        int charOffset = 0;
+        int codePointOffset = 0;
         while (matcher.find()) {
+            codePointOffset += sql.codePointCount(charOffset, matcher.start());
+            charOffset = matcher.start();
+            if (!relationKeywords.get(codePointOffset)) {
+                continue;
+            }
             String raw = matcher.group(1);
             if (raw == null || raw.trim().isEmpty()) {
                 continue;
@@ -125,62 +139,24 @@ final class SparkPartialLineageExtractor {
         }
     }
 
-    private static String stripComments(String sql) {
-        StringBuilder stripped = new StringBuilder(sql.length());
-        boolean singleQuoted = false;
-        boolean doubleQuoted = false;
-        boolean backQuoted = false;
-        for (int i = 0; i < sql.length(); i++) {
-            char current = sql.charAt(i);
-            char next = i + 1 < sql.length() ? sql.charAt(i + 1) : '\0';
-            if (!doubleQuoted && !backQuoted && current == '\'' && !isEscaped(sql, i)) {
-                singleQuoted = !singleQuoted;
-                stripped.append(current);
-                continue;
-            }
-            if (!singleQuoted && !backQuoted && current == '"' && !isEscaped(sql, i)) {
-                doubleQuoted = !doubleQuoted;
-                stripped.append(current);
-                continue;
-            }
-            if (!singleQuoted && !doubleQuoted && current == '`') {
-                backQuoted = !backQuoted;
-                stripped.append(current);
-                continue;
-            }
-            if (!singleQuoted && !doubleQuoted && !backQuoted && current == '-' && next == '-') {
-                stripped.append(' ');
-                i += 2;
-                while (i < sql.length() && sql.charAt(i) != '\n' && sql.charAt(i) != '\r') {
-                    i++;
-                }
-                if (i < sql.length()) {
-                    stripped.append(sql.charAt(i));
-                }
-                continue;
-            }
-            if (!singleQuoted && !doubleQuoted && !backQuoted && current == '/' && next == '*') {
-                stripped.append(' ');
-                i += 2;
-                while (i + 1 < sql.length() && !(sql.charAt(i) == '*' && sql.charAt(i + 1) == '/')) {
-                    i++;
-                }
-                if (i + 1 < sql.length()) {
-                    i++;
-                }
-                stripped.append(' ');
-                continue;
-            }
-            stripped.append(current);
-        }
-        return stripped.toString();
-    }
+    private static BitSet relationKeywordPositions(String sql) {
+        SqlBaseLexer lexer = new SqlBaseLexer(new UpperCaseCharStream(CharStreams.fromString(sql)));
+        lexer.removeErrorListeners();
 
-    private static boolean isEscaped(String sql, int index) {
-        int slashCount = 0;
-        for (int i = index - 1; i >= 0 && sql.charAt(i) == '\\'; i--) {
-            slashCount++;
+        BitSet keywords = new BitSet();
+        boolean hint = false;
+        for (Token token = lexer.nextToken(); token.getType() != Token.EOF; token = lexer.nextToken()) {
+            int type = token.getType();
+            if (type == SqlBaseLexer.HENT_START || type == SqlBaseLexer.HENT_END) {
+                hint = type == SqlBaseLexer.HENT_START;
+                continue;
+            }
+            if (!hint && (type == SqlBaseLexer.FROM || type == SqlBaseLexer.JOIN
+                    || type == SqlBaseLexer.INSERT || type == SqlBaseLexer.CREATE || type == SqlBaseLexer.ALTER
+                    || type == SqlBaseLexer.DROP || type == SqlBaseLexer.TRUNCATE)) {
+                keywords.set(token.getStartIndex());
+            }
         }
-        return slashCount % 2 == 1;
+        return keywords;
     }
 }
