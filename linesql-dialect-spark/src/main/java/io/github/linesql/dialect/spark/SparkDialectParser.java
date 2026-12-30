@@ -51,8 +51,7 @@ public class SparkDialectParser implements SplitDialectParser {
 
         SqlBaseParser.SingleStatementContext statement = parser.singleStatement();
         if (errorListener.hasErrors() || parser.getNumberOfSyntaxErrors() > 0) {
-            return new ParsedSql(dialect(), sql, null,
-                    Collections.singletonList(Diagnostic.error("SPARK_PARSE_ERROR", errorListener.message())));
+            return new PartialSyntax(sql, Diagnostic.error("SPARK_PARSE_ERROR", errorListener.message()), statement);
         }
         if (statement.statement() instanceof SqlBaseParser.RefreshResourceContext) {
             SqlBaseParser.RefreshResourceContext refresh = (SqlBaseParser.RefreshResourceContext) statement.statement();
@@ -96,7 +95,9 @@ public class SparkDialectParser implements SplitDialectParser {
         String sql = parsed.getSql();
         String normalizedSql = normalizePlaceholders(sql);
         if (!parsed.isSuccess()) {
-            SparkPartialLineageExtractor.extract(normalizedSql, result);
+            List<SparkPartialLineageExtractor.CteScope> cteScopes = parsed instanceof PartialSyntax
+                    ? ((PartialSyntax) parsed).cteScopes : Collections.emptyList();
+            SparkPartialLineageExtractor.extract(normalizedSql, result, cteScopes);
             result.getDiagnostics().addAll(parsed.getDiagnostics());
             return result;
         }
@@ -277,6 +278,15 @@ public class SparkDialectParser implements SplitDialectParser {
         return sql
                 .replaceAll("\\$\\{[^}]+}", "__linesql_placeholder")
                 .replaceAll("\\{\\{[^}]+}}", "__linesql_placeholder");
+    }
+
+    private static final class PartialSyntax extends ParsedSql {
+        private final List<SparkPartialLineageExtractor.CteScope> cteScopes;
+
+        private PartialSyntax(String sql, Diagnostic diagnostic, SqlBaseParser.SingleStatementContext statement) {
+            super(SqlDialect.SPARK, sql, null, Collections.singletonList(diagnostic));
+            cteScopes = SparkPartialLineageExtractor.cteScopes(statement);
+        }
     }
 
     private static class CollectingErrorListener extends BaseErrorListener {
