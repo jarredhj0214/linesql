@@ -8,8 +8,10 @@ import io.github.linesql.core.util.SqlTextNormalizer;
 import io.github.linesql.dialect.spark.antlr.SqlBaseLexer;
 import io.github.linesql.dialect.spark.antlr.SqlBaseParser;
 import org.antlr.v4.runtime.CharStreams;
+import org.antlr.v4.runtime.ParserRuleContext;
 import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.tree.ParseTree;
+import org.antlr.v4.runtime.tree.TerminalNode;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -35,22 +37,30 @@ final class SparkPartialLineageExtractor {
     private SparkPartialLineageExtractor() {
     }
 
-    static void extract(String sql, LineageResult result, List<CteScope> cteScopes) {
+    static void extract(String sql, LineageResult result, RecoveryContext recovery) {
         String normalized = SqlTextNormalizer.normalize(sql, SqlDialect.SPARK);
         BitSet relationKeywords = relationKeywordPositions(normalized);
         result.setStatementType(detectStatementType(normalized));
-        result.setInputTables(new ArrayList<>(extractTables(normalized, SOURCE_PATTERN, relationKeywords, cteScopes)));
-        result.setOutputTables(new ArrayList<>(extractTables(normalized, TARGET_PATTERN, relationKeywords, Collections.emptyList())));
+        result.setInputTables(new ArrayList<>(extractTables(sql, normalized, SOURCE_PATTERN, relationKeywords, recovery)));
+        result.setOutputTables(new ArrayList<>(extractTables(
+                sql, normalized, TARGET_PATTERN, relationKeywords, RecoveryContext.EMPTY)));
     }
 
-    static List<CteScope> cteScopes(SqlBaseParser.SingleStatementContext statement) {
+    static RecoveryContext recoveryContext(SqlBaseParser.SingleStatementContext statement) {
         List<CteScope> scopes = new ArrayList<>();
+        BitSet expressionFromKeywords = new BitSet();
         Deque<ParseTree> pending = new ArrayDeque<>();
         pending.push(statement);
         while (!pending.isEmpty()) {
             ParseTree next = pending.pop();
             if (next instanceof SqlBaseParser.CtesContext) {
                 addCteScopes((SqlBaseParser.CtesContext) next, scopes);
+            } else if (next instanceof SqlBaseParser.PrimaryExpressionContext
+                    || next instanceof SqlBaseParser.PredicateContext) {
+                TerminalNode keyword = ((ParserRuleContext) next).getToken(SqlBaseParser.FROM, 0);
+                if (keyword != null && keyword.getSymbol().getTokenIndex() >= 0) {
+                    expressionFromKeywords.set(keyword.getSymbol().getStartIndex());
+                }
             }
             for (int i = next.getChildCount() - 1; i >= 0; i--) {
                 ParseTree child = next.getChild(i);
@@ -59,7 +69,7 @@ final class SparkPartialLineageExtractor {
                 }
             }
         }
-        return scopes;
+        return new RecoveryContext(scopes, expressionFromKeywords);
     }
 
     private static void addCteScopes(SqlBaseParser.CtesContext ctes, List<CteScope> scopes) {
@@ -123,16 +133,20 @@ final class SparkPartialLineageExtractor {
         return StatementType.UNKNOWN;
     }
 
-    private static Set<TableRef> extractTables(String sql, Pattern pattern, BitSet relationKeywords,
-                                               List<CteScope> cteScopes) {
+    private static Set<TableRef> extractTables(String original, String sql, Pattern pattern,
+                                               BitSet relationKeywords, RecoveryContext recovery) {
         Set<TableRef> tables = new LinkedHashSet<>();
         Matcher matcher = pattern.matcher(sql);
         int charOffset = 0;
         int codePointOffset = 0;
         while (matcher.find()) {
-            codePointOffset += sql.codePointCount(charOffset, matcher.start());
+            if (!relationKeywords.get(matcher.start())) {
+                continue;
+            }
+            // Comment masking preserves UTF-16 offsets, but can change the number of code points.
+            codePointOffset += original.codePointCount(charOffset, matcher.start());
             charOffset = matcher.start();
-            if (!relationKeywords.get(codePointOffset)) {
+            if (recovery.expressionFromKeywords.get(codePointOffset)) {
                 continue;
             }
             String raw = matcher.group(1);
@@ -140,7 +154,7 @@ final class SparkPartialLineageExtractor {
                 continue;
             }
             TableRef table = tableRef(raw);
-            if (table != null && !isCteReference(table, codePointOffset, cteScopes)
+            if (table != null && !isCteReference(table, codePointOffset, recovery.cteScopes)
                     && !NON_TABLE_RELATIONS.contains(table.getName().toLowerCase(Locale.ROOT))) {
                 tables.add(table);
             }
@@ -206,6 +220,8 @@ final class SparkPartialLineageExtractor {
 
         BitSet keywords = new BitSet();
         boolean hint = false;
+        int charOffset = 0;
+        int codePointOffset = 0;
         for (Token token = lexer.nextToken(); token.getType() != Token.EOF; token = lexer.nextToken()) {
             int type = token.getType();
             if (type == SqlBaseLexer.HENT_START || type == SqlBaseLexer.HENT_END) {
@@ -215,13 +231,27 @@ final class SparkPartialLineageExtractor {
             if (!hint && (type == SqlBaseLexer.FROM || type == SqlBaseLexer.JOIN
                     || type == SqlBaseLexer.INSERT || type == SqlBaseLexer.CREATE || type == SqlBaseLexer.ALTER
                     || type == SqlBaseLexer.DROP || type == SqlBaseLexer.TRUNCATE)) {
-                keywords.set(token.getStartIndex());
+                charOffset = sql.offsetByCodePoints(charOffset, token.getStartIndex() - codePointOffset);
+                codePointOffset = token.getStartIndex();
+                keywords.set(charOffset);
             }
         }
         return keywords;
     }
 
-    static final class CteScope {
+    static final class RecoveryContext {
+        static final RecoveryContext EMPTY = new RecoveryContext(Collections.emptyList(), new BitSet());
+
+        private final List<CteScope> cteScopes;
+        private final BitSet expressionFromKeywords;
+
+        private RecoveryContext(List<CteScope> cteScopes, BitSet expressionFromKeywords) {
+            this.cteScopes = cteScopes;
+            this.expressionFromKeywords = expressionFromKeywords;
+        }
+    }
+
+    private static final class CteScope {
         private final String name;
         private final int start;
         private final int end;

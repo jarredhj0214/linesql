@@ -109,9 +109,9 @@ public class SparkDialectParser implements SplitDialectParser {
         String sql = parsed.getSql();
         String normalizedSql = normalizePlaceholders(sql);
         if (!parsed.isSuccess()) {
-            List<SparkPartialLineageExtractor.CteScope> cteScopes = parsed instanceof PartialSyntax
-                    ? ((PartialSyntax) parsed).cteScopes : Collections.emptyList();
-            SparkPartialLineageExtractor.extract(normalizedSql, result, cteScopes);
+            SparkPartialLineageExtractor.RecoveryContext recovery = parsed instanceof PartialSyntax
+                    ? ((PartialSyntax) parsed).recovery : SparkPartialLineageExtractor.RecoveryContext.EMPTY;
+            SparkPartialLineageExtractor.extract(normalizedSql, result, recovery);
             result.getDiagnostics().addAll(parsed.getDiagnostics());
             return result;
         }
@@ -295,11 +295,11 @@ public class SparkDialectParser implements SplitDialectParser {
     }
 
     private static final class PartialSyntax extends ParsedSql {
-        private final List<SparkPartialLineageExtractor.CteScope> cteScopes;
+        private final SparkPartialLineageExtractor.RecoveryContext recovery;
 
         private PartialSyntax(String sql, Diagnostic diagnostic, SqlBaseParser.SingleStatementContext statement) {
             super(SqlDialect.SPARK, sql, null, Collections.singletonList(diagnostic));
-            cteScopes = SparkPartialLineageExtractor.cteScopes(statement);
+            recovery = SparkPartialLineageExtractor.recoveryContext(statement);
         }
     }
 

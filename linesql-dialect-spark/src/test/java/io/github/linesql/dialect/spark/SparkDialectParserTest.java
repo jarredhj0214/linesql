@@ -9,6 +9,7 @@ import io.github.linesql.core.model.ColumnUsage;
 import io.github.linesql.core.model.ColumnUsageType;
 import io.github.linesql.core.model.LineageResult;
 import io.github.linesql.core.model.ParseContext;
+import io.github.linesql.core.model.ParseOptions;
 import io.github.linesql.core.model.SqlDialect;
 import io.github.linesql.core.model.StatementType;
 import org.antlr.v4.runtime.CharStreams;
@@ -801,6 +802,32 @@ public class SparkDialectParserTest {
         assertEquals(StatementType.SELECT, result.getStatementType());
         assertEquals("SPARK_PARSE_ERROR", result.getDiagnostics().get(0).getCode());
         assertEquals("ods.users", tableNames(result.getInputTables()).get(0));
+    }
+
+    @Test
+    public void partialSparkTableLineageIgnoresFromInsideExpressions() {
+        List<String> expressions = Arrays.asList(
+                "extract(YEAR FROM e.occurred_at)",
+                "trim(BOTH e.padding FROM e.label)",
+                "substring(e.label FROM e.offset_value)",
+                "overlay(e.label PLACING e.replacement FROM e.offset_value)",
+                "e.left_value IS DISTINCT FROM e.right_value",
+                "extract(YEAR FROM (SELECT MAX(ts) FROM app.audit))");
+        for (String expression : expressions) {
+            LineageResult result = LineSql.parse("SELECT " + expression + " FROM app.events e WHERE e.id =",
+                    SqlDialect.SPARK);
+            List<String> expected = expression.contains("app.audit")
+                    ? Arrays.asList("app.audit", "app.events") : Collections.singletonList("app.events");
+            assertEquals(expression, expected, result.getInputTables().stream()
+                    .map(SparkDialectParserTest::tableName).collect(Collectors.toList()));
+            assertTrue(result.getDiagnostics().stream().anyMatch(d -> "SPARK_PARSE_ERROR".equals(d.getCode())));
+        }
+
+        LineageResult commented = new SparkDialectParser().parse(
+                "SELECT /* 😀 */ EXTRACT(YEAR FROM e.occurred_at) FROM app.events e WHERE e.id =",
+                ParseOptions.defaults(), new ParseContext());
+        assertEquals(Collections.singletonList("app.events"), commented.getInputTables().stream()
+                .map(SparkDialectParserTest::tableName).collect(Collectors.toList()));
     }
 
     @Test
