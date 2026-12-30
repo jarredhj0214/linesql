@@ -3345,6 +3345,28 @@ public class LineSqlAutoDetectionIntegrationTest {
         assertEquals(SqlDialect.SPARK, quoted.get(0).getDialect());
     }
 
+    @Test
+    public void recognizesSqlServerTableScopedMaintenance() {
+        String[] queries = {
+            "ALTER INDEX ix_state ON dbo.events REBUILD",
+            "ALTER INDEX ALL ON [data].[daily events] REORGANIZE",
+            "DROP STATISTICS dbo.events.stats_event_type",
+            "ALTER DATABASE sales SET RECOVERY SIMPLE"
+        };
+        for (String sql : queries) {
+            LineageResult explicit = LineSql.parse(sql, SqlDialect.SQLSERVER);
+            LineageResult automatic = LineSql.parse(sql);
+            assertEquals(sql, SqlDialect.SQLSERVER, automatic.getDialect());
+            assertEquals(sql, explicit.getStatementType(), automatic.getStatementType());
+            assertEquals(sql, explicit.getOutputTables(), automatic.getOutputTables());
+            assertTrue(sql, automatic.getDiagnostics().stream()
+                    .noneMatch(diagnostic -> diagnostic.getSeverity().name().equals("ERROR")));
+        }
+        assertTrue(LineSql.parse("DROP STATISTICS app.stats_event_type").getDialect() != SqlDialect.SQLSERVER);
+        assertTrue(LineSql.parse("ALTER INDEX events_idx REBUILD").getDialect() != SqlDialect.SQLSERVER);
+        assertDialect(SqlDialect.SPARK, "SELECT 'ALTER DATABASE sales SET RECOVERY SIMPLE' AS note");
+    }
+
     private static void assertDialect(SqlDialect expected, String sql) {
         LineageResult result = LineSql.parse(sql);
 

@@ -435,6 +435,14 @@ public class SimpleDialectDetector implements DialectDetector {
                     + "(?=\\s|;|$)"
                     + "|(?:create|alter|drop)\\s+database\\s+scoped\\s+credential\\b)");
 
+    private static final Pattern TSQL_TABLE_SCOPED_MAINTENANCE = Pattern.compile(
+            "^\\s*(?:alter\\s+index\\s+" + TSQL_DDL_NAME
+                    + "\\s+on\\s+" + TSQL_DDL_NAME + "(?:\\s*\\.\\s*" + TSQL_DDL_NAME + "){0,2}"
+                    + "\\s+(?:rebuild|reorganize|disable)\\b"
+                    + "|drop\\s+statistics\\s+" + TSQL_DDL_NAME + "(?:\\s*\\.\\s*" + TSQL_DDL_NAME + "){2}"
+                    + "(?=\\s*,|\\s*;|\\s*$)"
+                    + "|alter\\s+database\\s+" + TSQL_DDL_NAME
+                    + "\\s+set\\s+recovery\\s+(?:simple|full|bulk_logged)\\b)");
     private static final String SINGLE_QUOTED_STRING = "'(?:''|\\\\.|[^'\\\\])*+'";
     private static final String POSTGRES_COPY_IDENTIFIER = "(?:" + POSTGRES_NAME + "|" + DOUBLE_QUOTED_IDENTIFIER + ")";
     private static final Pattern POSTGRES_COPY_COMMAND = Pattern.compile(
@@ -1432,6 +1440,8 @@ public class SimpleDialectDetector implements DialectDetector {
                 || (CREATE_VECTOR_INDEX.matcher(unquotedSyntax).find()
                     && !ORACLE_VECTOR_SCHEMA.matcher(unquotedSyntax).find())) {
             candidates.add(candidate(SqlDialect.SQLSERVER, 0.99, "SQL Server vector search or index syntax"));
+        } else if (TSQL_TABLE_SCOPED_MAINTENANCE.matcher(relationSyntax).find()) {
+            candidates.add(candidate(SqlDialect.SQLSERVER, 0.99, "SQL Server index, statistics, or database maintenance"));
         } else if (TSQL_TABLE_TYPE_OR_PRINCIPAL_DDL.matcher(relationSyntax).find()) {
             candidates.add(candidate(SqlDialect.SQLSERVER, 0.99, "SQL Server table type, principal, or credential definition"));
         } else if (SimpleStatementSplitter.startsDistinctSqlServerRoutine(relationSyntax)) {
