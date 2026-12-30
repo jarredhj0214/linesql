@@ -3556,7 +3556,16 @@ class FlinkLineageVisitor extends FlinkParserBaseVisitor<Void> {
         if (ctx == null || ctx.expressionList() == null) {
             return lineages;
         }
-        if (ctx.identifierList() == null) {
+        List<FlinkParser.ExpressionContext> expressions = ctx.expressionList().expression();
+        List<String> targetColumns;
+        if (ctx.identifierList() != null) {
+            targetColumns = identifierNames(ctx.identifierList());
+        } else {
+            Set<String> schema = context == null ? null : context.getTableColumns().get(relationKey(target));
+            targetColumns = schema instanceof LinkedHashSet && schema.size() == expressions.size()
+                    ? new ArrayList<>(schema) : Collections.emptyList();
+        }
+        if (targetColumns.isEmpty()) {
             if (containsSubquery(ctx.expressionList())) {
                 return lineages;
             }
@@ -3567,8 +3576,6 @@ class FlinkLineageVisitor extends FlinkParserBaseVisitor<Void> {
             }
             return lineages;
         }
-        List<String> targetColumns = identifierNames(ctx.identifierList());
-        List<FlinkParser.ExpressionContext> expressions = ctx.expressionList().expression();
         int count = Math.min(targetColumns.size(), expressions.size());
         for (int i = 0; i < count; i++) {
             FlinkParser.ExpressionContext expression = expressions.get(i);
