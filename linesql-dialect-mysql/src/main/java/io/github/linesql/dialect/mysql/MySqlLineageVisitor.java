@@ -1994,7 +1994,9 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
                 outputs++;
             }
         } else if (!columnAliases.isEmpty()) {
-            boolean canExpandWildcard = term instanceof MySqlParser.QueryTermDefaultContext && context != null;
+            boolean canExpandWildcard = term instanceof MySqlParser.QueryTermDefaultContext && context != null
+                    && !relationVisitor.visibleRelations.isEmpty()
+                    && relationVisitor.visibleRelations.stream().allMatch(relation -> relation.table != null);
             columns.putAll(LineageModelUtils.bindDerivedColumnAliases(relationResult.getColumnLineage(), columnAliases,
                     table -> canExpandWildcard ? context.getTableColumns().get(relationKey(table)) : null));
             outputs = columns.size();

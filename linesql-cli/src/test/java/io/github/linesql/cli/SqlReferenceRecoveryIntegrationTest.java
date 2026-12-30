@@ -89,6 +89,20 @@ public class SqlReferenceRecoveryIntegrationTest {
     }
 
     @Test
+    public void avoidsTreatingAnUnexpandedDerivedWildcardAsThePhysicalSchema() {
+        String sql = "WITH stage(head, order_id, total) AS (SELECT q.* FROM "
+                + "(SELECT 1 AS marker, o.* FROM app.orders o) q) SELECT head, total FROM stage";
+        for (SqlDialect dialect : Arrays.asList(SqlDialect.MYSQL, SqlDialect.OCEANBASE)) {
+            ParseContext context = new ParseContext();
+            context.getTableColumns().put("app.orders", new LinkedHashSet<>(Arrays.asList("id", "amount")));
+            LineageResult result = LineSql.parse(sql, dialect, context);
+            assertTrue(result.getColumnLineage().isEmpty());
+            assertEquals(Arrays.asList("head", "total"), result.getUnresolvedColumns().stream()
+                    .map(column -> column.getTarget().getName()).collect(Collectors.toList()));
+        }
+    }
+
+    @Test
     public void returnsSqlReferencesAcrossRegisteredDialectsEvenWithoutCompleteLineage() {
         for (SqlDialect dialect : new SqlDialect[]{SqlDialect.SPARK, SqlDialect.MYSQL, SqlDialect.STARROCKS,
                 SqlDialect.POSTGRESQL, SqlDialect.FLINK, SqlDialect.HIVE, SqlDialect.ORACLE, SqlDialect.SQLSERVER}) {
