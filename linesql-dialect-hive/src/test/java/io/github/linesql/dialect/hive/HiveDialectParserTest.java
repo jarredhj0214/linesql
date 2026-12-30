@@ -3,6 +3,9 @@ package io.github.linesql.dialect.hive;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.linesql.core.LineSql;
+import io.github.linesql.core.model.TableRef;
+import io.github.linesql.core.model.ColumnSourceStatus;
+import io.github.linesql.core.model.ColumnLineage;
 import io.github.linesql.core.model.ColumnUsage;
 import io.github.linesql.core.model.LineageResult;
 import io.github.linesql.core.model.ParseContext;
@@ -20,11 +23,56 @@ import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 public class HiveDialectParserTest {
+
+    @Test
+    public void resolvesHiveDerivedWildcardFromItsVisiblePhysicalSource() {
+        LineageResult wildcard = LineSql.parse("WITH stage AS (SELECT * FROM app.orders) "
+                + "SELECT s.amount FROM stage s", SqlDialect.HIVE);
+        ColumnLineage amount = outputColumn(wildcard, "amount");
+        assertEquals(ColumnSourceStatus.RESOLVED, amount.getSourceStatus());
+        assertEquals(new TableRef(null, "app", "orders"), amount.getSources().get(0).getTable());
+        assertEquals("amount", amount.getSources().get(0).getName());
+
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("app.orders", new LinkedHashSet<>(Arrays.asList("id", "currency")));
+        LineageResult schemaMismatch = LineSql.parse("SELECT d.amount FROM "
+                + "(SELECT o.* FROM app.orders o) d", SqlDialect.HIVE, context);
+        assertEquals(ColumnSourceStatus.UNRESOLVED, outputColumn(schemaMismatch, "amount").getSourceStatus());
+
+        LineageResult missing = LineSql.parse("WITH stage AS (SELECT id FROM app.orders) "
+                + "SELECT amount, id FROM stage", SqlDialect.HIVE);
+        ColumnLineage omitted = outputColumn(missing, "amount");
+        assertEquals(ColumnSourceStatus.UNRESOLVED, omitted.getSourceStatus());
+        assertTrue(omitted.getSources().isEmpty());
+        assertEquals(ColumnSourceStatus.RESOLVED, outputColumn(missing, "id").getSourceStatus());
+
+        LineageResult renamed = LineSql.parse("WITH stage AS (SELECT id AS Order_ID FROM app.orders) "
+                + "SELECT s.order_id FROM stage s", SqlDialect.HIVE);
+        assertEquals("id", outputColumn(renamed, "order_id").getSources().get(0).getName());
+
+        LineageResult partiallyBound = LineSql.parse("WITH stage AS (SELECT id FROM app.orders) "
+                + "SELECT id + amount AS total FROM stage", SqlDialect.HIVE);
+        ColumnLineage total = outputColumn(partiallyBound, "total");
+        assertEquals(ColumnSourceStatus.PARTIAL, total.getSourceStatus());
+        assertEquals(Arrays.asList("id"), total.getSources().stream().map(c -> c.getName())
+                .collect(Collectors.toList()));
+
+        LineageResult multiTable = LineSql.parse("SELECT d.amount FROM "
+                + "(SELECT * FROM app.orders o JOIN app.payments p ON o.id = p.id) d", SqlDialect.HIVE);
+        assertEquals(ColumnSourceStatus.UNRESOLVED, outputColumn(multiTable, "amount").getSourceStatus());
+    }
+
+    private static ColumnLineage outputColumn(LineageResult result, String name) {
+        return Stream.concat(result.getColumnLineage().stream(), result.getUnresolvedColumns().stream())
+                .filter(column -> name.equals(column.getTarget().getName())).findFirst()
+                .orElseThrow(() -> new AssertionError("Missing output column " + name));
+    }
 
     @Test
     public void preservesKnownHiveUsagesInPartiallyResolvedPredicates() {

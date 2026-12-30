@@ -1548,6 +1548,12 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
             String columnName = i < columnAliases.size() ? columnAliases.get(i) : lineage.getTarget().getName();
             columns.put(columnName, lineage.getSources());
         }
+        if (columns.isEmpty() && columnAliases.isEmpty()) {
+            TableRef wildcard = relationVisitor.directWildcardTable(query);
+            if (wildcard != null) {
+                columns.put("*", Collections.singletonList(new ColumnRef(wildcard, "*")));
+            }
+        }
         derivedColumnLineage.put(name, columns);
         if (relationVisitor.hasKnownOutputWidth(query.queryTerm(), columns.size())) {
             knownDerivedSchemas.add(name);
@@ -1558,6 +1564,19 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
             addInputTable(table, false);
         }
         LineageModelUtils.mergeColumnUsages(result, relationResult);
+    }
+
+    private TableRef directWildcardTable(HiveParser.QueryContext query) {
+        HiveParser.SelectClauseContext select = outputSelect(unwrapQueryTerm(query.queryTerm()));
+        if (select == null || select.selectItemList().selectItem().size() != 1
+                || projections.size() != 1 || !projections.get(0).wildcard()
+                || visibleRelationCount != 1 || visibleRelations.size() != 1 || !generatedColumns.isEmpty()) {
+            return null;
+        }
+        TableRef table = visibleRelations.get(0).table;
+        String qualifier = projections.get(0).sourceColumns.get(0).qualifier;
+        return qualifier == null || Objects.equals(table, tableAliases.get(qualifier.toLowerCase(Locale.ROOT)))
+                ? table : null;
     }
 
     private boolean hasKnownOutputWidth(HiveParser.QueryTermContext term, int columns) {
@@ -1733,21 +1752,7 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
             refs.add(new ColumnRef(relation.table, columnName));
             return refs;
         }
-        Map<String, List<ColumnRef>> columns = derivedColumnLineage.get(relation.derivedName);
-        if (columns == null) {
-            return new ArrayList<>();
-        }
-        List<ColumnRef> refs = columns.get(columnName);
-        if (refs != null) {
-            return refs;
-        }
-        List<ColumnRef> wildcard = columns.get("*");
-        if (wildcard != null && wildcard.size() == 1 && wildcard.get(0).getTable() != null) {
-            List<ColumnRef> fallback = new ArrayList<>();
-            fallback.add(new ColumnRef(wildcard.get(0).getTable(), columnName));
-            return fallback;
-        }
-        return new ArrayList<>();
+        return derivedRelationColumnRefs(relation.derivedName, columnName);
     }
 
     private void refreshColumnLineage() {
@@ -2033,18 +2038,43 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
         if (derivedName == null) {
             return null;
         }
+        return derivedRelationColumnRefs(derivedName, sourceColumn.name);
+    }
+
+    private List<ColumnRef> derivedRelationColumnRefs(String derivedName, String name) {
         Map<String, List<ColumnRef>> columns = derivedColumnLineage.get(derivedName);
         if (columns == null) {
-            return null;
+            return ColumnSources.incomplete(Collections.emptyList());
         }
-        List<ColumnRef> refs = columns.get(sourceColumn.name);
-        if (refs == null) {
-            int dot = sourceColumn.name.indexOf('.');
-            if (dot > 0) {
-                refs = columns.get(sourceColumn.name.substring(0, dot));
+        List<ColumnRef> refs = namedDerivedColumn(columns, name);
+        int dot = name.indexOf('.');
+        String rootName = dot > 0 ? name.substring(0, dot) : name;
+        if (refs == null && dot > 0) {
+            refs = namedDerivedColumn(columns, rootName);
+        }
+        if (refs != null) {
+            return refs;
+        }
+        List<ColumnRef> wildcard = columns.get("*");
+        if (wildcard != null && wildcard.size() == 1 && !ColumnSources.isIncomplete(wildcard)) {
+            TableRef table = wildcard.get(0).getTable();
+            if (table != null && "*".equals(wildcard.get(0).getName())) {
+                Set<String> schema = context == null ? null : context.getTableColumns().get(catalogTableKey(table));
+                if (schema == null || schema.stream().anyMatch(rootName::equalsIgnoreCase)) {
+                    return Collections.singletonList(new ColumnRef(table, name));
+                }
             }
         }
-        return refs;
+        return ColumnSources.incomplete(Collections.emptyList());
+    }
+
+    private static List<ColumnRef> namedDerivedColumn(Map<String, List<ColumnRef>> columns, String name) {
+        List<ColumnRef> exact = columns.get(name);
+        if (exact != null) {
+            return exact;
+        }
+        return columns.entrySet().stream().filter(column -> column.getKey().equalsIgnoreCase(name))
+                .map(Map.Entry::getValue).findFirst().orElse(null);
     }
 
     private boolean isCteReference(TableRef table) {
