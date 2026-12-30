@@ -894,6 +894,33 @@ public class SparkDialectParserTest {
     }
 
     @Test
+    public void doesNotPreferAnExplicitDerivedColumnOverAKnownWildcardCollision() {
+        String sql = "SELECT score FROM (SELECT amount AS score FROM app.sales) known "
+                + "JOIN (SELECT * FROM app.other) wildcard ON 1 = 1";
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("app.other", new LinkedHashSet<>(Arrays.asList("id", "SCORE")));
+        LineageResult ambiguous = LineSql.parse(sql, SqlDialect.SPARK, context);
+        assertTrue(ambiguous.getColumnLineage().get(0).getSources().isEmpty());
+        assertEquals(ColumnSourceStatus.UNRESOLVED, ambiguous.getColumnLineage().get(0).getSourceStatus());
+        assertTrue(ambiguous.getDiagnostics().stream().anyMatch(d -> "COLUMN_LINEAGE_PARTIAL".equals(d.getCode())));
+
+        context.getTableColumns().get("app.other").remove("SCORE");
+        LineageResult unique = LineSql.parse(sql, SqlDialect.SPARK, context);
+        assertEquals("app.sales.amount", columnName(unique.getColumnLineage().get(0).getSources().get(0)));
+    }
+
+    @Test
+    public void checksWildcardCollisionInTheSameScopeAndHonorsExclusion() {
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("app.sales", new LinkedHashSet<>(Arrays.asList("amount", "score")));
+        String sql = "SELECT s.score FROM (SELECT %s, amount AS score FROM app.sales) s";
+        LineageResult ambiguous = LineSql.parse(String.format(sql, "*"), SqlDialect.SPARK, context);
+        assertEquals(ColumnSourceStatus.UNRESOLVED, ambiguous.getColumnLineage().get(0).getSourceStatus());
+        LineageResult excluded = LineSql.parse(String.format(sql, "* EXCEPT (score)"), SqlDialect.SPARK, context);
+        assertEquals("app.sales.amount", columnName(excluded.getColumnLineage().get(0).getSources().get(0)));
+    }
+
+    @Test
     public void resolvesBacktickQualifiedDirectProjection() {
         LineageResult result = LineSql.parse(
                 "select t1.`department_id`, t2.`department_name` "
