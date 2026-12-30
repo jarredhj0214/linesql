@@ -145,6 +145,10 @@ Spark resolves projected columns and wildcards against the left output of semi a
 
 Spark analyzes recursive UNION ALL outputs by position and resolves correlated scalar projections. Literal SQL stored in a STRING session variable can be expanded by EXECUTE IMMEDIATE.
 
+Spark resolves default generator output names for LATERAL VIEW with STACK and with direct ARRAY or MAP input to EXPLODE and POSEXPLODE. INLINE and INLINE_OUTER over an array of named structs preserve field order and combine each field's sources across array elements. Explicit aliases retain the field positions, including source-free fields. A qualified reference stays unresolved when the generator's layout is unknown. [Spark table-valued functions](https://spark.apache.org/docs/4.1.0/sql-ref-syntax-qry-select-tvf.html)
+
+CACHE TABLE for an existing relation reports the affected table. CACHE TABLE AS SELECT analyzes its query and retains diagnostic coverage for unresolved projection sources. [Spark CACHE TABLE reference](https://spark.apache.org/docs/4.1.4/sql-ref-syntax-aux-cache-cache-table.html)
+
 ### MySQL
 
 | Domain | Grammar status | Table lineage | Column lineage | Column usage | Priority |
@@ -236,6 +240,9 @@ Track syntax acceptance, table and column lineage, and clause usage independentl
 | [Conditional INSERT](https://docs.starrocks.io/docs/loading/Load_to_Primary_Key_tables/) | `PROPERTIES ('merge_condition'='column')` records the destination comparison column and the resolved source dependencies of its incoming value. Ordinary assignment lineage stays available. The 4.1.4 native Primary Key fixture checks that a stale update leaves existing data intact and a newer update changes it. |
 | [UPDATE](https://docs.starrocks.io/docs/sql-reference/sql-statements/table_bucket_part_index/UPDATE/) and DELETE with CTEs | Regression coverage connects the source CTE to its underlying physical columns, tracks the two sides of the filter, and maps the UPDATE assignment. The 4.1.4 native Primary Key fixture verifies changed and deleted rows after `UPDATE FROM` and `DELETE USING`. |
 | FE `queryPeriod` and [Iceberg time travel](https://docs.starrocks.io/docs/data_source/catalog/iceberg/iceberg_timetravel/) | LineSQL parses the FE period forms and records the underlying table and columns. Engine execution varies by relation type and period form. See the [4.1.4 execution matrix](#starrocks-414-execution-matrix). |
+| External-table refresh | Automatic mode recognizes REFRESH EXTERNAL TABLE and its partition-scoped form. Both explicit and automatic parsing report a READ_METADATA statement with the refreshed table as its input. Both spellings were checked against the 4.1.4 FE grammar. |
+| [Iceberg table procedures](https://docs.starrocks.io/docs/data_source/catalog/iceberg/procedures/) | ALTER TABLE EXECUTE records the affected Iceberg table. WHERE predicate columns are associated with that table. Procedure arguments supply maintenance options. The tested spellings were checked against the 4.1.4 FE grammar. |
+| [Column comments](https://docs.starrocks.io/docs/sql-reference/sql-statements/table_bucket_part_index/ALTER_TABLE/) | The comment-only MODIFY COLUMN form is recognized in automatic mode. It records the affected column as TABLE_MODEL usage and leaves the known column order intact. The form was checked against the 4.1.4 FE grammar. |
 
 | Domain | Grammar status | Table lineage | Column lineage | Column usage | Priority |
 | --- | --- | --- | --- | --- | --- |
@@ -438,6 +445,8 @@ Automatic detection preserves Oracle package definitions and anonymous PL/SQL bl
 
 Automatic detection recognizes Oracle `BEQUEATH`, materialized-view `REFRESH FAST`, `REFRESH COMPLETE`, and `REFRESH FORCE`, and `DROP MATERIALIZED VIEW ... PRESERVE TABLE`. A shared `BUILD IMMEDIATE` or `BUILD DEFERRED` prefix requires an Oracle refresh method for this signature.
 
+An unqualified destination in Oracle ALTER TABLE RENAME inherits the renamed table's schema. The regression also verifies this binding in OceanBase with Oracle compatibility explicitly selected.
+
 ### SQL Server
 
 SQL Server projection lineage distinguishes source-free expressions, unresolved columns, and partial sources. Known edges and the source status carry through named CTE outputs, scalar subqueries, set operations, and explicit INSERT projections. Complete physical schemas and known derived projections resolve exact names in joins with a single owner. Case-only matches and case variants in competing inputs remain unresolved when the database identifier collation is unknown.
@@ -475,6 +484,8 @@ SQL Server preserves scalar-subquery scope and recursive CTE member dependencies
 Automatic detection preserves SQL Server `CREATE OR ALTER` routine bodies, the short `CREATE PROC` and `ALTER PROC` forms, and `ALTER FUNCTION ... RETURNS` bodies as batches. Internal semicolons stay inside the routine.
 
 SQL Server binds CTE and derived-table aliases by position when a wildcard has an ordered, directly visible physical schema. An explicit expression before the wildcard keeps its position when later aliases are unresolved.
+
+Automatic mode recognizes SQL Server SET IDENTITY_INSERT, FREETEXTTABLE and CONTAINSTABLE in relation positions, and an initial USE followed by DML with OUTPUT row images. A database selected by USE qualifies the subsequent statement's input and output tables.
 
 ### PostgreSQL
 
@@ -533,6 +544,8 @@ Initial PostgreSQL extension focus:
 - PostgreSQL cursor and prepared-statement controls are accepted; `DECLARE CURSOR FOR SELECT` and `PREPARE ... AS SELECT` preserve the embedded query lineage and `EXECUTE` follows a known prepared binding through deallocation. `CREATE TABLE ... AS EXECUTE` maps the prepared query to target columns by position. `FETCH`, `MOVE`, `CLOSE`, and `DEALLOCATE PREPARE` are classified as control statements. Standard `ALTER TABLE ... ALTER COLUMN` default/nullability/type changes are tracked as table-model maintenance.
 - PostgreSQL session configuration inspection/control accepts `SET search_path`, `SHOW search_path`, `SHOW ALL`, `RESET search_path`, and `RESET ALL` without producing unsupported lineage guesses.
 - PostgreSQL principal configuration controls accept `ALTER ROLE ... SET/RESET` and `ALTER USER ... SET` as non-lineage control statements.
+
+PostgreSQL MERGE binds insert values positionally. When the target list is omitted and ordered target columns are available, a shorter VALUES list uses the leading target columns. Supported qualified row-star expressions expand using proven source positions. An unknown source width keeps a symbolic wildcard. RETURNING uses only proven destination positions.
 
 PostgreSQL `VALUES` traces scalar subqueries across rows and resolves CTE aliases and set ordering. Type and domain DDL includes range types, enum renames, named domain constraints, and deferred validation.
 
