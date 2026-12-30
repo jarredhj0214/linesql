@@ -42,6 +42,32 @@ public class LineSqlAutoDetectionIntegrationTest {
     }
 
     @Test
+    public void detectsStarRocksColumnCommentWithoutChangingColumnOrder() {
+        String change = "ALTER TABLE sales.orders MODIFY COLUMN `total` COMMENT 'Order amount'";
+        LineageResult explicit = LineSql.parse(change, SqlDialect.STARROCKS);
+        assertEquals(StatementType.ALTER_TABLE, explicit.getStatementType());
+        assertEquals(1, explicit.getColumnUsages().size());
+        assertEquals(ColumnUsageType.TABLE_MODEL, explicit.getColumnUsages().get(0).getType());
+        assertEquals("total", explicit.getColumnUsages().get(0).getColumn().getName());
+
+        LineageResult automatic = LineSql.parse(change);
+        assertEquals(SqlDialect.STARROCKS, automatic.getDialect());
+        assertEquals(explicit.getOutputTables(), automatic.getOutputTables());
+        assertEquals(1, automatic.getColumnUsages().size());
+
+        String script = "CREATE TABLE sales.orders (id BIGINT, total BIGINT) DUPLICATE KEY(id); "
+                + change + "; SELECT * FROM sales.orders ORDER BY 2";
+        List<LineageResult> statements = LineSql.parseScript(script, SqlDialect.STARROCKS);
+        assertEquals(3, statements.size());
+        LineageResult select = statements.get(2);
+        assertEquals("total", select.getColumnLineage().get(1).getTarget().getName());
+        assertTrue(select.getColumnUsages().stream().anyMatch(usage -> usage.getType() == ColumnUsageType.ORDER_BY
+                && "total".equals(usage.getColumn().getName())));
+        assertDialect(SqlDialect.SPARK, "ALTER TABLE sales.orders ALTER COLUMN total COMMENT 'Order amount'");
+        assertDialect(SqlDialect.SPARK, "SELECT 'ALTER TABLE sales.orders MODIFY COLUMN total COMMENT x' AS example");
+    }
+
+    @Test
     public void recognizesPostgresPartitionAttachmentAndDetachment() {
         String[] queries = {
             "ALTER TABLE IF EXISTS app.events ATTACH PARTITION app.events_default DEFAULT",

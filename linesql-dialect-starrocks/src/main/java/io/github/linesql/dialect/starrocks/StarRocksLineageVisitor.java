@@ -1439,6 +1439,11 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             LineageModelUtils.addColumnUsages(result, ColumnUsageType.WHERE,
                     tableModelRefs(table, sourceColumns(maintenance.selection)));
         }
+        if (action.columnCommentChange() != null) {
+            String column = cleanIdentifier(action.columnCommentChange().identifier());
+            LineageModelUtils.addColumnUsages(result, ColumnUsageType.TABLE_MODEL,
+                    Collections.singletonList(new ColumnRef(table, column)));
+        }
         if (action.fieldPath() != null && !action.identifier().isEmpty()) {
             String column = cleanIdentifier(action.identifier(0));
             LineageModelUtils.addColumnUsages(result, ColumnUsageType.TABLE_MODEL,

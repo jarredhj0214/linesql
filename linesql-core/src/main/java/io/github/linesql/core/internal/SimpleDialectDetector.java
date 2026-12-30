@@ -846,6 +846,10 @@ public class SimpleDialectDetector implements DialectDetector {
                     + "(?:(?:\\s+" + STARROCKS_COMPACTION_PARTITION + ")|(?:\\s*\\(\\s*"
                     + STARROCKS_COMPACTION_PARTITION + "(?:\\s*,\\s*" + STARROCKS_COMPACTION_PARTITION
                     + ")*\\s*\\)))?(?=\\s*(?:;|$))");
+    private static final Pattern STARROCKS_COLUMN_COMMENT = Pattern.compile(
+            "^\\s*alter\\s+table\\s+" + STARROCKS_QUALIFIED_NAME + "\\s+modify\\s+column\\s+"
+                    + SQL_IDENTIFIER + "\\s+comment\\s+(?:" + SINGLE_QUOTED_STRING + "|" + DOUBLE_QUOTED_IDENTIFIER
+                    + ")(?=\\s*(?:[,;]|$))");
     private static final Pattern STARROCKS_SCHEMA_MAINTENANCE = Pattern.compile(
             "^\\s*alter\\s+table\\s+" + SQL_IDENTIFIER + "(?:\\s*\\.\\s*" + SQL_IDENTIFIER + ")*\\s+"
                     + "(?:(?:base|cumulative)\\s+compact\\b|drop\\s+persistent\\s+index\\s+on\\s+tablets\\b"
@@ -1337,6 +1341,7 @@ public class SimpleDialectDetector implements DialectDetector {
         } else if (STARROCKS_PARTITION_MAINTENANCE.matcher(relationSyntax).find()) {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.99, "StarRocks partition maintenance syntax"));
         } else if (STARROCKS_SCHEMA_MAINTENANCE.matcher(relationSyntax).find()
+                || (unquotedSyntax.contains("comment") && STARROCKS_COLUMN_COMMENT.matcher(normalized).find())
                 || STARROCKS_UNTYPED_COMPACTION.matcher(normalized).find()
                 || STARROCKS_TABLE_PROPERTIES.matcher(normalized).find()
                 || (unquotedSyntax.contains("properties") && STARROCKS_ROLLUP_COLUMN_CHANGE.matcher(identifierPlaceholderSyntax).find())) {
