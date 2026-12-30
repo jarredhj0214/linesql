@@ -1272,6 +1272,34 @@ public class SparkDialectParserTest {
     }
 
     @Test
+    public void preservesOnlyKnownSourcesWhenTheLeftSetWildcardWidthIsUnknown() {
+        String sql = "WITH stage AS (SELECT batch, * FROM app.current_sales "
+                + "UNION ALL SELECT old_batch, legacy_id, price FROM app.history) ";
+        LineageResult result = LineSql.parse(sql + "SELECT batch, stage.amount FROM stage", SqlDialect.SPARK);
+        ColumnLineage batch = result.getColumnLineage().get(0);
+        assertEquals(ColumnSourceStatus.RESOLVED, batch.getSourceStatus());
+        assertEquals(Arrays.asList("app.current_sales.batch", "app.history.old_batch"),
+                batch.getSources().stream().map(SparkDialectParserTest::columnName).collect(Collectors.toList()));
+        ColumnLineage amount = result.getColumnLineage().get(1);
+        assertEquals(ColumnSourceStatus.PARTIAL, amount.getSourceStatus());
+        assertEquals(Arrays.asList("app.current_sales.amount"),
+                amount.getSources().stream().map(SparkDialectParserTest::columnName).collect(Collectors.toList()));
+        assertTrue(result.getDiagnostics().stream().anyMatch(d -> "COLUMN_LINEAGE_PARTIAL".equals(d.getCode())));
+    }
+
+    @Test
+    public void bindsTheRightSetColumnsWhenTheLeftWildcardSchemaIsOrdered() {
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("app.current_sales", new LinkedHashSet<>(Arrays.asList("id", "amount")));
+        LineageResult result = LineSql.parse("SELECT stage.amount FROM (SELECT * FROM app.current_sales "
+                + "UNION ALL SELECT legacy_id, price FROM app.history) stage", SqlDialect.SPARK, context);
+        ColumnLineage amount = result.getColumnLineage().get(0);
+        assertEquals(ColumnSourceStatus.RESOLVED, amount.getSourceStatus());
+        assertEquals(Arrays.asList("app.current_sales.amount", "app.history.price"),
+                amount.getSources().stream().map(SparkDialectParserTest::columnName).collect(Collectors.toList()));
+    }
+
+    @Test
     public void preservesWildcardSourcesAcrossUnionStar() {
         LineageResult result = LineSql.parse("select * from ods.users union all select * from dwd.users");
 
