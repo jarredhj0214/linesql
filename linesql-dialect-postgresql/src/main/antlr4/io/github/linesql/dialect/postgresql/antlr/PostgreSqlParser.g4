@@ -681,8 +681,17 @@ mergeMatchedAction
 
 mergeNotMatchedAction
     : INSERT (LPAREN identifierList RPAREN)? (OVERRIDING (SYSTEM | USER) VALUE)?
-      (VALUES LPAREN expressionList RPAREN | DEFAULT VALUES)
+      (VALUES LPAREN mergeInsertValues RPAREN | DEFAULT VALUES)
     | DO NOTHING
+    ;
+
+mergeInsertValues
+    : mergeInsertValue (COMMA mergeInsertValue)*
+    ;
+
+mergeInsertValue
+    : qualifiedName DOT STAR
+    | expression
     ;
 
 assignmentList

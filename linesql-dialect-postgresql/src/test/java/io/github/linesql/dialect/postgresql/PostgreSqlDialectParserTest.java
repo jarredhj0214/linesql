@@ -38,6 +38,38 @@ import static org.junit.Assert.assertTrue;
 public class PostgreSqlDialectParserTest {
 
     @Test
+    public void expandsPostgresMergeInsertQualifiedStarBySourcePosition() {
+        String sql = "MERGE INTO reports.orders t USING "
+                + "(SELECT event_id, amount FROM stage.events) s ON t.order_key = s.event_id "
+                + "WHEN NOT MATCHED THEN INSERT (order_key, total_amount) VALUES (s.*)";
+        LineageResult result = LineSql.parse(sql, SqlDialect.POSTGRESQL);
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertEquals(Arrays.asList("order_key", "total_amount"), result.getColumnLineage().stream()
+                .map(column -> column.getTarget().getName()).collect(Collectors.toList()));
+        assertEquals(Arrays.asList("event_id", "amount"), result.getColumnLineage().stream()
+                .map(column -> column.getSources().get(0).getName()).collect(Collectors.toList()));
+    }
+
+    @Test
+    public void keepsPostgresMergeQualifiedWildcardSymbolicWithoutAnOrderedSource() {
+        String sql = "MERGE INTO reports.orders t USING stage.events s ON t.order_key = s.event_id "
+                + "WHEN NOT MATCHED THEN INSERT (order_key, total_amount) VALUES (s.*)";
+        ParseContext context = new ParseContext();
+        LineageResult unknown = LineSql.parse(sql, SqlDialect.POSTGRESQL, context);
+        assertTrue(unknown.getDiagnostics().toString(), unknown.getDiagnostics().stream()
+                .noneMatch(diagnostic -> diagnostic.getSeverity().name().equals("ERROR")));
+        ColumnLineage symbolic = unknown.getColumnLineage().get(0);
+        assertEquals("*", symbolic.getTarget().getName());
+        assertEquals("*", symbolic.getSources().get(0).getName());
+        assertEquals(new TableRef(null, "stage", "events"), symbolic.getSources().get(0).getTable());
+
+        context.getTableColumns().put("stage.events", new LinkedHashSet<>(Arrays.asList("event_id", "amount")));
+        LineageResult ordered = LineSql.parse(sql, SqlDialect.POSTGRESQL, context);
+        assertEquals(Arrays.asList("event_id", "amount"), ordered.getColumnLineage().stream()
+                .map(column -> column.getSources().get(0).getName()).collect(Collectors.toList()));
+    }
+
+    @Test
     public void bindsPostgresMergeInsertValuesToTheOrderedTargetPrefix() {
         String sql = "MERGE INTO reports.orders t USING stage.events s ON t.order_key = s.event_id "
                 + "WHEN NOT MATCHED THEN INSERT VALUES (s.event_id, s.amount + s.tax)";
