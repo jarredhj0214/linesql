@@ -1664,19 +1664,18 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         if (union.UNION() == null) {
             return;
         }
-        List<ColumnLineage> anchor = lineageForQueryTerm(union.left, true).getColumnLineage();
+        List<ColumnLineage> anchor = lineageForQueryTerm(union.left, false).getColumnLineage();
         if (aliases.isEmpty() || aliases.size() == anchor.size()) {
             LineageModelUtils.registerRecursiveColumnSources(derivedColumnLineage, name, anchor, aliases,
-                    () -> lineageForQueryTerm(union.right, true).getColumnLineage());
+                    () -> lineageForQueryTerm(union.right, false).getColumnLineage());
         }
     }
 
     @Override
     public Void visitSetOperation(StarRocksParser.SetOperationContext ctx) {
-        boolean explicitOutput = setOutputWidth(ctx) > 0;
         boolean preserveExclusionPositions = preserveSetExclusionPositions || hasSetWildcardExclusion(ctx);
-        LineageResult leftResult = lineageForQueryTerm(ctx.left, explicitOutput, preserveExclusionPositions);
-        LineageResult rightResult = lineageForQueryTerm(ctx.right, explicitOutput, preserveExclusionPositions);
+        LineageResult leftResult = lineageForQueryTerm(ctx.left, preserveExclusionPositions);
+        LineageResult rightResult = lineageForQueryTerm(ctx.right, preserveExclusionPositions);
         for (TableRef table : leftResult.getInputTables()) {
             addInputTable(table, false);
         }
@@ -1688,21 +1687,18 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         List<ColumnLineage> merged = LineageModelUtils.mergeSetColumnLineage(leftResult, rightResult);
         List<ColumnLineage> left = leftResult.getColumnLineage();
         List<ColumnLineage> right = rightResult.getColumnLineage();
-        if (preserveExclusionPositions || hasUnresolvedWildcard(left) || hasUnresolvedWildcard(right)) {
-            int leftWildcard = firstWildcardPosition(left);
-            int rightWildcard = firstWildcardPosition(right);
-            if (leftWildcard >= 0 || rightWildcard >= 0) {
-                // An inherited wildcard can be discovered after a branch has dropped unnamed positions.
-                int prefix = preserveExclusionPositions
-                        ? Math.min(leftWildcard < 0 ? left.size() : leftWildcard,
-                                rightWildcard < 0 ? right.size() : rightWildcard)
-                        : 0;
-                merged = new ArrayList<>(merged.subList(0, prefix));
-                List<ColumnRef> unassigned = new ArrayList<>();
-                appendColumnSources(unassigned, left, prefix);
-                appendColumnSources(unassigned, right, prefix);
-                merged.add(symbolicColumn(null, unassigned));
-            }
+        int leftWildcard = firstWildcardPosition(left);
+        int rightWildcard = firstWildcardPosition(right);
+        boolean onlyWildcards = leftWildcard == 0 && left.size() == 1 && rightWildcard == 0 && right.size() == 1;
+        if ((leftWildcard >= 0 || rightWildcard >= 0) && !onlyWildcards) {
+            // An unexpanded wildcard can occupy several positions. Only the preceding columns can be paired.
+            int prefix = Math.min(leftWildcard < 0 ? left.size() : leftWildcard,
+                    rightWildcard < 0 ? right.size() : rightWildcard);
+            merged = new ArrayList<>(merged.subList(0, prefix));
+            List<ColumnRef> unassigned = new ArrayList<>();
+            appendColumnSources(unassigned, left, prefix);
+            appendColumnSources(unassigned, right, prefix);
+            merged.add(symbolicColumn(null, unassigned));
         }
         result.setColumnLineage(merged);
         return null;
@@ -2538,11 +2534,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         LineageModelUtils.mergeColumnUsages(result, relationResult);
     }
 
-    private LineageResult lineageForQueryTerm(StarRocksParser.QueryTermContext queryTerm, boolean explicitOutput) {
-        return lineageForQueryTerm(queryTerm, explicitOutput, false);
-    }
-
-    private LineageResult lineageForQueryTerm(StarRocksParser.QueryTermContext queryTerm, boolean explicitOutput,
+    private LineageResult lineageForQueryTerm(StarRocksParser.QueryTermContext queryTerm,
                                               boolean preserveExclusionPositions) {
         LineageResult queryResult = new LineageResult();
         StarRocksLineageVisitor queryVisitor = new StarRocksLineageVisitor(queryResult);
@@ -2556,9 +2548,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         queryVisitor.derivedOutputPositions.putAll(derivedOutputPositions);
         queryVisitor.derivedAliases.putAll(derivedAliases);
         queryVisitor.derivedReferences.addAll(derivedReferences);
-        if (explicitOutput) {
-            queryVisitor.setBranchSelect = explicitSelect(unwrapQueryTerm(queryTerm));
-        }
+        queryVisitor.setBranchSelect = selectClause(unwrapQueryTerm(queryTerm));
         queryVisitor.visit(queryTerm);
         queryVisitor.finalizeResult();
         return queryResult;
@@ -3009,11 +2999,6 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         }
         List<ColumnLineage> columns = wildcardProjectionColumns(projection);
         return columns != null && firstWildcardPosition(columns) >= 0;
-    }
-
-    private static boolean hasUnresolvedWildcard(List<ColumnLineage> columns) {
-        return columns.stream().anyMatch(column -> "*".equals(column.getTarget().getName())
-                && ColumnSources.isIncomplete(column.getSources()));
     }
 
     private static int firstWildcardPosition(List<ColumnLineage> columns) {
