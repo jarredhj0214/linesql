@@ -127,6 +127,25 @@ public class OracleCatalogJoinTest {
         assertColumn(quoted, "bare_value", ColumnSourceStatus.RESOLVED, "lookup_data.CASE_COST");
     }
 
+    @Test
+    public void resolvesMixedJoinColumnsFromAnExplicitCteColumnList() {
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("app.lookup_data", new HashSet<>(Arrays.asList("QUOTED_COST", "LOOKUP_ID")));
+        String sql = "WITH q (partial_cost, \"Quoted_Cost\", missing_cost) AS "
+                + "(SELECT p.amount + absent, 7, absent FROM app.payments p JOIN app.fees f ON p.id = f.id) "
+                + "SELECT partial_cost, \"Quoted_Cost\" AS quoted_value, quoted_cost AS bare_value, "
+                + "missing_cost, lookup_id FROM q CROSS JOIN app.lookup_data";
+        LineageResult result = parse(sql, context);
+        assertColumn(result, "partial_cost", ColumnSourceStatus.PARTIAL, "payments.amount");
+        assertColumn(result, "quoted_value", ColumnSourceStatus.SOURCE_FREE);
+        assertColumn(result, "bare_value", ColumnSourceStatus.RESOLVED, "lookup_data.QUOTED_COST");
+        assertColumn(result, "missing_cost", ColumnSourceStatus.UNRESOLVED);
+        assertColumn(result, "lookup_id", ColumnSourceStatus.RESOLVED, "lookup_data.LOOKUP_ID");
+
+        context.getTableColumns().get("app.lookup_data").add("Quoted_Cost");
+        assertColumn(parse(sql, context), "quoted_value", ColumnSourceStatus.UNRESOLVED);
+    }
+
     private static ParseContext schemas() {
         ParseContext context = new ParseContext();
         context.getTableColumns().put("app.orders", new HashSet<>(Arrays.asList("ID", "AMOUNT")));

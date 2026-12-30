@@ -838,10 +838,18 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
         for (OracleParser.NamedQueryContext namedQuery : ctx.namedQuery()) {
             String cteName = cleanIdentifier(namedQuery.name).toLowerCase(Locale.ROOT);
             cteNames.add(cteName);
-            List<String> aliases = cteColumnAliases(namedQuery);
+            List<String> identifiers = cteColumnAliasIdentifiers(namedQuery);
+            List<String> aliases = new ArrayList<>(identifiers.size());
+            for (String identifier : identifiers) {
+                aliases.add(cleanIdentifier(identifier));
+            }
             seedRecursiveRelation(cteName, namedQuery.query(), aliases);
-            registerDerivedRelation(cteName, namedQuery.query(), aliases);
+            registerDerivedRelation(cteName, namedQuery.query(), identifiers);
             Map<String, List<ColumnRef>> columns = derivedColumnLineage.get(cteName);
+            if (namedQuery.searchClause() != null || namedQuery.cycleClause() != null) {
+                // These clauses add output columns beyond the declared aliases.
+                knownDerivedOutputs.remove(columns);
+            }
             if (namedQuery.searchClause() != null) {
                 OracleParser.SearchClauseContext search = namedQuery.searchClause();
                 columns.put(cleanIdentifier(search.orderColumn.getText()), cteKeySources(columns, search.identifierList()));
@@ -1903,14 +1911,14 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
         }
     }
 
-    private void registerDerivedRelation(String name, OracleParser.QueryContext query, List<String> columnAliases) {
-        registerDerivedRelation(name, query, columnAliases, false);
+    private void registerDerivedRelation(String name, OracleParser.QueryContext query, List<String> aliasIdentifiers) {
+        registerDerivedRelation(name, query, aliasIdentifiers, false);
     }
 
     private void registerDerivedRelation(
             String name,
             OracleParser.QueryContext query,
-            List<String> columnAliases,
+            List<String> aliasIdentifiers,
             boolean inheritOuterScope) {
         LineageResult relationResult = new LineageResult();
         OracleLineageVisitor relationVisitor = new OracleLineageVisitor(relationResult, context);
@@ -1918,11 +1926,11 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
         relationVisitor.derivedColumnLineage.putAll(derivedColumnLineage);
         relationVisitor.knownDerivedOutputs.putAll(knownDerivedOutputs);
         relationVisitor.derivedAliases.putAll(derivedAliases);
-        if (cteNames.contains(name) && !columnAliases.isEmpty()
+        if (cteNames.contains(name) && !aliasIdentifiers.isEmpty()
                 && !relationVisitor.derivedColumnLineage.containsKey(name)) {
             Map<String, List<ColumnRef>> recursiveColumns = new LinkedHashMap<>();
-            for (String columnAlias : columnAliases) {
-                recursiveColumns.put(columnAlias, new ArrayList<>());
+            for (String identifier : aliasIdentifiers) {
+                recursiveColumns.put(cleanIdentifier(identifier), new ArrayList<>());
             }
             relationVisitor.derivedColumnLineage.put(name, recursiveColumns);
             relationVisitor.derivedAliases.put(name, name);
@@ -1935,7 +1943,7 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
             relationVisitor.hasTransformedJoinInput = hasTransformedJoinInput;
         }
         relationVisitor.preserveDerivedPositions = true;
-        if (!columnAliases.isEmpty()) {
+        if (!aliasIdentifiers.isEmpty()) {
             relationVisitor.setBranchSelect = explicitBranchSelect(query.queryTerm());
         }
         relationVisitor.visit(query);
@@ -1945,15 +1953,14 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
         List<ColumnLineage> lineages = relationResult.getColumnLineage();
         for (int i = 0; i < lineages.size(); i++) {
             ColumnLineage lineage = lineages.get(i);
-            String columnName = i < columnAliases.size() ? columnAliases.get(i) : lineage.getTarget().getName();
+            String columnName = i < aliasIdentifiers.size() ? cleanIdentifier(aliasIdentifiers.get(i))
+                    : lineage.getTarget().getName();
             columns.put(columnName, lineage.getSources());
         }
         derivedColumnLineage.put(name, columns);
-        if (columnAliases.isEmpty()) {
-            Map<String, List<ColumnRef>> catalogColumns = catalogOutputColumns(query.queryTerm(), lineages);
-            if (catalogColumns != null) {
-                knownDerivedOutputs.put(columns, catalogColumns);
-            }
+        Map<String, List<ColumnRef>> catalogColumns = catalogOutputColumns(query.queryTerm(), lineages, aliasIdentifiers);
+        if (catalogColumns != null) {
+            knownDerivedOutputs.put(columns, catalogColumns);
         }
         for (TableRef table : relationResult.getInputTables()) {
             addInputTable(table, false);
@@ -1962,10 +1969,19 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
     }
 
     private static Map<String, List<ColumnRef>> catalogOutputColumns(
-            OracleParser.QueryTermContext term, List<ColumnLineage> lineages) {
+            OracleParser.QueryTermContext term, List<ColumnLineage> lineages, List<String> aliasIdentifiers) {
         int width = explicitOutputWidth(term);
-        if (width == 0 || width != lineages.size()) {
+        if (width == 0 || width != lineages.size() || (!aliasIdentifiers.isEmpty() && aliasIdentifiers.size() != width)) {
             return null;
+        }
+        if (!aliasIdentifiers.isEmpty()) {
+            Map<String, List<ColumnRef>> columns = new LinkedHashMap<>();
+            for (int i = 0; i < width; i++) {
+                if (columns.put(catalogColumnName(aliasIdentifiers.get(i)), lineages.get(i).getSources()) != null) {
+                    return null;
+                }
+            }
+            return columns;
         }
         term = unwrapSetBranch(term);
         while (term instanceof OracleParser.SetOperationContext) {
@@ -1989,12 +2005,15 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
                 }
                 identifier = direct.group(1);
             }
-            String name = identifier.startsWith("\"") ? cleanIdentifier(identifier) : identifier.toUpperCase(Locale.ROOT);
-            if (columns.put(name, lineages.get(ordinal).getSources()) != null) {
+            if (columns.put(catalogColumnName(identifier), lineages.get(ordinal).getSources()) != null) {
                 return null;
             }
         }
         return columns;
+    }
+
+    private static String catalogColumnName(String identifier) {
+        return identifier.startsWith("\"") ? cleanIdentifier(identifier) : identifier.toUpperCase(Locale.ROOT);
     }
 
     private LineageResult lineageForQueryTerm(OracleParser.QueryTermContext queryTerm) {
@@ -3091,11 +3110,11 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
         return cleanIdentifier(ctx.strictIdentifier().getText());
     }
 
-    private static List<String> cteColumnAliases(OracleParser.NamedQueryContext ctx) {
+    private static List<String> cteColumnAliasIdentifiers(OracleParser.NamedQueryContext ctx) {
         List<String> aliases = new ArrayList<>();
         if (ctx.columnAliases != null) {
             for (OracleParser.IdentifierContext id : ctx.columnAliases.identifier()) {
-                aliases.add(cleanIdentifier(id));
+                aliases.add(id.getText());
             }
         }
         return aliases;
