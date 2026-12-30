@@ -4,6 +4,8 @@ import io.github.linesql.core.model.LineageResult;
 import io.github.linesql.core.model.TableRef;
 import io.github.linesql.core.model.ColumnRef;
 import io.github.linesql.core.model.ColumnLineage;
+import io.github.linesql.core.model.ColumnSourceStatus;
+import io.github.linesql.core.model.ColumnSources;
 import io.github.linesql.core.util.LineageModelUtils;
 import io.github.linesql.core.model.ParseContext;
 import io.github.linesql.core.model.ParseOptions;
@@ -133,6 +135,58 @@ public class DefaultSqlLineageParserTest {
         assertEquals(SqlDialect.SPARK, result.getDialect());
         assertEquals("original", context.getDefaultSchema());
         assertTrue(context.getSessionStringVariables(SqlDialect.FLINK).isEmpty());
+    }
+
+    @Test
+    public void retainsPhysicalSourcesSharedByConflictingReadCandidates() {
+        TableRef orders = new TableRef(null, "app", "orders");
+        ColumnRef amount = new ColumnRef(orders, "amount");
+        ColumnRef fee = new ColumnRef(orders, "fee");
+        ColumnRef tax = new ColumnRef(orders, "tax");
+        ColumnRef total = new ColumnRef(null, "total");
+        ColumnRef different = new ColumnRef(null, "different");
+        ColumnLineage marker = LineageModelUtils.columnLineage(null, "marker",
+                ColumnSources.complete(Collections.emptyList()), "1");
+        FakeParser spark = new FakeParser(SqlDialect.SPARK) {
+            @Override
+            public LineageResult parse(String sql, ParseOptions options, ParseContext context) {
+                return LineageResult.error(SqlDialect.SPARK, "SPARK_PARSE_ERROR", "Unsupported by Spark");
+            }
+        };
+        FakeParser mysql = readCandidate(SqlDialect.MYSQL, orders, Arrays.asList(
+                LineageModelUtils.columnLineage(total, ColumnSources.complete(Arrays.asList(amount, fee)), "amount + fee"),
+                LineageModelUtils.columnLineage(different, ColumnSources.complete(Collections.singletonList(fee)), "fee"),
+                marker));
+        FakeParser starRocks = readCandidate(SqlDialect.STARROCKS, orders, Arrays.asList(
+                LineageModelUtils.columnLineage(total, ColumnSources.complete(Arrays.asList(amount, tax)), "amount + tax"),
+                LineageModelUtils.columnLineage(different, ColumnSources.complete(Collections.singletonList(tax)), "tax"),
+                marker));
+        DefaultSqlLineageParser parser = new DefaultSqlLineageParser(
+                Arrays.asList(spark, mysql, starRocks), new SimpleDialectDetector(), Collections::singletonList);
+
+        LineageResult result = parser.parseScript("SELECT total, different FROM app.orders").get(0);
+
+        assertEquals(SqlDialect.UNKNOWN, result.getDialect());
+        assertTrue(result.getDiagnostics().stream().anyMatch(diagnostic ->
+                "DIALECT_AMBIGUOUS".equals(diagnostic.getCode())));
+        assertEquals(2, result.getColumnLineage().size());
+        ColumnLineage agreed = result.getColumnLineage().get(0);
+        assertEquals(total, agreed.getTarget());
+        assertEquals(ColumnSourceStatus.PARTIAL, agreed.getSourceStatus());
+        assertEquals(Collections.singletonList(amount), agreed.getSources());
+        assertEquals(ColumnSourceStatus.SOURCE_FREE, result.getColumnLineage().get(1).getSourceStatus());
+    }
+
+    private static FakeParser readCandidate(SqlDialect dialect, TableRef input, List<ColumnLineage> outputs) {
+        return new FakeParser(dialect) {
+            @Override
+            public LineageResult parse(String sql, ParseOptions options, ParseContext context) {
+                LineageResult result = super.parse(sql, options, context);
+                result.setInputTables(Collections.singletonList(input));
+                result.setColumnLineage(outputs);
+                return result;
+            }
+        };
     }
 
     private static class FakeParser implements DialectParser {
