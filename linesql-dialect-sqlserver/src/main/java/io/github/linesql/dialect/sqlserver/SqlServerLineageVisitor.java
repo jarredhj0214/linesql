@@ -84,6 +84,8 @@ class SqlServerLineageVisitor extends SqlServerParserBaseVisitor<Void> {
     private final Set<String> xmlNodeRelations = new LinkedHashSet<>();
     private final Set<String> documentTableRelations = new LinkedHashSet<>();
     private final Map<String, Map<String, List<ColumnRef>>> derivedColumnLineage = new LinkedHashMap<>();
+    private final Set<Map<String, List<ColumnRef>>> knownDerivedOutputs =
+            Collections.newSetFromMap(new IdentityHashMap<>());
     private final Map<String, String> derivedAliases = new LinkedHashMap<>();
     private final Set<String> derivedReferences = new LinkedHashSet<>();
     private final Map<SqlServerParser.QueryContext, LineageResult> subqueryResults = new IdentityHashMap<>();
@@ -2206,6 +2208,7 @@ class SqlServerLineageVisitor extends SqlServerParserBaseVisitor<Void> {
         relationVisitor.cteNames.addAll(cteNames);
         relationVisitor.tableAliases.putAll(tableAliases);
         relationVisitor.derivedColumnLineage.putAll(derivedColumnLineage);
+        relationVisitor.knownDerivedOutputs.addAll(knownDerivedOutputs);
         relationVisitor.derivedAliases.putAll(derivedAliases);
         if (cteNames.contains(name) && !columnAliases.isEmpty()
                 && !relationVisitor.derivedColumnLineage.containsKey(name)) {
@@ -2231,6 +2234,10 @@ class SqlServerLineageVisitor extends SqlServerParserBaseVisitor<Void> {
             columns.put(columnName, lineage.getSources());
         }
         derivedColumnLineage.put(name, columns);
+        int width = explicitOutputWidth(query.queryTerm());
+        if (width > 0 && width == columns.size() && width == lineages.size() && !columns.containsKey("*")) {
+            knownDerivedOutputs.add(columns);
+        }
         for (TableRef table : relationResult.getInputTables()) {
             addInputTable(table, false);
         }
@@ -2259,6 +2266,7 @@ class SqlServerLineageVisitor extends SqlServerParserBaseVisitor<Void> {
         queryVisitor.cteNames.addAll(cteNames);
         queryVisitor.tableAliases.putAll(tableAliases);
         queryVisitor.derivedColumnLineage.putAll(derivedColumnLineage);
+        queryVisitor.knownDerivedOutputs.addAll(knownDerivedOutputs);
         queryVisitor.derivedAliases.putAll(derivedAliases);
         queryVisitor.derivedReferences.addAll(derivedReferences);
         queryVisitor.correlatedScope = correlatedScope;
@@ -2462,6 +2470,11 @@ class SqlServerLineageVisitor extends SqlServerParserBaseVisitor<Void> {
             }
             SourceColumn sourceColumn = scopedSourceColumn(rawSourceColumn);
             List<ColumnRef> derivedRefs = derivedColumnRefs(sourceColumn);
+            if (derivedRefs == null && sourceColumn.qualifier == null && !sourceColumn.name.contains(".")
+                    && currentDmlTarget == null && !physicalJoin && !hasTransformedJoinInput
+                    && visibleRelations.size() > 1 && visibleRelationCount == visibleRelations.size()) {
+                derivedRefs = knownMixedInputColumnRefs(sourceColumn);
+            }
             if (derivedRefs != null) {
                 incomplete |= ColumnSources.isIncomplete(derivedRefs);
                 refs.addAll(derivedRefs);
@@ -2487,6 +2500,50 @@ class SqlServerLineageVisitor extends SqlServerParserBaseVisitor<Void> {
             refs.add(new ColumnRef(table, sourceColumn.name));
         }
         return incomplete ? ColumnSources.incomplete(refs) : refs;
+    }
+
+    private List<ColumnRef> knownMixedInputColumnRefs(SourceColumn sourceColumn) {
+        if (context == null || visibleRelations.stream().noneMatch(relation -> relation.table != null)) {
+            return null;
+        }
+        List<ColumnRef> found = null;
+        for (VisibleRelation relation : visibleRelations) {
+            List<ColumnRef> refs = null;
+            if (relation.table != null) {
+                Set<String> schema = context.getTableColumns().get(catalogTableKey(relation.table));
+                if (schema == null || schema.isEmpty()) {
+                    return null;
+                }
+                for (String column : schema) {
+                    if (sourceColumn.name.equalsIgnoreCase(column)) {
+                        if (refs != null || !sourceColumn.name.equals(column)) {
+                            return ColumnSources.incomplete(Collections.emptyList());
+                        }
+                        refs = Collections.singletonList(new ColumnRef(relation.table, column));
+                    }
+                }
+            } else {
+                Map<String, List<ColumnRef>> columns = derivedColumnLineage.get(relation.derivedName);
+                if (!knownDerivedOutputs.contains(columns)) {
+                    return null;
+                }
+                for (Map.Entry<String, List<ColumnRef>> column : columns.entrySet()) {
+                    if (sourceColumn.name.equalsIgnoreCase(column.getKey())) {
+                        if (refs != null || !sourceColumn.name.equals(column.getKey())) {
+                            return ColumnSources.incomplete(Collections.emptyList());
+                        }
+                        refs = column.getValue();
+                    }
+                }
+            }
+            if (refs != null) {
+                if (found != null) {
+                    return ColumnSources.incomplete(Collections.emptyList());
+                }
+                found = refs;
+            }
+        }
+        return found == null ? ColumnSources.incomplete(Collections.emptyList()) : found;
     }
 
     private ColumnRef resolvePhysicalJoinColumn(String name) {
@@ -2791,6 +2848,7 @@ class SqlServerLineageVisitor extends SqlServerParserBaseVisitor<Void> {
         queryVisitor.cteNames.addAll(cteNames);
         queryVisitor.tableAliases.putAll(tableAliases);
         queryVisitor.derivedColumnLineage.putAll(derivedColumnLineage);
+        queryVisitor.knownDerivedOutputs.addAll(knownDerivedOutputs);
         queryVisitor.derivedAliases.putAll(derivedAliases);
         queryVisitor.setBranchSelect = explicitBranchSelect(query.queryTerm());
         queryVisitor.visit(query);
