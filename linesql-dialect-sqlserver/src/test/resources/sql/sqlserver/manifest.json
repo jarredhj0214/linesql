@@ -446,10 +446,9 @@
       ],
       "outputTables": [],
       "columnLineage": [
-        {"target": "key", "sources": []},
         {
           "target": "rank",
-          "sources": []
+          "sources": ["dbo.products.title", "dbo.products.description"]
         }
       ],
       "columnUsages": [
@@ -475,7 +474,7 @@
       "columnLineage": [
         {
           "target": "rank",
-          "sources": []
+          "sources": ["dbo.documents.body"]
         }
       ],
       "columnUsages": [
