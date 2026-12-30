@@ -13,6 +13,7 @@ import io.github.linesql.core.model.ParseOptions;
 import io.github.linesql.core.model.ParsedSql;
 import io.github.linesql.core.model.SqlDialect;
 import io.github.linesql.core.model.StatementType;
+import io.github.linesql.core.model.TableRef;
 import org.antlr.v4.runtime.CharStreams;
 import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.misc.Interval;
@@ -43,6 +44,21 @@ public class SparkDialectParserTest {
         ParsedSql parsed = spark.parseSyntax(sql, ParseOptions.defaults());
         assertTrue(parsed.getDiagnostics().toString(), parsed.isSuccess());
         assertEquals(sql, parsed.getSql());
+    }
+
+    @Test
+    public void keepsSparkExplainPlansOutOfSessionState() {
+        LineageResult insert = LineSql.parse(
+                "EXPLAIN INSERT INTO reports.orders SELECT id FROM sales.orders", SqlDialect.SPARK);
+        assertEquals(StatementType.READ_METADATA, insert.getStatementType());
+        assertEquals(Collections.singletonList(new TableRef(null, "sales", "orders")), insert.getInputTables());
+        assertEquals(Collections.singletonList(new TableRef(null, "reports", "orders")), insert.getOutputTables());
+
+        List<LineageResult> script = LineSql.parseScript(
+                "EXPLAIN CREATE TEMPORARY VIEW staging AS SELECT id FROM sales.orders; SELECT * FROM staging",
+                SqlDialect.SPARK);
+        assertEquals(StatementType.READ_METADATA, script.get(0).getStatementType());
+        assertEquals(Collections.singletonList(new TableRef(null, null, "staging")), script.get(1).getInputTables());
     }
 
     @Test
