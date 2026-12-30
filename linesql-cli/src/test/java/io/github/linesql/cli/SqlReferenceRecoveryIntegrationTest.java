@@ -21,6 +21,28 @@ public class SqlReferenceRecoveryIntegrationTest {
     }
 
     @Test
+    public void keepsAgreedColumnsWhileReportingAnAmbiguousRead() {
+        String query = "SELECT a.id, GROUP_CONCAT(label ORDER BY position) AS listed "
+                + "FROM app.header a JOIN app.items b ON a.id = b.header_id GROUP BY a.id";
+        LineageResult result = LineSql.parse(query);
+        assertEquals(SqlDialect.UNKNOWN, result.getDialect());
+        assertEquals(StatementType.SELECT, result.getStatementType());
+        assertTrue(result.getDiagnostics().stream().anyMatch(d -> d.getSeverity() == DiagnosticSeverity.ERROR
+                && d.getCode().equals("DIALECT_AMBIGUOUS")));
+        assertEquals(1, result.getColumnLineage().size());
+        ColumnLineage agreed = result.getColumnLineage().get(0);
+        assertEquals("id", agreed.getTarget().getName());
+        assertEquals(ColumnSourceStatus.RESOLVED, agreed.getSourceStatus());
+        assertEquals(1, agreed.getSources().size());
+        assertEquals(new TableRef(null, "app", "header"), agreed.getSources().get(0).getTable());
+        assertEquals("id", agreed.getSources().get(0).getName());
+
+        LineageResult duplicate = LineSql.parse(query.replace("SELECT a.id,", "SELECT a.id, b.header_id AS id,"));
+        assertTrue(duplicate.getDiagnostics().stream().anyMatch(d -> d.getCode().equals("DIALECT_AMBIGUOUS")));
+        assertTrue(duplicate.getColumnLineage().stream().noneMatch(c -> c.getTarget().getName().equalsIgnoreCase("id")));
+    }
+
+    @Test
     public void automaticallyRecognizesOracleMultitableInserts() {
         String targets = "INTO mart.sale_archive (id) VALUES (id) INTO mart.sale_audit (id) VALUES (id) ";
         String source = "SELECT id FROM app.sales";

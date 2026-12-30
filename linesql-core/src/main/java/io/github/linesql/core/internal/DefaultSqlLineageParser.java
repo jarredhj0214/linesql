@@ -19,6 +19,7 @@ import io.github.linesql.core.spi.DialectDetector;
 import io.github.linesql.core.spi.DialectParser;
 import io.github.linesql.core.spi.SplitDialectParser;
 import io.github.linesql.core.spi.StatementSplitter;
+import io.github.linesql.core.util.LineageModelUtils;
 import io.github.linesql.core.util.SqlTextNormalizer;
 
 import java.util.ArrayList;
@@ -27,6 +28,7 @@ import java.util.Collections;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.ServiceLoader;
@@ -284,7 +286,7 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
                     result.setOutputTables(new ArrayList<>());
                     result.setReferencedColumns(fields);
                     result.setOutputColumns(outputs);
-                    result.setColumnLineage(new ArrayList<>());
+                    result.setColumnLineage(agreedReadColumnLineage(accepted.values(), tables));
                     result.setColumnUsages(new ArrayList<>());
                     return result;
                 }
@@ -511,6 +513,61 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
                         && candidate.getInputTables().isEmpty()
                         && candidate.getOutputTables().equals(rename.getInputTables())
                         && candidate.getColumnLineage().isEmpty()));
+    }
+
+    private static List<ColumnLineage> agreedReadColumnLineage(Collection<LineageResult> candidates,
+                                                              List<TableRef> sharedTables) {
+        List<Map<String, List<ColumnLineage>>> indexed = candidates.stream()
+                .map(DefaultSqlLineageParser::readOutputColumns).collect(Collectors.toList());
+        List<ColumnLineage> agreed = new ArrayList<>();
+        for (Map.Entry<String, List<ColumnLineage>> output : indexed.get(0).entrySet()) {
+            if (output.getValue().size() != 1) {
+                continue;
+            }
+            ColumnLineage column = output.getValue().get(0);
+            ColumnSourceStatus status = column.getSourceStatus();
+            boolean sourceFree = status == ColumnSourceStatus.SOURCE_FREE && column.getSources().isEmpty();
+            boolean resolved = status == ColumnSourceStatus.RESOLVED && !column.getSources().isEmpty()
+                    && column.getSources().stream().allMatch(source -> source.getTable() != null
+                            && sharedTables.contains(source.getTable()) && !"*".equals(source.getName()));
+            if ((sourceFree || resolved) && indexed.stream().allMatch(candidate ->
+                    agreesOnReadColumn(column, candidate.get(output.getKey())))) {
+                ColumnLineage consensus = LineageModelUtils.columnLineage(column.getTarget(), column.getSources(), null);
+                consensus.setSourceStatus(status);
+                agreed.add(consensus);
+            }
+        }
+        return agreed;
+    }
+
+    private static Map<String, List<ColumnLineage>> readOutputColumns(LineageResult candidate) {
+        Map<String, List<ColumnLineage>> columns = new LinkedHashMap<>();
+        List<ColumnLineage> projections = new ArrayList<>(candidate.getColumnLineage());
+        projections.addAll(candidate.getUnresolvedColumns());
+        for (ColumnLineage projection : projections) {
+            ColumnRef target = projection.getTarget();
+            if (target != null && target.getTable() == null && target.getName() != null
+                    && !"*".equals(target.getName())) {
+                columns.computeIfAbsent(target.getName().toLowerCase(Locale.ROOT), name -> new ArrayList<>())
+                        .add(projection);
+            }
+        }
+        return columns;
+    }
+
+    private static boolean agreesOnReadColumn(ColumnLineage reference, List<ColumnLineage> matches) {
+        if (matches == null || matches.size() != 1) {
+            return false;
+        }
+        ColumnLineage candidate = matches.get(0);
+        return candidate.getSourceStatus() == reference.getSourceStatus()
+                && sameColumnRef(candidate.getTarget(), reference.getTarget())
+                && sameSourceSet(candidate.getSources(), reference.getSources())
+                && sameSourceSet(reference.getSources(), candidate.getSources());
+    }
+
+    private static boolean sameSourceSet(List<ColumnRef> left, List<ColumnRef> right) {
+        return left.stream().allMatch(source -> right.stream().anyMatch(other -> sameColumnRef(source, other)));
     }
 
     private static List<ColumnRef> commonFields(List<ColumnRef> fields, Map<SqlDialect, LineageResult> candidates,
