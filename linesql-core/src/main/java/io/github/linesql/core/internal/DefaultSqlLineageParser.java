@@ -45,6 +45,8 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
                     + ")\\s*;?$", Pattern.CASE_INSENSITIVE);
 
 
+    private static final Pattern EXPLAIN_PREFIX = Pattern.compile("^EXPLAIN\\b", Pattern.CASE_INSENSITIVE);
+
     private final Map<SqlDialect, DialectParser> parsers = new EnumMap<>(SqlDialect.class);
     private final DialectDetector dialectDetector;
     private final StatementSplitter statementSplitter;
@@ -220,7 +222,9 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
             return recovered;
         }
         if (accepted.size() > 1) {
-            LineageResult agreedStatement = sharedFlinkRead ? null : recoverAgreedStatement(statement, accepted);
+            String normalized = SqlTextNormalizer.normalize(statement).trim();
+            boolean explainedRead = EXPLAIN_PREFIX.matcher(normalized).find();
+            LineageResult agreedStatement = sharedFlinkRead ? null : recoverAgreedStatement(normalized, accepted, explainedRead);
             if (agreedStatement != null) {
                 return agreedStatement;
             }
@@ -231,7 +235,6 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
                             && status != ColumnSourceStatus.SOURCE_FREE))) {
                 return null;
             }
-            boolean explainedRead = isExplainStatement(statement);
             // Reads only: speculative parsers must not choose a session dialect or
             // mutate caller state. Empty/partial extraction cannot establish agreement.
             boolean agrees = (common.getStatementType() == StatementType.SELECT || common.getStatementType() == StatementType.READ_METADATA)
@@ -300,8 +303,8 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
      * Reuses static facts from agreeing parsers. Trials run with isolated session state, and a
      * shared result does not pick an execution dialect or replay mutations into the caller's context.
      */
-    private static LineageResult recoverAgreedStatement(String statement, Map<SqlDialect, LineageResult> accepted) {
-        String normalized = SqlTextNormalizer.normalize(statement).trim();
+    private static LineageResult recoverAgreedStatement(String normalized, Map<SqlDialect, LineageResult> accepted,
+                                                        boolean explained) {
         boolean tableMetadata = normalized.matches("(?is)^SHOW\\s+(?:(?:FULL\\s+)?COLUMNS\\s+(?:FROM|IN)"
                 + "|(?:INDEX(?:ES)?|KEYS)\\s+(?:FROM|IN)|CREATE\\s+(?:TABLE|VIEW))\\b.*");
         boolean viewRename = normalized.matches("(?is)^ALTER\\s+MATERIALIZED\\s+VIEW\\b.*\\bRENAME\\s+TO\\b.*");
@@ -338,7 +341,7 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
         }
         final Map<SqlDialect, LineageResult> candidates = accepted;
         LineageResult common = candidates.values().iterator().next();
-        boolean explainedWrite = isExplainStatement(normalized) && candidates.values().stream()
+        boolean explainedWrite = explained && candidates.values().stream()
                 .anyMatch(candidate -> candidate.getStatementType() == StatementType.READ_METADATA)
                 && candidates.values().stream().allMatch(candidate -> candidate.getStatementType() == StatementType.READ_METADATA
                         || candidate.getStatementType() == StatementType.INSERT);
@@ -609,7 +612,7 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
     }
 
     private static boolean isExplainStatement(String statement) {
-        return SqlTextNormalizer.normalize(statement).trim().matches("(?is)^EXPLAIN\\b.*");
+        return EXPLAIN_PREFIX.matcher(SqlTextNormalizer.normalize(statement).trim()).find();
     }
 
     private static boolean canRecoverSpark(ParseOptions options, DialectCandidate primary, LineageResult result) {
@@ -807,8 +810,8 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
             return LineageResult.error(dialect, "DIALECT_NOT_REGISTERED", "No parser registered for dialect: " + dialect);
         }
         LineageResult result = parser.parse(SqlTextNormalizer.normalize(sql, dialect), options, context);
-        if (isExplainStatement(sql) && context != null
-                && (context.getDefaultCatalog() != null || context.getDefaultSchema() != null)) {
+        if (context != null && (context.getDefaultCatalog() != null || context.getDefaultSchema() != null)
+                && isExplainStatement(sql)) {
             applyExplainNamespace(result, context);
         }
         return result;
