@@ -506,6 +506,14 @@ public class SimpleDialectDetector implements DialectDetector {
     private static final String SQL_IDENTIFIER =
             "(?:[a-z_][\\w$]*|" + BACKTICK_IDENTIFIER + "|" + DOUBLE_QUOTED_IDENTIFIER + ")";
 
+    private static final Pattern MYSQL_HANDLER_OR_MAINTENANCE = Pattern.compile(
+            "^\\s*(?:handler\\s+" + SQL_IDENTIFIER + "(?:\\s*\\.\\s*" + SQL_IDENTIFIER + ")?"
+                    + "\\s+(?:open|read|close)\\b"
+                    + "|flush\\s+(?:(?:local|no_write_to_binlog)\\s+)?"
+                    + "(?:tables|(?:binary\\s+|engine\\s+|error\\s+|general\\s+|relay\\s+|slow\\s+)?logs"
+                    + "|hosts|privileges|status|user_resources|optimizer_costs)\\b"
+                    + "|lock\\s+instance\\s+for\\s+backup\\b|unlock\\s+instance\\b)");
+
     private static final Pattern CREATE_TABLE_PREFIX = Pattern.compile("^\\s*create\\s+(?:temporary\\s+)?table\\b");
     private static final Pattern MYSQL_TABLE_OPTION_TOKEN = Pattern.compile(
             "(?<option>\\bengine\\b\\s*=?\\s*(?:innodb|myisam)\\b"
@@ -901,6 +909,8 @@ public class SimpleDialectDetector implements DialectDetector {
             candidates.add(candidate(SqlDialect.MYSQL, 0.97, "MySQL-compatible PREPARE SQL source"));
         } else if (MYSQL_RECURSION_SETTING.matcher(unquotedSyntax).find()) {
             candidates.add(candidate(SqlDialect.MYSQL, 0.98, "MySQL recursive CTE depth setting"));
+        } else if (MYSQL_HANDLER_OR_MAINTENANCE.matcher(relationSyntax).find()) {
+            candidates.add(candidate(SqlDialect.MYSQL, 0.98, "MySQL handler or instance maintenance syntax"));
         } else if (mysqlExecutableComment
                 || unquotedSyntax.matches("(?s).*\\bupdate\\b[^;]+\\bjoin\\b[^;]+\\bset\\b.*")
                 || unquotedSyntax.matches("(?s).*\\bdelete\\s+from\\b[^;]*\\busing\\b.*")

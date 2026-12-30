@@ -3367,6 +3367,32 @@ public class LineSqlAutoDetectionIntegrationTest {
         assertDialect(SqlDialect.SPARK, "SELECT 'ALTER DATABASE sales SET RECOVERY SIMPLE' AS note");
     }
 
+    @Test
+    public void recognizesMySqlHandlerAndInstanceMaintenance() {
+        String[] queries = {
+            "HANDLER app.orders OPEN AS open_orders",
+            "HANDLER `app`.`orders` READ FIRST WHERE id > 10",
+            "HANDLER app.orders CLOSE",
+            "FLUSH TABLES app.orders, app.payments",
+            "FLUSH TABLES WITH READ LOCK",
+            "FLUSH BINARY LOGS",
+            "FLUSH NO_WRITE_TO_BINLOG STATUS",
+            "LOCK INSTANCE FOR BACKUP",
+            "UNLOCK INSTANCE"
+        };
+        for (String sql : queries) {
+            LineageResult explicit = LineSql.parse(sql, SqlDialect.MYSQL);
+            LineageResult automatic = LineSql.parse(sql);
+            assertEquals(sql, SqlDialect.MYSQL, automatic.getDialect());
+            assertEquals(sql, explicit.getStatementType(), automatic.getStatementType());
+            assertEquals(sql, explicit.getInputTables(), automatic.getInputTables());
+            assertTrue(sql, automatic.getDiagnostics().stream()
+                    .noneMatch(diagnostic -> diagnostic.getSeverity().name().equals("ERROR")));
+        }
+        assertDialect(SqlDialect.SPARK, "SELECT 'HANDLER app.orders OPEN' AS note");
+        assertTrue(LineSql.parse("LOCK TABLE app.orders IN EXCLUSIVE MODE").getDialect() != SqlDialect.MYSQL);
+    }
+
     private static void assertDialect(SqlDialect expected, String sql) {
         LineageResult result = LineSql.parse(sql);
 
