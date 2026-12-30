@@ -2282,19 +2282,31 @@ class FlinkLineageVisitor extends FlinkParserBaseVisitor<Void> {
         relationVisitor.derivedColumnLineage.putAll(derivedColumnLineage);
         relationVisitor.incompleteDerivedSchemas.addAll(incompleteDerivedSchemas);
         relationVisitor.derivedAliases.putAll(derivedAliases);
-        relationVisitor.positionalProjectionSelect = explicitSelectClause(query.queryTerm());
+        relationVisitor.positionalProjectionSelect = columnAliases.isEmpty()
+                ? explicitSelectClause(query.queryTerm()) : selectClause(query.queryTerm());
         relationVisitor.visit(query);
         relationVisitor.finalizeResult();
 
         Map<String, List<ColumnRef>> columns = new LinkedHashMap<>();
         List<ColumnLineage> lineages = relationResult.getColumnLineage();
-        for (int i = 0; i < lineages.size(); i++) {
-            ColumnLineage lineage = lineages.get(i);
-            String columnName = i < columnAliases.size() ? columnAliases.get(i) : lineage.getTarget().getName();
-            columns.put(columnName, lineage.getSources());
+        int width = relationVisitor.knownQueryOutputWidth(query.queryTerm());
+        if (columnAliases.isEmpty()) {
+            for (ColumnLineage lineage : lineages) {
+                columns.put(lineage.getTarget().getName(), lineage.getSources());
+            }
+        } else {
+            boolean canExpandWildcard = relationVisitor.positionalProjectionSelect != null && context != null
+                    && !relationVisitor.visibleRelations.isEmpty()
+                    && relationVisitor.visibleRelations.stream().allMatch(relation -> relation.table != null);
+            columns.putAll(LineageModelUtils.bindDerivedColumnAliases(lineages, columnAliases,
+                    table -> canExpandWildcard
+                            ? context.getTableColumns().get(dottedRelationKey(table).toLowerCase(Locale.ROOT)) : null));
+            if (width < 0 && columns.values().stream().noneMatch(ColumnSources::isIncomplete)) {
+                width = columns.size();
+            }
         }
         derivedColumnLineage.put(name, columns);
-        if (relationVisitor.knownQueryOutputWidth(query.queryTerm()) == columns.size()) {
+        if (width == columns.size()) {
             incompleteDerivedSchemas.remove(name);
         } else {
             incompleteDerivedSchemas.add(name);
