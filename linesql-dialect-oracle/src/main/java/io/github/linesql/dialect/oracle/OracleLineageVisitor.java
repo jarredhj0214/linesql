@@ -1043,8 +1043,7 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
         registerPivotDerivedRelation(ctx.relationPrimary(), ctx.pivotClause());
         registerUnpivotDerivedRelation(ctx.relationPrimary(), ctx.pivotClause());
         if (ctx.matchRecognizeClause() != null) {
-            visit(ctx.matchRecognizeClause());
-            registerMatchRecognizeDerivedRelation(ctx.relationPrimary(), ctx.matchRecognizeClause());
+            visitMatchRecognizeRelation(ctx.relationPrimary(), ctx.matchRecognizeClause());
         }
         if (ctx.joinPartitionClause() != null) {
             visit(ctx.joinPartitionClause());
@@ -1058,8 +1057,7 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
             registerPivotDerivedRelation(join.relationPrimary(), join.pivotClause());
             registerUnpivotDerivedRelation(join.relationPrimary(), join.pivotClause());
             if (join.matchRecognizeClause() != null) {
-                visit(join.matchRecognizeClause());
-                registerMatchRecognizeDerivedRelation(join.relationPrimary(), join.matchRecognizeClause());
+                visitMatchRecognizeRelation(join.relationPrimary(), join.matchRecognizeClause());
             }
 
             if (join.joinPartitionClause() != null) {
@@ -1158,10 +1156,7 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
         }
         for (OracleParser.MatchRecognizeOptionContext option : matchRecognize.matchRecognizeOption()) {
             for (OracleParser.MatchMeasureContext measure : option.matchMeasure()) {
-                List<ColumnRef> refs = columnRefs(sourceColumns(measure.expression()));
-                if (refs != null && !refs.isEmpty()) {
-                    columns.put(cleanIdentifier(measure.identifier()), refs);
-                }
+                columns.put(cleanIdentifier(measure.identifier()), matchMeasureRefs(measure.expression(), baseRelation));
             }
         }
         if (columns.isEmpty()) {
@@ -1173,6 +1168,31 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
         if (alias != null) {
             derivedAliases.put(alias.toLowerCase(Locale.ROOT), derivedName);
         }
+    }
+
+    private List<ColumnRef> matchMeasureRefs(ParseTree expression, VisibleRelation input) {
+        List<ColumnRef> sources = new ArrayList<>();
+        boolean incomplete = false;
+        for (SourceColumn source : matchSourceColumns(expression)) {
+            if (source.resolvedRef != null) {
+                sources.add(source.resolvedRef);
+                continue;
+            }
+            if (source.qualifier != null && (input.table == null
+                    || !input.table.equals(tableAliases.get(source.qualifier.toLowerCase(Locale.ROOT))))) {
+                incomplete = true;
+                continue;
+            }
+            Map<String, List<ColumnRef>> columns = derivedColumnLineage.get(input.derivedName);
+            List<ColumnRef> refs = columns == null ? null : columns.get(source.name);
+            if (refs == null) {
+                refs = usingColumnRefs(input, source.name);
+                incomplete |= refs.isEmpty();
+            }
+            incomplete |= ColumnSources.isIncomplete(refs);
+            sources.addAll(refs);
+        }
+        return incomplete ? ColumnSources.incomplete(sources) : ColumnSources.complete(sources);
     }
 
     private void registerPivotDerivedRelation(
@@ -1551,8 +1571,8 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
         return null;
     }
 
-    @Override
-    public Void visitMatchRecognizeClause(OracleParser.MatchRecognizeClauseContext ctx) {
+    private void visitMatchRecognizeRelation(
+            OracleParser.RelationPrimaryContext relation, OracleParser.MatchRecognizeClauseContext ctx) {
         Set<String> previous = new LinkedHashSet<>(matchPatternVariables);
         for (OracleParser.MatchRecognizeOptionContext option : ctx.matchRecognizeOption()) {
             for (OracleParser.MatchDefinitionContext definition : option.matchDefinition()) {
@@ -1564,10 +1584,13 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
                 }
             }
         }
-        visitChildren(ctx);
-        matchPatternVariables.clear();
-        matchPatternVariables.addAll(previous);
-        return null;
+        try {
+            visit(ctx);
+            registerMatchRecognizeDerivedRelation(relation, ctx);
+        } finally {
+            matchPatternVariables.clear();
+            matchPatternVariables.addAll(previous);
+        }
     }
 
     @Override
