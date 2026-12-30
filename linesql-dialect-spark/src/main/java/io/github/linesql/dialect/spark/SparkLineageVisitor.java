@@ -3887,13 +3887,18 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
                 refs.addAll(usingRefs);
                 continue;
             }
+            String qualifiedGeneratedKey = qualifiedGeneratedColumnKey(sourceColumn);
             List<ColumnRef> derivedRefs = derivedColumnRefs(sourceColumn);
+            if (qualifiedGeneratedKey != null && !resolvingGeneratedColumns.contains(qualifiedGeneratedKey)
+                    && (derivedRefs != null || mayMatchQualifiedInput(sourceColumn))) {
+                return null;
+            }
             if (derivedRefs != null) {
                 incomplete |= ColumnSources.isIncomplete(derivedRefs);
                 refs.addAll(derivedRefs);
                 continue;
             }
-            String generatedKey = sourceColumn.qualifier == null ? generatedColumnKey(sourceColumn.name) : null;
+            String generatedKey = sourceColumn.qualifier == null ? generatedColumnKey(sourceColumn.name) : qualifiedGeneratedKey;
             if (generatedKey == null && isHiveGroupingId(sourceColumn)) {
                 continue;
             }
@@ -4287,6 +4292,28 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             }
         }
         return null;
+    }
+
+    private String qualifiedGeneratedColumnKey(SourceColumn column) {
+        if (column.qualifier == null) {
+            return null;
+        }
+        String key = generatedColumnKey(column.qualifier + "." + column.name);
+        return key != null && key.length() > column.qualifier.length() ? key : null;
+    }
+
+    private boolean mayMatchQualifiedInput(SourceColumn column) {
+        String qualifier = column.qualifier.toLowerCase(Locale.ROOT);
+        TableRef table = tableAliases.get(qualifier);
+        if (table != null && (!hasTableSchema(table) || tableHasColumn(table, sourceColumnRoot(column.name)))) {
+            return true;
+        }
+        String derived = derivedAliases.get(qualifier);
+        if (derived == null) {
+            return false;
+        }
+        Map<String, List<ColumnRef>> columns = derivedColumnLineage.get(derived);
+        return columns == null || columns.containsKey("*");
     }
 
     private String generatedColumnKey(String name) {
