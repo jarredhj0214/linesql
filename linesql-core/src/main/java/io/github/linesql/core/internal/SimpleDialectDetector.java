@@ -912,7 +912,7 @@ public class SimpleDialectDetector implements DialectDetector {
         boolean strongSparkSignal = normalized.contains("${") || normalized.contains("#day#")
                 || hasStrongSparkSignal(relationSyntax);
         boolean sparkSignal = strongSparkSignal || hasGeneralSparkSignal(relationSyntax);
-        boolean mysqlSystemVariable = MYSQL_SYSTEM_VARIABLE.matcher(unquotedSyntax).find();
+        boolean mysqlSystemVariable = unquotedSyntax.contains("@@") && MYSQL_SYSTEM_VARIABLE.matcher(unquotedSyntax).find();
         boolean commaLimit = COMMA_LIMIT.matcher(unquotedSyntax).find();
         boolean weakMySqlExpressionSignal = commaLimit || (DIV_OR_MOD.matcher(unquotedSyntax).find()
                 && !LEFT_SEMI_OR_ANTI_JOIN.matcher(unquotedSyntax).find());
@@ -1056,9 +1056,11 @@ public class SimpleDialectDetector implements DialectDetector {
                 && POSTGRES_JOIN_USING_ALIAS.matcher(
                         QUOTED_IDENTIFIER.matcher(relationSyntax).replaceAll("quoted_identifier")).find()) {
             candidates.add(candidate(SqlDialect.POSTGRESQL, 0.98, "PostgreSQL alias for JOIN USING columns"));
-        } else if (POSTGRES_RECURSIVE_CTE_OPTIONS.matcher(unquotedSyntax).find()) {
+        } else if ((unquotedSyntax.contains("search") || unquotedSyntax.contains("cycle"))
+                && POSTGRES_RECURSIVE_CTE_OPTIONS.matcher(unquotedSyntax).find()) {
             candidates.add(candidate(SqlDialect.POSTGRESQL, 0.98, "PostgreSQL recursive CTE search or cycle options"));
-        } else if (POSTGRES_JSON_SYNTAX.matcher(unquotedSyntax).find()
+        } else if ((unquotedSyntax.contains("jsonb") || unquotedSyntax.contains("#>") || unquotedSyntax.contains("@?"))
+                && POSTGRES_JSON_SYNTAX.matcher(unquotedSyntax).find()
                 && !TSQL_OBJECT_SCOPE.matcher(unquotedSyntax).find()) {
             candidates.add(candidate(SqlDialect.POSTGRESQL, 0.99, "PostgreSQL JSONB cast, function, or path operator"));
         } else if (XML_PASSING_EXPRESSION.matcher(unquotedSyntax).find()
@@ -1389,8 +1391,9 @@ public class SimpleDialectDetector implements DialectDetector {
         } else if (relationSyntax.indexOf('[') >= 0 && STARROCKS_UNNEST_JOIN.matcher(unquotedSyntax).find()
                 && containsSignatureOutsideQuotes(STARROCKS_BARE_ARRAY_LITERAL_OR_QUOTE, normalized)) {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.99, "StarRocks bare array literal with UNNEST"));
-        } else if (STARROCKS_JOIN.matcher(unquotedSyntax).find()
-                || (!sparkAsofJoin && STARROCKS_ASOF_ON.matcher(unquotedSyntax).find())) {
+        } else if (((unquotedSyntax.contains("asof") || unquotedSyntax.contains("semi") || unquotedSyntax.contains("anti"))
+                    && STARROCKS_JOIN.matcher(unquotedSyntax).find())
+                || (!sparkAsofJoin && unquotedSyntax.contains("asof") && STARROCKS_ASOF_ON.matcher(unquotedSyntax).find())) {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.98, "StarRocks ASOF or directional semi/anti join"));
         } else if (normalized.matches("(?s).*\\bcreate\\s+table\\b.+\\bduplicate\\s+key\\b.*")
                 || normalized.matches("(?s).*\\bcreate\\s+table\\b.+\\baggregate\\s+key\\b.*")
@@ -1427,7 +1430,8 @@ public class SimpleDialectDetector implements DialectDetector {
                 && ORACLE_PARTITIONED_JOIN.matcher(
                 QUOTED_IDENTIFIER.matcher(relationSyntax).replaceAll("quoted_identifier")).find()) {
             candidates.add(candidate(SqlDialect.ORACLE, 0.98, "Oracle partitioned join"));
-        } else if (ORACLE_RECURSIVE_CTE_OPTIONS.matcher(unquotedSyntax).find()) {
+        } else if ((unquotedSyntax.contains("search") || unquotedSyntax.contains("cycle"))
+                && ORACLE_RECURSIVE_CTE_OPTIONS.matcher(unquotedSyntax).find()) {
             candidates.add(candidate(SqlDialect.ORACLE, 0.99, "Oracle recursive factoring search or cycle options"));
         } else if (oracleJsonTableType) {
             candidates.add(candidate(SqlDialect.ORACLE, 0.98, "Oracle JSON_TABLE column type"));
@@ -1476,7 +1480,8 @@ public class SimpleDialectDetector implements DialectDetector {
                 + "(?:\\bperiod\\s+for\\s+system_time\\b|\\bsystem_versioning\\s*=).*")
                 || sqlServerTemporalQuery) {
             candidates.add(candidate(SqlDialect.SQLSERVER, 0.98, "SQL Server system-versioned temporal syntax"));
-        } else if (SQL_SERVER_AI_MODEL.matcher(unquotedSyntax).find()) {
+        } else if ((unquotedSyntax.contains("model") || unquotedSyntax.contains("ai_generate_chunks"))
+                && SQL_SERVER_AI_MODEL.matcher(unquotedSyntax).find()) {
             candidates.add(candidate(SqlDialect.SQLSERVER, 0.99, "SQL Server external model or embedding syntax"));
         } else if (SQL_SERVER_VECTOR_QUERY.matcher(unquotedSyntax).find()
                 || SQL_SERVER_VECTOR_FLOAT16.matcher(unquotedSyntax).find()
@@ -1498,9 +1503,9 @@ public class SimpleDialectDetector implements DialectDetector {
                 || relationSyntax.matches("(?s).*\\b(?:cross|outer)\\s+apply\\s+[^\\s();]+\\s*\\.\\s*nodes\\s*\\(.*")
                 || relationSyntax.matches("(?s).*\\bfrom\\s+@[\\w$#]+\\s*\\.\\s*nodes\\s*\\(.*")) {
             candidates.add(candidate(SqlDialect.SQLSERVER, 0.97, "SQL Server XML namespaces or nodes() method"));
-        } else if (!mysqlPrepare && TSQL_TABLE_VARIABLE.matcher(unquotedSyntax).find()) {
+        } else if (!mysqlPrepare && unquotedSyntax.indexOf('@') >= 0 && TSQL_TABLE_VARIABLE.matcher(unquotedSyntax).find()) {
             candidates.add(candidate(SqlDialect.SQLSERVER, 0.98, "SQL Server table variable"));
-        } else if (TSQL_DML_OUTPUT.matcher(unquotedSyntax).find()) {
+        } else if (unquotedSyntax.contains("output") && TSQL_DML_OUTPUT.matcher(unquotedSyntax).find()) {
             candidates.add(candidate(SqlDialect.SQLSERVER, 0.98, "SQL Server DML OUTPUT row images"));
         } else if (TSQL_OBJECT_SCOPE.matcher(relationSyntax).find()) {
             candidates.add(candidate(SqlDialect.SQLSERVER, 0.97, "SQL Server scoped permission or object transfer"));
@@ -1523,8 +1528,9 @@ public class SimpleDialectDetector implements DialectDetector {
         } else if (unquotedSyntax.contains("exec") && TSQL_EXEC_ROUTINE.matcher(
                 QUOTED_IDENTIFIER.matcher(relationSyntax).replaceAll("quoted_identifier")).find()) {
             candidates.add(candidate(SqlDialect.SQLSERVER, 0.98, "SQL Server procedure execution or INSERT EXEC"));
-        } else if (TSQL_TEMP_RELATION.matcher(unquotedSyntax).find()
-                || TSQL_INDEX_OR_DBCC.matcher(unquotedSyntax).find()) {
+        } else if ((unquotedSyntax.indexOf('#') >= 0 && TSQL_TEMP_RELATION.matcher(unquotedSyntax).find())
+                || ((unquotedSyntax.contains("index") || unquotedSyntax.contains("dbcc"))
+                    && TSQL_INDEX_OR_DBCC.matcher(unquotedSyntax).find())) {
             candidates.add(candidate(SqlDialect.SQLSERVER, 0.98, "SQL Server temporary table, index, or DBCC syntax"));
         } else if (TSQL_FOR_SERIALIZATION.matcher(unquotedSyntax).find()) {
             candidates.add(candidate(SqlDialect.SQLSERVER, 0.98, "SQL Server FOR JSON or FOR XML output"));
