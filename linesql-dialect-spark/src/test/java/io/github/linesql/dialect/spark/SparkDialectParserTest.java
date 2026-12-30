@@ -715,6 +715,18 @@ public class SparkDialectParserTest {
     }
 
     @Test
+    public void partialTableLineageIgnoresSqlTextInLiteralsAndIdentifiers() {
+        String sql = "SELECT '🙂 FROM app.fake_source', \"JOIN app.fake_join\", "
+                + "`FROM app.fake_identifier`, 'CREATE TABLE app.fake_target' FROM app.orders "
+                + "/* explanation /* nested */ JOIN app.fake_comment */ WHERE id =";
+        LineageResult result = LineSql.parse(sql, SqlDialect.SPARK);
+        assertEquals(StatementType.SELECT, result.getStatementType());
+        assertEquals("SPARK_PARSE_ERROR", result.getDiagnostics().get(0).getCode());
+        assertEquals(Collections.singletonList("app.orders"), tableNames(result.getInputTables()));
+        assertTrue(result.getOutputTables().isEmpty());
+    }
+
+    @Test
     public void parsesMergeIntoTable() {
         LineageResult result = LineSql.parse(sqlCase("merge_into"));
 
