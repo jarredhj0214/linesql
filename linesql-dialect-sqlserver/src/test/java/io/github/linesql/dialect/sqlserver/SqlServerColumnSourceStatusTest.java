@@ -51,6 +51,20 @@ public class SqlServerColumnSourceStatusTest {
     }
 
     @Test
+    public void fullTextRankUsesSearchedColumnsAndKeyNeedsIndexMetadata() {
+        String sql = "WITH ranked AS (SELECT hits.rank AS score, hits.[key] AS index_key "
+                + "FROM CONTAINSTABLE(app.orders, (title, body), 'lineage') AS hits) "
+                + "SELECT score, index_key FROM ranked";
+        LineageResult result = parse(sql);
+        assertColumn(result, "score", ColumnSourceStatus.RESOLVED, "title", "body");
+        assertColumn(result, "index_key", ColumnSourceStatus.UNRESOLVED);
+        assertTrue(hasPartialDiagnostic(result, "index_key"));
+
+        LineageResult all = parse("SELECT hits.rank FROM FREETEXTTABLE(app.orders, *, 'lineage') AS hits");
+        assertColumn(all, "rank", ColumnSourceStatus.UNRESOLVED, "*");
+    }
+
+    @Test
     public void keepsScalarSubqueryStatusWhenSourcesAreMissing() {
         LineageResult result = parse("SELECT (SELECT code" + JOIN + ") AS missing, "
                 + "(SELECT o.amount + code" + JOIN + ") AS total, (SELECT 7) AS flag");

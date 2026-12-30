@@ -1579,13 +1579,30 @@ class SqlServerLineageVisitor extends SqlServerParserBaseVisitor<Void> {
             return false;
         }
         addInputTable(source, false);
-        addColumnUsages(ColumnUsageType.WHERE, fullTextSearchColumns(expressions.get(1), source));
-        registerFullTextTableRelation(functionName, ctx.tableAlias());
+        SqlServerParser.ExpressionContext searchTarget = expressions.get(1);
+        List<SourceColumn> searchedColumns = fullTextSearchColumns(searchTarget, source);
+        addColumnUsages(ColumnUsageType.WHERE, searchedColumns);
+        List<ColumnRef> rankSources = columnRefs(searchedColumns);
+        if (rankSources == null || rankSources.isEmpty()) {
+            rankSources = ColumnSources.incomplete(Collections.emptyList());
+        }
+        registerFullTextTableRelation(functionName, ctx.tableAlias(), rankSources);
         refreshColumnLineage();
         return true;
     }
 
-    private void registerFullTextTableRelation(String functionName, SqlServerParser.TableAliasContext aliasCtx) {
+    @Override
+    public Void visitFullTextWildcardTableFunction(SqlServerParser.FullTextWildcardTableFunctionContext ctx) {
+        TableRef source = tableRef(ctx.multipartIdentifier());
+        addInputTable(source, false);
+        List<ColumnRef> rankSources = ColumnSources.incomplete(Collections.singletonList(new ColumnRef(source, "*")));
+        registerFullTextTableRelation(ctx.name.getText().toLowerCase(Locale.ROOT), ctx.tableAlias(), rankSources);
+        refreshColumnLineage();
+        return null;
+    }
+
+    private void registerFullTextTableRelation(String functionName, SqlServerParser.TableAliasContext aliasCtx,
+                                               List<ColumnRef> rankSources) {
         String alias = tableAlias(aliasCtx);
         String relationName = (alias == null ? functionName : alias).toLowerCase(Locale.ROOT);
         visibleRelationCount++;
@@ -1593,8 +1610,9 @@ class SqlServerLineageVisitor extends SqlServerParserBaseVisitor<Void> {
         derivedReferences.add(relationName);
         derivedAliases.put(relationName, relationName);
         Map<String, List<ColumnRef>> columns = new LinkedHashMap<>();
-        columns.put("key", new ArrayList<>());
-        columns.put("rank", new ArrayList<>());
+        // Resolving KEY requires the full-text index's unique key column metadata.
+        columns.put("key", ColumnSources.incomplete(Collections.emptyList()));
+        columns.put("rank", rankSources);
         derivedColumnLineage.put(relationName, columns);
     }
 

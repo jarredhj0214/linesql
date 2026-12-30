@@ -173,6 +173,8 @@ relationPrimary
       COMMA COLUMN EQ identifier COMMA SIMILAR_TO EQ queryVector=expression
       COMMA METRIC EQ string (COMMA TOP_N EQ number)? RPAREN resultAlias=tableAlias
                                                                       #vectorSearchRelation
+    | name=(CONTAINSTABLE | FREETEXTTABLE) LPAREN multipartIdentifier COMMA STAR COMMA expressionList RPAREN
+      tableAlias                                                      #fullTextWildcardTableFunction
     | multipartIdentifier LPAREN expressionList? RPAREN tableFunctionSchema? tableAlias #tableValuedFunction
     | multipartIdentifier tableHint? tableAlias tableSampleClause? tableHint? #tableName
     | LPAREN VALUES valuesClause (COMMA valuesClause)* RPAREN tableAlias #valuesTable
