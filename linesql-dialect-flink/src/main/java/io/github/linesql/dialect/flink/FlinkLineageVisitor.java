@@ -2217,7 +2217,7 @@ class FlinkLineageVisitor extends FlinkParserBaseVisitor<Void> {
         derivedReferences.add(normalizedAlias);
         derivedAliases.put(normalizedAlias, normalizedAlias);
         visibleRelationCount++;
-        visibleRelations.add(VisibleRelation.derived(normalizedAlias));
+        visibleRelations.add(VisibleRelation.generated(normalizedAlias));
         refreshColumnLineage();
     }
 
@@ -2916,8 +2916,11 @@ class FlinkLineageVisitor extends FlinkParserBaseVisitor<Void> {
         if (defaultTable == null && visibleRelationCount <= 1 && inputTables.size() == 1) {
             defaultTable = inputTables.iterator().next();
         }
-        boolean physicalJoin = visibleRelations.size() > 1 && visibleRelationCount == visibleRelations.size()
-                && visibleRelations.stream().allMatch(relation -> relation.table != null);
+        boolean visibleJoin = visibleRelations.size() > 1 && visibleRelationCount == visibleRelations.size();
+        boolean physicalJoin = visibleJoin && visibleRelations.stream().allMatch(relation -> relation.table != null);
+        boolean mixedJoin = visibleJoin && !physicalJoin && !hasNonConcatenatingJoin
+                && visibleRelations.stream().anyMatch(relation -> relation.table != null)
+                && visibleRelations.stream().noneMatch(relation -> relation.generated);
         List<ColumnRef> refs = new ArrayList<>();
         boolean incomplete = false;
         for (SourceColumn rawSourceColumn : sourceColumns) {
@@ -2940,6 +2943,15 @@ class FlinkLineageVisitor extends FlinkParserBaseVisitor<Void> {
                 }
                 incomplete |= ColumnSources.isIncomplete(wildcardRefs);
                 refs.addAll(wildcardRefs);
+                continue;
+            }
+            if (mixedJoin && sourceColumn.qualifier == null && currentDmlTarget == null) {
+                List<ColumnRef> match = knownMixedJoinColumnRefs(sourceColumn.name);
+                if (match == null) {
+                    return null;
+                }
+                incomplete |= ColumnSources.isIncomplete(match);
+                refs.addAll(match);
                 continue;
             }
             List<ColumnRef> derivedRefs = derivedColumnRefs(sourceColumn);
@@ -2971,6 +2983,37 @@ class FlinkLineageVisitor extends FlinkParserBaseVisitor<Void> {
             refs.add(new ColumnRef(table, sourceColumn.name));
         }
         return incomplete ? ColumnSources.incomplete(refs) : refs;
+    }
+
+    private List<ColumnRef> knownMixedJoinColumnRefs(String name) {
+        if (context == null) {
+            return null;
+        }
+        List<ColumnRef> match = null;
+        for (VisibleRelation relation : visibleRelations) {
+            List<ColumnRef> sources;
+            if (relation.table != null) {
+                Set<String> schema = context.getTableColumns()
+                        .get(dottedRelationKey(relation.table).toLowerCase(Locale.ROOT));
+                if (schema == null || schema.isEmpty()) {
+                    return null;
+                }
+                sources = schema.contains(name) ? Collections.singletonList(new ColumnRef(relation.table, name)) : null;
+            } else {
+                Map<String, List<ColumnRef>> columns = derivedColumnLineage.get(relation.derivedName);
+                if (columns == null || incompleteDerivedSchemas.contains(relation.derivedName) || columns.containsKey("*")) {
+                    return null;
+                }
+                sources = columns.get(name);
+            }
+            if (sources != null) {
+                if (match != null) {
+                    return null;
+                }
+                match = sources;
+            }
+        }
+        return match;
     }
 
     private ColumnRef resolvePhysicalJoinColumn(String name) {
@@ -4335,18 +4378,24 @@ class FlinkLineageVisitor extends FlinkParserBaseVisitor<Void> {
     private static class VisibleRelation {
         final TableRef table;
         final String derivedName;
+        final boolean generated;
 
-        private VisibleRelation(TableRef table, String derivedName) {
+        private VisibleRelation(TableRef table, String derivedName, boolean generated) {
             this.table = table;
             this.derivedName = derivedName;
+            this.generated = generated;
         }
 
         static VisibleRelation table(TableRef table) {
-            return new VisibleRelation(table, null);
+            return new VisibleRelation(table, null, false);
         }
 
         static VisibleRelation derived(String derivedName) {
-            return new VisibleRelation(null, derivedName);
+            return new VisibleRelation(null, derivedName, false);
+        }
+
+        static VisibleRelation generated(String derivedName) {
+            return new VisibleRelation(null, derivedName, true);
         }
     }
 }
