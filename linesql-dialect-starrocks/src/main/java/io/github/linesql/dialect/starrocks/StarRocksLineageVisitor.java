@@ -4076,7 +4076,19 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
                 table = resolved;
             }
         }
-        List<SourceColumn> sourceColumns = sourceColumns(assignment.expression());
+        StarRocksParser.ExpressionContext expression = assignment.expression();
+        List<SourceColumn> sourceColumns = sourceColumns(expression);
+        if (result.getStatementType() == StatementType.UPDATE && visibleRelationCount > 1) {
+            List<ColumnRef> sources = columnRefs(sourceColumns, new LinkedHashSet<>());
+            if (sources == null) {
+                sources = resolveProjectionSources(sourceColumns);
+            } else if (sourceColumns.isEmpty() && containsSubquery(expression)) {
+                sources = ColumnSources.incomplete(sources);
+            } else {
+                sources = ColumnSources.complete(sources);
+            }
+            return LineageModelUtils.columnLineage(new ColumnRef(table, columnName), sources, null);
+        }
         List<ColumnRef> sources = resolveSources(sourceColumns);
         if (sources == null) {
             return null;
