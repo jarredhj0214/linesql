@@ -1412,6 +1412,20 @@ public class StarRocksDialectParserTest {
     }
 
     @Test
+    public void starRocksGenerateSeriesTracksConstantsAndBounds() {
+        LineageResult constant = LineSql.parse(
+                "SELECT s.generate_series FROM TABLE(generate_series(1, 4)) s", SqlDialect.STARROCKS);
+        assertColumnLineage(list("generate_series <- "), constant);
+        assertEquals(ColumnSourceStatus.SOURCE_FREE, constant.getColumnLineage().get(0).getSourceStatus());
+
+        LineageResult bounded = LineSql.parse(
+                "SELECT s.n FROM sales.intervals r, LATERAL "
+                        + "generate_series(r.range_begin, r.range_end, r.range_step) s(n)", SqlDialect.STARROCKS);
+        assertColumnLineage(list("n <- sales.intervals.range_begin, sales.intervals.range_end, sales.intervals.range_step"), bounded);
+        assertEquals(ColumnSourceStatus.RESOLVED, bounded.getColumnLineage().get(0).getSourceStatus());
+    }
+
+    @Test
     public void starRocksJsonEachUsesDocumentedOutputNamesAndPositions() {
         String from = " FROM sales.orders o, LATERAL json_each(o.payload) j";
         LineageResult qualified = LineSql.parse("SELECT j.`key`, j.`value`" + from, SqlDialect.STARROCKS);
