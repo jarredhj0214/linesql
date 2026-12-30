@@ -149,6 +149,24 @@ public class StarRocksDialectParserTest {
     }
 
     @Test
+    public void resolvesSetOrderByOrdinalsAfterKnownWildcardExpansion() {
+        LineageResult result = LineSql.parse("WITH visible AS (SELECT id, amount FROM app.orders) "
+                + "SELECT v.* FROM visible v UNION ALL SELECT id, credit FROM app.refunds ORDER BY 2", SqlDialect.STARROCKS);
+        assertEquals(Arrays.asList("app.orders.amount", "app.refunds.credit"), result.getColumnUsages().stream()
+                .filter(usage -> "ORDER_BY".equals(usage.getType().name())).map(usage -> columnName(usage.getColumn()))
+                .collect(Collectors.toList()));
+    }
+
+    @Test
+    public void keepsSetOrderByOrdinalsWithinTheProvenPrefix() {
+        LineageResult result = LineSql.parse("SELECT a.id, a.*, a.tax FROM app.orders a "
+                + "UNION ALL SELECT id, amount, cost, tax FROM app.refunds ORDER BY 1, 3", SqlDialect.STARROCKS);
+        assertEquals(Arrays.asList("app.orders.id", "app.refunds.id"), result.getColumnUsages().stream()
+                .filter(usage -> "ORDER_BY".equals(usage.getType().name())).map(usage -> columnName(usage.getColumn()))
+                .collect(Collectors.toList()));
+    }
+
+    @Test
     public void doesNotZipSetPositionsAfterAnUnknownExcludeWildcard() {
         String sql = "SELECT o.id, o.* EXCLUDE (id), o.tax FROM app.orders o "
                 + "UNION ALL SELECT r.id, r.amount, r.cost, r.tax FROM app.tags r";
