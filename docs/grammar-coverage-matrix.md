@@ -133,6 +133,10 @@ Spark can bind a single physical-table wildcard to explicit CTE and derived-tabl
 
 If a wildcard has unknown width within an explicitly renamed CTE or derived table, Spark preserves the positions before it. Referencing an alias at or after the wildcard returns `COLUMN_LINEAGE_PARTIAL`. A constant in the resolved prefix remains a source-free output.
 
+Ordered schemas also let Spark expand set-operation wildcards and bind branch and INSERT outputs by position. When a branch has an unknown-width wildcard, Spark retains proven edges and reports partial lineage where positions are uncertain. If multiple derived inputs use the same qualifier, Spark resolves uniquely named columns and keeps duplicate names unresolved.
+
+For a bare column in a mixed join, Spark uses complete physical schemas and known derived projections to find the sole owner. Resolved, source-free, partial, and unresolved states carry through that lookup.
+
 Spark analyzes recursive UNION ALL outputs by position and resolves correlated scalar projections. Literal SQL stored in a STRING session variable can be expanded by EXECUTE IMMEDIATE.
 
 ### MySQL
@@ -167,13 +171,13 @@ MySQL `VALUES ROW(...)` resolves default and explicit output names, scalar subqu
 
 MySQL resolves recursive CTE column dependencies and preserves directional `JOIN USING` keys in queries and DML. Literal prepared queries and writes retain physical table and column dependencies in MySQL and OceanBase MySQL mode.
 
-MySQL projection lineage distinguishes source-free expressions, unresolved outputs, and partial lineage. Named CTE outputs and positional INSERT mappings retain these states. Standalone wildcard results retain their aggregate output shape. Scalar subqueries preserve incomplete source status and any known physical sources in the enclosing projection. Complete catalog schemas disambiguate bare column names across physical join inputs. Duplicate names and unknown schemas keep the source unresolved.
+MySQL projection lineage distinguishes source-free expressions, unresolved outputs, and partial lineage. Named CTE outputs and positional INSERT mappings retain these states. Standalone wildcard results retain their aggregate output shape. Scalar subqueries preserve incomplete source status and any known physical sources in the enclosing projection. Complete physical schemas and known derived projections disambiguate bare names in joins when exactly one input owns the column. Duplicate names and incomplete input shapes keep the source unresolved.
 
 ### StarRocks
 
 [StarRocks 4.0.2+ JOIN USING](https://docs.starrocks.io/docs/sql-reference/sql-statements/table_bucket_part_index/SELECT/SELECT_JOIN/#join-with-the-using-clause) orders unqualified wildcard output by merged keys followed by left and right non-key columns. LineSQL uses that order for binary inner and outer joins with known input layouts and keeps repeated non-key names in their positions. With ordered schemas, `EXCLUDE` filters the wildcard before alias or write binding. If the wildcard width is unknown, LineSQL retains symbolic sources and reports partial lineage for `EXCLUDE`. In positional writes and set operations, only the proven prefix is bound; later source evidence stays symbolic.
 
-StarRocks preserves projection positions through CTEs and derived tables, including constants and unnamed expressions. Ordered physical schemas in `ParseContext` let supported wildcard projections keep repeated column names in their original positions. A wildcard of unknown width limits alias binding to the preceding positions and produces `COLUMN_LINEAGE_PARTIAL` when unresolved aliases are selected.
+StarRocks preserves projection positions through CTEs and derived tables, including constants and unnamed expressions. Ordered physical schemas in `ParseContext` let supported wildcard projections keep repeated column names in their original positions. A wildcard of unknown width limits alias binding to the preceding positions and produces `COLUMN_LINEAGE_PARTIAL` when unresolved aliases are selected. Set queries keep the same position rules when one branch expands a known wildcard and the other projects unnamed expressions. In mixed joins, complete physical schemas and known derived projections resolve a bare column with a single owner and retain its source status.
 
 Use the [StarRocks SQL Reference](https://docs.starrocks.io/docs/sql-reference/) as the inventory of user-facing syntax, and the [StarRocks 4.1.4 FE grammar](https://github.com/StarRocks/starrocks/blob/4.1.4/fe/fe-grammar/src/main/antlr/com/starrocks/grammar/StarRocks.g4) to check grammar alternatives and token boundaries. The live 4.1 documentation can describe features ahead of that tag. Record them separately until the minimum engine version is verified.
 
@@ -329,7 +333,7 @@ Hive tracks inherited named-window references in projections and filter dependen
 
 Hive covers Iceberg time-travel queries and snapshot commands and preserves positional sources from TABLE(VALUES) and its lateral form.
 
-Hive projection lineage distinguishes source-free expressions, unresolved outputs, and partial lineage. Explicit derived aliases and known-width CTE wildcards preserve these states in positional INSERT mappings. Scalar subqueries preserve incomplete source status and any known physical sources in the enclosing projection. Complete catalog schemas disambiguate bare column names across physical join inputs. Duplicate names and unknown schemas keep the source unresolved.
+Hive projection lineage distinguishes source-free expressions, unresolved outputs, and partial lineage. Explicit derived aliases and known-width CTE wildcards preserve these states in positional INSERT mappings. Scalar subqueries preserve incomplete source status and any known physical sources in the enclosing projection. Complete physical schemas and known derived projections disambiguate bare names in joins when exactly one input owns the column. Duplicate names and incomplete input shapes keep the source unresolved.
 
 ### Flink
 
@@ -369,7 +373,7 @@ Flink projection lineage distinguishes source-free expressions, unresolved outpu
 
 ### Oracle
 
-Oracle projection lineage distinguishes source-free expressions, unresolved columns, and partial sources. Known edges and the source status carry through named CTE outputs, scalar subqueries, set operations, and explicit INSERT projections. Complete catalog schemas resolve a bare name to its sole physical JOIN input. Supply column names in their catalog spelling so Oracle can fold unquoted names and match quoted names exactly. OceanBase verifies the same ownership rules in both explicit compatibility modes.
+Oracle projection lineage distinguishes source-free expressions, unresolved columns, and partial sources. Known edges and the source status carry through named CTE outputs, scalar subqueries, set operations, and explicit INSERT projections. Complete physical schemas and derived inputs with provable output names resolve a bare column to its sole owner. Supply column names in their catalog spelling so Oracle can fold unquoted names and match quoted names exactly. OceanBase verifies the same ownership rules in both explicit compatibility modes.
 
 OceanBase preserves those statuses and diagnostics through the Oracle and MySQL compatibility delegates.
 
@@ -405,7 +409,7 @@ Oracle recursive SEARCH and CYCLE columns retain their key dependencies. Vector 
 
 ### SQL Server
 
-SQL Server projection lineage distinguishes source-free expressions, unresolved columns, and partial sources. Known edges and the source status carry through named CTE outputs, scalar subqueries, set operations, and explicit INSERT projections. Complete catalog schemas resolve exact names in physical joins. Case-only matches and case variants in competing inputs remain unresolved when the database identifier collation is unknown.
+SQL Server projection lineage distinguishes source-free expressions, unresolved columns, and partial sources. Known edges and the source status carry through named CTE outputs, scalar subqueries, set operations, and explicit INSERT projections. Complete physical schemas and known derived projections resolve exact names in joins with a single owner. Case-only matches and case variants in competing inputs remain unresolved when the database identifier collation is unknown.
 
 | Domain | Grammar status | Table lineage | Column lineage | Column usage | Priority |
 | --- | --- | --- | --- | --- | --- |
@@ -439,7 +443,7 @@ SQL Server preserves scalar-subquery scope and recursive CTE member dependencies
 
 ### PostgreSQL
 
-PostgreSQL projection lineage distinguishes source-free expressions, unresolved columns, and partial sources. Known edges and the source status carry through named CTE outputs, scalar subqueries, set operations, and explicit INSERT projections. Complete catalog schemas resolve a bare name to its sole physical JOIN input. PostgreSQL normalizes unquoted names and matches quoted names exactly.
+PostgreSQL projection lineage distinguishes source-free expressions, unresolved columns, and partial sources. Known edges and the source status carry through named CTE outputs, scalar subqueries, set operations, and explicit INSERT projections. Complete physical schemas and known derived projections resolve a bare column to its sole join input. PostgreSQL normalizes unquoted names and matches quoted names exactly.
 
 | Domain | Grammar status | Table lineage | Column lineage | Column usage | Priority |
 | --- | --- | --- | --- | --- | --- |
