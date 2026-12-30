@@ -976,6 +976,34 @@ public class SparkDialectParserTest {
     }
 
     @Test
+    public void alignsSparkSetWildcardsUsingOrderedSchemas() {
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("app.sales", new LinkedHashSet<>(Arrays.asList("order_id", "amount")));
+        context.getTableColumns().put("app.history", new LinkedHashSet<>(Arrays.asList("history_id", "history_amount")));
+        for (String select : Arrays.asList("SELECT order_id, amount", "SELECT *")) {
+            String sql = "WITH stage AS (" + select + " FROM app.sales UNION ALL SELECT * FROM app.history) "
+                    + "SELECT order_id, amount FROM stage";
+            LineageResult result = LineSql.parse(sql, SqlDialect.SPARK, context);
+            assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+            assertEquals(Arrays.asList("app.sales.order_id", "app.history.history_id"), result.getColumnLineage().get(0)
+                    .getSources().stream().map(SparkDialectParserTest::columnName).collect(Collectors.toList()));
+            assertEquals(Arrays.asList("app.sales.amount", "app.history.history_amount"), result.getColumnLineage().get(1)
+                    .getSources().stream().map(SparkDialectParserTest::columnName).collect(Collectors.toList()));
+        }
+    }
+
+    @Test
+    public void keepsSparkSetWildcardPartialWithUnorderedSchema() {
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("app.history", new java.util.HashSet<>(Arrays.asList("history_id", "history_amount")));
+        LineageResult result = LineSql.parse("SELECT order_id, amount FROM app.sales UNION ALL SELECT * FROM app.history",
+                SqlDialect.SPARK, context);
+        assertEquals(2, result.getColumnLineage().size());
+        assertEquals(ColumnSourceStatus.PARTIAL, result.getColumnLineage().get(1).getSourceStatus());
+        assertEquals("app.sales.amount", columnName(result.getColumnLineage().get(1).getSources().get(0)));
+    }
+
+    @Test
     public void preservesKnownUnionColumnsWhenTheRightWildcardWidthIsUnknown() {
         LineageResult result = LineSql.parse("WITH stage AS (SELECT id, amount FROM app.current_sales "
                 + "UNION ALL SELECT * FROM app.history) SELECT id, amount FROM stage", SqlDialect.SPARK);

@@ -69,7 +69,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     private final Set<String> unresolvedInsertBranchColumns = new LinkedHashSet<>();
     private int queryDepth;
     private boolean preserveProjectionPositions;
-    private boolean expandWildcardForColumnAliases;
+    private boolean expandWildcardInSchemaOrder;
     private boolean correlatedScope;
     private SqlBaseParser.SelectClauseContext positionalInsertSelect;
     private int pipeOutputProjectionStart = -1;
@@ -2792,7 +2792,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         SparkLineageVisitor relationVisitor = new SparkLineageVisitor(relationResult);
         // Even unnamed or unresolved expressions occupy a derived output position.
         relationVisitor.preserveProjectionPositions = true;
-        relationVisitor.expandWildcardForColumnAliases = !columnAliases.isEmpty();
+        relationVisitor.expandWildcardInSchemaOrder = !columnAliases.isEmpty();
         relationVisitor.cteNames.addAll(cteNames);
         relationVisitor.derivedColumnLineage.putAll(derivedColumnLineage);
         relationVisitor.derivedOutputPositions.putAll(derivedOutputPositions);
@@ -2851,6 +2851,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         LineageResult queryResult = new LineageResult();
         SparkLineageVisitor queryVisitor = new SparkLineageVisitor(queryResult);
         queryVisitor.preserveProjectionPositions = preservePositions;
+        queryVisitor.expandWildcardInSchemaOrder = preservePositions;
         queryVisitor.correlatedScope = correlatedScope;
         if (correlatedScope) {
             queryVisitor.tableAliases.putAll(tableAliases);
@@ -3321,7 +3322,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     private List<ColumnLineage> starColumnLineage(TableRef targetTable, Projection projection) {
         List<ColumnLineage> lineages = new ArrayList<>();
         List<StarSource> sources = starSources(projection.starQualifier);
-        if (expandWildcardForColumnAliases && sources.size() == 1) {
+        if (expandWildcardInSchemaOrder && sources.size() == 1) {
             TableRef table = sources.get(0).table;
             Set<String> schema = table == null || context == null ? null
                     : context.getTableColumns().get(relationKey(table));
