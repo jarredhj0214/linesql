@@ -35,6 +35,20 @@ import static org.junit.Assert.assertTrue;
 
 public class StarRocksDialectParserTest {
     @Test
+    public void resolvesStringProjectionAliasesThroughCtesAndWrites() {
+        String sql = "INSERT INTO app.report (billing_total, marker) "
+                + "WITH pricing AS (SELECT amount + fee AS \"Order Total\", 1 'customer\\'s flag' FROM app.orders) "
+                + "SELECT `Order Total`, `customer's flag` FROM pricing";
+        LineageResult result = LineSql.parse(sql, SqlDialect.STARROCKS);
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertEquals(Arrays.asList("billing_total", "marker"), result.getColumnLineage().stream()
+                .map(column -> column.getTarget().getName()).collect(Collectors.toList()));
+        assertEquals(Arrays.asList("app.orders.amount", "app.orders.fee"), result.getColumnLineage().get(0)
+                .getSources().stream().map(StarRocksDialectParserTest::columnName).collect(Collectors.toList()));
+        assertEquals(ColumnSourceStatus.SOURCE_FREE, result.getColumnLineage().get(1).getSourceStatus());
+    }
+
+    @Test
     public void tracesUnquotedLocationUsedAsAColumnName() {
         String sql = "WITH stage AS (SELECT LEFT(o.location, 3) AS prefix, o.location FROM app.orders o) "
                 + "SELECT GROUP_CONCAT(prefix ORDER BY location SEPARATOR '|') AS labels FROM stage";

@@ -11,6 +11,7 @@ import io.github.linesql.core.model.ParseContext;
 import io.github.linesql.core.model.StatementType;
 import io.github.linesql.core.model.TableRef;
 import io.github.linesql.core.util.LineageModelUtils;
+import io.github.linesql.core.util.MySqlPreparedSql;
 import io.github.linesql.dialect.starrocks.antlr.StarRocksParser;
 import io.github.linesql.dialect.starrocks.antlr.StarRocksParserBaseVisitor;
 import org.antlr.v4.runtime.tree.ParseTree;
@@ -4152,15 +4153,19 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             List<String> identifierParts = splitIdentifier(expression);
             directColumn = identifierParts.get(identifierParts.size() - 1);
         }
-        if (sourceColumns.isEmpty() && ctx.alias == null) {
+        String alias = ctx.alias == null ? null : cleanIdentifier(ctx.alias);
+        if (ctx.quotedAlias != null) {
+            alias = MySqlPreparedSql.decodeLiteral(ctx.quotedAlias.getText());
+        }
+        if (sourceColumns.isEmpty() && alias == null) {
             if (containsSystemVariable(ctx.expression())) {
                 return new Projection(sourceColumns, expression, expression, ordinal);
             }
             return null;
         }
-        String targetColumn = ctx.alias == null
+        String targetColumn = alias == null
                 ? inferredSingleSourceTarget(directColumn, sourceColumns, ctx.expression())
-                : cleanIdentifier(ctx.alias);
+                : alias;
         if (positionalTarget && !sourceColumns.isEmpty() && targetColumn == null) {
             targetColumn = expression;
         }
