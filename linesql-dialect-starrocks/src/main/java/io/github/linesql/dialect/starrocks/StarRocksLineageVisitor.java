@@ -46,6 +46,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
     private final Map<String, List<ColumnRef>> pivotColumnLineage = new LinkedHashMap<>();
     private final Set<String> derivedReferences = new LinkedHashSet<>();
     private final Map<StarRocksParser.QueryContext, StarRocksLineageVisitor> analyzedSubqueries = new IdentityHashMap<>();
+    private final Map<StarRocksParser.SetOperationContext, Integer> knownSetOutputPrefixes = new IdentityHashMap<>();
     private final Deque<Set<String>> lambdaParameterScopes = new ArrayDeque<>();
     private final List<Projection> projections = new ArrayList<>();
     private StarRocksParser.SelectClauseContext setBranchSelect;
@@ -1689,11 +1690,15 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         List<ColumnLineage> right = rightResult.getColumnLineage();
         int leftWildcard = firstWildcardPosition(left);
         int rightWildcard = firstWildcardPosition(right);
+        boolean unknownWidth = leftWildcard >= 0 || rightWildcard >= 0;
+        int prefix = Math.min(leftWildcard < 0 ? left.size() : leftWildcard,
+                rightWildcard < 0 ? right.size() : rightWildcard);
+        if (unknownWidth || left.size() == right.size()) {
+            knownSetOutputPrefixes.put(ctx, prefix);
+        }
         boolean onlyWildcards = leftWildcard == 0 && left.size() == 1 && rightWildcard == 0 && right.size() == 1;
-        if ((leftWildcard >= 0 || rightWildcard >= 0) && !onlyWildcards) {
+        if (unknownWidth && !onlyWildcards) {
             // An unexpanded wildcard can occupy several positions. Only the preceding columns can be paired.
-            int prefix = Math.min(leftWildcard < 0 ? left.size() : leftWildcard,
-                    rightWildcard < 0 ? right.size() : rightWildcard);
             merged = new ArrayList<>(merged.subList(0, prefix));
             List<ColumnRef> unassigned = new ArrayList<>();
             appendColumnSources(unassigned, left, prefix);
@@ -2264,7 +2269,8 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
     public Void visitQueryOrganization(StarRocksParser.QueryOrganizationContext ctx) {
         StarRocksParser.QueryTermContext term = ctx.getParent() instanceof StarRocksParser.QueryContext
                 ? ((StarRocksParser.QueryContext) ctx.getParent()).queryTerm() : null;
-        boolean setQuery = term != null && unwrapQueryTerm(term) instanceof StarRocksParser.SetOperationContext;
+        StarRocksParser.QueryTermContext unwrappedTerm = term == null ? null : unwrapQueryTerm(term);
+        boolean setQuery = unwrappedTerm instanceof StarRocksParser.SetOperationContext;
         if (ctx.orderByAll() != null && term != null) {
             if (!setQuery) {
                 refreshColumnLineage();
@@ -2278,7 +2284,8 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
                 String key = sortItem.expression().getText();
                 int ordinal = projectionOrdinal(key);
                 List<ColumnLineage> lineages = result.getColumnLineage();
-                if (ordinal >= 0 && ordinal < lineages.size() && lineages.size() == setOutputWidth(term)) {
+                int knownPrefix = knownSetOutputPrefixes.getOrDefault(unwrappedTerm, 0);
+                if (ordinal >= 0 && ordinal < knownPrefix && ordinal < lineages.size()) {
                     LineageModelUtils.addColumnUsages(result, ColumnUsageType.ORDER_BY, lineages.get(ordinal).getSources());
                 } else if (ordinal < 0) {
                     LineageModelUtils.addSetOrderByUsage(result, cleanIdentifier(key));
@@ -2564,30 +2571,6 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             term = ((StarRocksParser.SubqueryPrimaryContext) primary).query().queryTerm();
         }
         return term;
-    }
-
-    private static int setOutputWidth(StarRocksParser.QueryTermContext term) {
-        StarRocksParser.QueryTermContext unwrapped = unwrapQueryTerm(term);
-        if (unwrapped instanceof StarRocksParser.SetOperationContext) {
-            StarRocksParser.SetOperationContext operation = (StarRocksParser.SetOperationContext) unwrapped;
-            int leftWidth = setOutputWidth(operation.left);
-            return leftWidth > 0 && leftWidth == setOutputWidth(operation.right) ? leftWidth : -1;
-        }
-        StarRocksParser.SelectClauseContext select = explicitSelect(unwrapped);
-        return select == null ? -1 : select.selectItemList().selectItem().size();
-    }
-
-    private static StarRocksParser.SelectClauseContext explicitSelect(StarRocksParser.QueryTermContext term) {
-        StarRocksParser.SelectClauseContext select = selectClause(term);
-        if (select == null) {
-            return null;
-        }
-        for (StarRocksParser.SelectItemContext item : select.selectItemList().selectItem()) {
-            if (!(item instanceof StarRocksParser.SelectExpressionContext)) {
-                return null;
-            }
-        }
-        return select;
     }
 
     private static StarRocksParser.SelectClauseContext selectClause(StarRocksParser.QueryTermContext term) {
