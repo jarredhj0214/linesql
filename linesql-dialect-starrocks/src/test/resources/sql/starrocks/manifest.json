@@ -5469,22 +5469,22 @@
     {
       "id": "refresh_external_table",
       "file": "cases/refresh_external_table.sql",
-      "statementType": "ALTER_TABLE",
-      "inputTables": [],
-      "outputTables": [
+      "statementType": "READ_METADATA",
+      "inputTables": [
         "hive_catalog.hive_db.hive_table"
       ],
+      "outputTables": [],
       "columnLineage": [],
       "description": "StarRocks REFRESH EXTERNAL TABLE metadata statement"
     },
     {
       "id": "refresh_external_table_partition",
       "file": "cases/refresh_external_table_partition.sql",
-      "statementType": "ALTER_TABLE",
-      "inputTables": [],
-      "outputTables": [
+      "statementType": "READ_METADATA",
+      "inputTables": [
         "hive_catalog.sales.orders"
       ],
+      "outputTables": [],
       "columnLineage": [],
       "description": "StarRocks REFRESH EXTERNAL TABLE partition metadata statement"
     },

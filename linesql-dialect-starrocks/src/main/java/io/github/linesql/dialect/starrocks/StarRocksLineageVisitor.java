@@ -1298,14 +1298,14 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
 
     @Override
     public Void visitRefreshExternalTableStmt(StarRocksParser.RefreshExternalTableStmtContext ctx) {
-        result.setStatementType(StatementType.ALTER_TABLE);
+        result.setStatementType(StatementType.READ_METADATA);
         return visitChildren(ctx);
     }
 
     @Override
     public Void visitRefreshExternalTableStatement(StarRocksParser.RefreshExternalTableStatementContext ctx) {
-        outputTables.add(tableRef(ctx.multipartIdentifier()));
-        result.setOutputTables(new ArrayList<>(outputTables));
+        inputTables.add(tableRef(ctx.multipartIdentifier()));
+        result.setInputTables(new ArrayList<>(inputTables));
         return null;
     }
 

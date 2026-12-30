@@ -23,6 +23,25 @@ import static org.junit.Assert.assertTrue;
 public class LineSqlAutoDetectionIntegrationTest {
 
     @Test
+    public void detectsStarRocksExternalTableRefresh() {
+        for (String sql : Arrays.asList(
+                "REFRESH EXTERNAL TABLE warehouse.sales.orders",
+                "REFRESH EXTERNAL TABLE warehouse.sales.orders PARTITION ('current')")) {
+            LineageResult explicit = LineSql.parse(sql, SqlDialect.STARROCKS);
+            LineageResult automatic = LineSql.parse(sql);
+            assertEquals(sql, SqlDialect.STARROCKS, automatic.getDialect());
+            assertEquals(sql, StatementType.READ_METADATA, automatic.getStatementType());
+            assertEquals(sql, explicit.getInputTables(), automatic.getInputTables());
+            assertEquals(sql, 1, automatic.getInputTables().size());
+            assertTrue(sql, automatic.getOutputTables().isEmpty());
+            assertTrue(sql, automatic.getDiagnostics().stream()
+                    .noneMatch(diagnostic -> diagnostic.getSeverity().name().equals("ERROR")));
+        }
+        assertDialect(SqlDialect.SPARK, "REFRESH TABLE sales.orders");
+        assertDialect(SqlDialect.SPARK, "SELECT 'REFRESH EXTERNAL TABLE warehouse.sales.orders'");
+    }
+
+    @Test
     public void recognizesPostgresPartitionAttachmentAndDetachment() {
         String[] queries = {
             "ALTER TABLE IF EXISTS app.events ATTACH PARTITION app.events_default DEFAULT",
