@@ -35,6 +35,19 @@ import static org.junit.Assert.assertTrue;
 
 public class StarRocksDialectParserTest {
     @Test
+    public void tracesUnquotedLocationUsedAsAColumnName() {
+        String sql = "WITH stage AS (SELECT LEFT(o.location, 3) AS prefix, o.location FROM app.orders o) "
+                + "SELECT GROUP_CONCAT(prefix ORDER BY location SEPARATOR '|') AS labels FROM stage";
+        LineageResult result = LineSql.parse(sql, SqlDialect.STARROCKS);
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertEquals(Collections.singletonList("app.orders.location"), result.getColumnLineage().get(0)
+                .getSources().stream().map(StarRocksDialectParserTest::columnName).distinct().collect(Collectors.toList()));
+        assertEquals(Collections.singletonList("app.orders.location"), result.getColumnUsages().stream()
+                .filter(usage -> "ORDER_BY".equals(usage.getType().name())).map(usage -> columnName(usage.getColumn()))
+                .collect(Collectors.toList()));
+    }
+
+    @Test
     public void retainsConstantAndComputedPositionsInCteAndDerivedAliases() {
         for (String sql : Arrays.asList(
                 "WITH stage (flag, total, order_key) AS "
