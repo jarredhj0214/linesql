@@ -65,6 +65,17 @@ public class SqlServerDialectParserTest {
                 .orElseThrow(() -> new AssertionError("Missing output column " + name));
     }
 
+    @Test
+    public void dropsSqlServerStatisticsAcrossMultipleTargetTables() {
+        LineageResult result = LineSql.parse("DROP STATISTICS [dbo].[order history].[st_id], "
+                + "[dbo].[order history].[st_day], [app].[payments].[st_amount]", SqlDialect.SQLSERVER);
+        assertEquals(StatementType.ALTER_TABLE, result.getStatementType());
+        assertEquals(java.util.Arrays.asList(new TableRef(null, "dbo", "order history"),
+                new TableRef(null, "app", "payments")), result.getOutputTables());
+        assertTrue(result.getInputTables().isEmpty());
+        assertTrue(result.getDiagnostics().isEmpty());
+    }
+
     private final SqlServerDialectParser parser = new SqlServerDialectParser();
 
     @Test

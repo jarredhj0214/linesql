@@ -532,7 +532,7 @@ updateStatisticsStatement
     ;
 
 dropStatisticsStatement
-    : DROP STATISTICS multipartIdentifier
+    : DROP STATISTICS multipartIdentifier (COMMA multipartIdentifier)*
     ;
 
 updateStatisticsOptionList
