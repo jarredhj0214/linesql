@@ -1355,8 +1355,11 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     @Override
     public Void visitAliasedQuery(SqlBaseParser.AliasedQueryContext ctx) {
         String alias = tableAlias(ctx.tableAlias());
-        String relationName = alias == null ? "$subquery" + derivedColumnLineage.size() : alias;
-        String name = relationName.toLowerCase(Locale.ROOT);
+        String name = alias == null ? "$subquery" + derivedColumnLineage.size() : alias.toLowerCase(Locale.ROOT);
+        // An alias can qualify multiple input relations without identifying a unique relation.
+        while (derivedColumnLineage.containsKey(name)) {
+            name += "$";
+        }
         List<String> aliases = tableAliasColumnNames(ctx.tableAlias());
         ParseTree parent = ctx.getParent();
         boolean lateral = (parent instanceof SqlBaseParser.RelationContext
@@ -1368,7 +1371,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         } else {
             registerDerivedRelation(name, ctx.query(), aliases);
         }
-        addDerivedReference(relationName, ctx.tableAlias());
+        addDerivedReference(name, ctx.tableAlias());
         return null;
     }
 
@@ -2695,7 +2698,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     private void addInputTable(TableRef table, SqlBaseParser.TableAliasContext aliasContext, boolean visibleRelation) {
         if (visibleRelation) {
             visibleRelationCount++;
-            visibleRelations.add(VisibleRelation.table(table));
+            visibleRelations.add(VisibleRelation.table(table, tableAlias(aliasContext)));
             if (firstVisibleInputTable == null) {
                 firstVisibleInputTable = table;
             }
@@ -2721,10 +2724,10 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     private void addDerivedReference(String rawName, SqlBaseParser.TableAliasContext aliasContext) {
         visibleRelationCount++;
         String derivedName = rawName.toLowerCase(java.util.Locale.ROOT);
-        visibleRelations.add(VisibleRelation.derived(derivedName));
+        String alias = tableAlias(aliasContext);
+        visibleRelations.add(VisibleRelation.derived(derivedName, alias));
         derivedReferences.add(derivedName);
         derivedAliases.put(derivedName, derivedName);
-        String alias = tableAlias(aliasContext);
         if (alias != null) {
             derivedAliases.put(alias.toLowerCase(java.util.Locale.ROOT), derivedName);
         }
@@ -3035,10 +3038,10 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             return;
         }
         visibleRelationCount++;
-        visibleRelations.add(VisibleRelation.derived(relationName));
+        String alias = tableAlias(aliasContext);
+        visibleRelations.add(VisibleRelation.derived(relationName, alias));
         derivedReferences.add(relationName);
         derivedAliases.put(relationName, relationName);
-        String alias = tableAlias(aliasContext);
         if (alias != null) {
             derivedAliases.put(alias.toLowerCase(java.util.Locale.ROOT), relationName);
         }
@@ -3369,6 +3372,16 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     private List<StarSource> starSources(String qualifier) {
         List<StarSource> sources = new ArrayList<>();
         if (qualifier != null) {
+            List<VisibleRelation> shared = repeatedDerivedQualifier(qualifier);
+            if (!shared.isEmpty()) {
+                for (VisibleRelation relation : shared) {
+                    Map<String, List<ColumnRef>> columns = derivedColumnLineage.get(relation.derivedName);
+                    if (columns != null) {
+                        sources.add(StarSource.derived(columns));
+                    }
+                }
+                return sources;
+            }
             TableRef table = tableAliases.get(qualifier.toLowerCase(java.util.Locale.ROOT));
             if (table != null) {
                 sources.add(StarSource.table(table));
@@ -3948,6 +3961,10 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     private List<ColumnRef> derivedColumnRefs(SourceColumn sourceColumn) {
         String derivedName = null;
         if (sourceColumn.qualifier != null) {
+            List<VisibleRelation> shared = repeatedDerivedQualifier(sourceColumn.qualifier);
+            if (!shared.isEmpty()) {
+                return resolveRepeatedDerivedColumn(shared, sourceColumn.name);
+            }
             derivedName = derivedAliases.get(sourceColumn.qualifier.toLowerCase(java.util.Locale.ROOT));
         } else if (visibleRelationCount == 1 && derivedReferences.size() == 1) {
             derivedName = derivedReferences.iterator().next();
@@ -3987,6 +4004,52 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             }
         }
         return refs;
+    }
+
+    private List<VisibleRelation> repeatedDerivedQualifier(String qualifier) {
+        if (visibleRelations.size() < 2) {
+            return Collections.emptyList();
+        }
+        List<VisibleRelation> matches = new ArrayList<>(2);
+        for (VisibleRelation relation : visibleRelations) {
+            if (!qualifier.equalsIgnoreCase(relation.qualifier)) {
+                continue;
+            }
+            if (relation.derivedName == null) {
+                return Collections.emptyList();
+            }
+            matches.add(relation);
+        }
+        return matches.size() > 1 ? matches : Collections.emptyList();
+    }
+
+    private List<ColumnRef> resolveRepeatedDerivedColumn(List<VisibleRelation> relations, String name) {
+        List<ColumnRef> match = null;
+        List<ColumnRef> nestedMatch = null;
+        boolean nestedAmbiguous = false;
+        for (VisibleRelation relation : relations) {
+            Map<String, List<ColumnRef>> columns = derivedColumnLineage.get(relation.derivedName);
+            if (columns == null || columns.containsKey("*")) {
+                return ColumnSources.incomplete(Collections.emptyList());
+            }
+            List<ColumnRef> refs = caseInsensitiveColumnRefs(columns, name);
+            if (refs != null) {
+                if (match != null) {
+                    return ColumnSources.incomplete(Collections.emptyList());
+                }
+                match = refs;
+                continue;
+            }
+            refs = nestedRootColumnRefs(columns, name);
+            if (refs != null) {
+                nestedAmbiguous |= nestedMatch != null;
+                nestedMatch = refs;
+            }
+        }
+        if (match != null) {
+            return match;
+        }
+        return nestedMatch == null || nestedAmbiguous ? ColumnSources.incomplete(Collections.emptyList()) : nestedMatch;
     }
 
     private List<ColumnRef> uniqueVisibleDerivedColumnRefs(SourceColumn sourceColumn) {
@@ -4699,18 +4762,24 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     private static class VisibleRelation {
         final TableRef table;
         final String derivedName;
+        final String qualifier;
 
-        private VisibleRelation(TableRef table, String derivedName) {
+        private VisibleRelation(TableRef table, String derivedName, String qualifier) {
             this.table = table;
             this.derivedName = derivedName;
+            this.qualifier = qualifier;
         }
 
-        static VisibleRelation table(TableRef table) {
-            return new VisibleRelation(table, null);
+        static VisibleRelation table(TableRef table, String alias) {
+            return new VisibleRelation(table, null, alias == null ? table.getName() : alias);
         }
 
         static VisibleRelation derived(String derivedName) {
-            return new VisibleRelation(null, derivedName);
+            return derived(derivedName, null);
+        }
+
+        static VisibleRelation derived(String derivedName, String alias) {
+            return new VisibleRelation(null, derivedName, alias == null ? derivedName : alias);
         }
     }
 
