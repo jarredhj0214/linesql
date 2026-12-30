@@ -1332,7 +1332,13 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             }
         }
         if (merged != null) {
-            result.setColumnLineage(merged.getColumnLineage());
+            List<ColumnLineage> columns = merged.getColumnLineage();
+            if (result.getStatementType() == StatementType.INSERT && outputTables.size() == 1
+                    && !hasExternalScript(result)) {
+                bindSetInsertColumns(outputTables.iterator().next(), columns);
+            } else {
+                result.setColumnLineage(columns);
+            }
             if (hasExternalScript(result)) {
                 for (ColumnRef output : merged.getOutputColumns()) outputColumnNames.add(output.getName());
             }
@@ -3215,6 +3221,22 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         }
         result.setColumnLineage(columnLineage);
         result.setUnresolvedColumns(unresolved);
+    }
+
+    private void bindSetInsertColumns(TableRef target, List<ColumnLineage> columns) {
+        if (!insertTargetColumns.isEmpty()) {
+            for (int i = 0; i < columns.size(); i++) {
+                if ("*".equals(columns.get(i).getTarget().getName())) {
+                    bindKnownInsertPrefix(target, columns, Collections.emptyList(), i);
+                    return;
+                }
+            }
+            if (columns.size() != insertTargetColumns.size()) {
+                bindKnownInsertPrefix(target, columns, Collections.emptyList(), 0);
+                return;
+            }
+        }
+        result.setColumnLineage(LineageModelUtils.retargetColumnLineage(columns, target, insertTargetColumns));
     }
 
     private void bindKnownInsertPrefix(TableRef target, List<ColumnLineage> columns,

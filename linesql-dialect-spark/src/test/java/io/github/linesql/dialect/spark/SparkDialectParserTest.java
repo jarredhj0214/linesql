@@ -949,6 +949,38 @@ public class SparkDialectParserTest {
     }
 
     @Test
+    public void bindsSetOperationOutputsToNamedSparkInsertTargets() {
+        LineageResult result = LineSql.parse("INSERT INTO app.summary (event_id, total) "
+                + "SELECT id, amount FROM app.current_sales "
+                + "UNION ALL SELECT item_id, price FROM app.history", SqlDialect.SPARK);
+        assertEquals(Arrays.asList("app.summary.event_id", "app.summary.total"), result.getColumnLineage().stream()
+                .map(column -> columnName(column.getTarget())).collect(Collectors.toList()));
+        assertEquals(Arrays.asList("app.current_sales.amount", "app.history.price"),
+                result.getColumnLineage().get(1).getSources().stream()
+                        .map(SparkDialectParserTest::columnName).collect(Collectors.toList()));
+    }
+
+    @Test
+    public void preservesPartialSetOperationSourcesInSparkInsert() {
+        LineageResult result = LineSql.parse("INSERT INTO app.summary (event_id, total) "
+                + "SELECT id, amount FROM app.current_sales UNION ALL SELECT * FROM app.history", SqlDialect.SPARK);
+        assertEquals(Arrays.asList("app.summary.event_id", "app.summary.total"), result.getColumnLineage().stream()
+                .map(column -> columnName(column.getTarget())).collect(Collectors.toList()));
+        assertEquals(ColumnSourceStatus.PARTIAL, result.getColumnLineage().get(1).getSourceStatus());
+        assertEquals("app.current_sales.amount", columnName(result.getColumnLineage().get(1).getSources().get(0)));
+    }
+
+    @Test
+    public void keepsUnknownSetOperationPositionsUnresolvedInSparkInsert() {
+        LineageResult result = LineSql.parse("INSERT INTO app.summary (event_id, total) "
+                + "SELECT * FROM app.current_sales UNION ALL SELECT * FROM app.history", SqlDialect.SPARK);
+        assertEquals(Arrays.asList("app.summary.event_id", "app.summary.total"), result.getUnresolvedColumns().stream()
+                .map(column -> columnName(column.getTarget())).collect(Collectors.toList()));
+        assertEquals("app.summary.*", columnName(result.getColumnLineage().get(0).getTarget()));
+        assertTrue(result.getDiagnostics().stream().anyMatch(d -> "COLUMN_LINEAGE_PARTIAL".equals(d.getCode())));
+    }
+
+    @Test
     public void preservesWildcardSourcesAcrossUnionStar() {
         LineageResult result = LineSql.parse("select * from ods.users union all select * from dwd.users");
 
