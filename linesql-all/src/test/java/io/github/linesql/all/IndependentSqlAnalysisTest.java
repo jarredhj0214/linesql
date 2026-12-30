@@ -11,6 +11,8 @@ import io.github.linesql.core.model.SqlDialect;
 import io.github.linesql.core.model.TableRef;
 import org.junit.Test;
 
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
@@ -183,6 +185,31 @@ public class IndependentSqlAnalysisTest {
         assertEquals(new TableRef(null, "sales", "orders"), LineSql.analyze(parsed, first).getInputTables().get(0));
         assertEquals(new TableRef(null, "archive", "orders"), LineSql.analyze(parsed, second).getInputTables().get(0));
         assertEquals(new TableRef(null, "sales", "orders"), LineSql.analyze(parsed, first).getInputTables().get(0));
+    }
+
+    @Test
+    public void independentExplainUsesTheAnalysisSessionNamespace() {
+        for (SqlDialect dialect : Arrays.asList(SqlDialect.HIVE, SqlDialect.MYSQL, SqlDialect.POSTGRESQL,
+                SqlDialect.OCEANBASE)) {
+            String sql = "EXPLAIN SELECT amount FROM orders";
+            ParsedSql parsed = LineSql.parseSyntax(sql, dialect);
+            assertTrue(dialect + " " + parsed.getDiagnostics(), parsed.isSuccess());
+            for (String schema : Arrays.asList("sales", "archive")) {
+                ParseContext context = new ParseContext();
+                context.setDefaultCatalog("warehouse");
+                context.setDefaultSchema(schema);
+                LineageResult combined = LineSql.parse(sql, dialect, context);
+                LineageResult independent = LineSql.analyze(parsed, context);
+                assertEquals(dialect.toString(), combined.getStatementType(), independent.getStatementType());
+                assertEquals(dialect.toString(), Collections.singletonList(new TableRef("warehouse", schema, "orders")),
+                        independent.getInputTables());
+                assertEquals(dialect.toString(), combined.getInputTables(), independent.getInputTables());
+                assertEquals(dialect.toString(), combined.getColumnLineage().size(),
+                        independent.getColumnLineage().size());
+                independent.getColumnLineage().forEach(column -> column.getSources().forEach(source ->
+                        assertEquals(dialect.toString(), new TableRef("warehouse", schema, "orders"), source.getTable())));
+            }
+        }
     }
 
     @Test
