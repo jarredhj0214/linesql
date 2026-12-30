@@ -993,9 +993,8 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         }
         TableRef target = tableRef(ctx.multipartIdentifier());
         currentDmlTarget = target;
-        inputTables.add(target);
         outputTables.add(target);
-        bindTable(target, tableAlias(ctx.tableAlias()));
+        addInputTable(target, ctx.tableAlias(), true);
         if (ctx.relationList() != null) {
             visitRelationList(ctx.relationList());
         }
@@ -1024,9 +1023,8 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         }
         TableRef target = tableRef(ctx.multipartIdentifier());
         currentDmlTarget = target;
-        inputTables.add(target);
         outputTables.add(target);
-        bindTable(target, tableAlias(ctx.tableAlias()));
+        addInputTable(target, ctx.tableAlias(), true);
         if (ctx.relationList() != null) {
             visitRelationList(ctx.relationList());
         }
@@ -3399,8 +3397,6 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
                     refs.add(new ColumnRef(defaultTable, sourceColumn.qualifier + "." + sourceColumn.name));
                     continue;
                 }
-            } else if (currentDmlTarget != null) {
-                table = currentDmlTarget;
             } else if (physicalJoin) {
                 // PIVOT and semi/anti joins can hide input names from the output scope.
                 ColumnRef match = hasRestrictedRelationOutput ? null : resolvePhysicalJoinColumn(sourceColumn.name);
@@ -3409,6 +3405,8 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
                 }
                 refs.add(match);
                 continue;
+            } else if (currentDmlTarget != null && visibleRelationCount <= 1) {
+                table = currentDmlTarget;
             }
             if (table == null || (hasOneSidedJoinOutput && sourceColumn.qualifier == null
                     && missingFromKnownPhysicalSchema(table, sourceColumn.name))) {
@@ -3579,9 +3577,6 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         boolean hasPhysicalInput = false;
         for (VisibleRelation relation : visibleRelations) {
             if (relation.table != null) {
-                if (currentDmlTarget != null) {
-                    return null;
-                }
                 hasPhysicalInput = true;
                 Set<String> schema = physicalColumnNames(relation.table);
                 if (schema == null || schema.isEmpty()) {

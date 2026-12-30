@@ -665,6 +665,47 @@ public class StarRocksDialectParserTest {
     }
 
     @Test
+    public void resolvesUnqualifiedUpdateAndDeletePredicatesAgainstTheJointScope() {
+        String condition = " WHERE archived = true AND current_orders.id = incoming.order_id";
+        String update = "UPDATE sales.current_orders SET amount = incoming.price FROM sales.incoming" + condition;
+        String delete = "DELETE FROM sales.current_orders USING sales.incoming" + condition;
+        for (String statement : list(update, delete)) {
+            ParseContext context = new ParseContext();
+            context.getTableColumns().put("sales.current_orders", new LinkedHashSet<>(list("id", "amount")));
+            context.getTableColumns().put("sales.incoming", new LinkedHashSet<>(list("order_id", "price", "archived")));
+            LineageResult unique = parser.parse(statement, ParseOptions.defaults(), context);
+            assertEquals(list("WHERE:sales.incoming.archived", "WHERE:sales.current_orders.id",
+                    "WHERE:sales.incoming.order_id"), unique.getColumnUsages().stream()
+                    .map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList()));
+
+            context.getTableColumns().get("sales.current_orders").add("archived");
+            LineageResult ambiguous = parser.parse(statement, ParseOptions.defaults(), context);
+            assertEquals(list("WHERE:sales.current_orders.id", "WHERE:sales.incoming.order_id"),
+                    ambiguous.getColumnUsages().stream()
+                            .map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList()));
+
+            context.getTableColumns().remove("sales.current_orders");
+            LineageResult unknown = parser.parse(statement, ParseOptions.defaults(), context);
+            assertEquals(list("WHERE:sales.current_orders.id", "WHERE:sales.incoming.order_id"),
+                    unknown.getColumnUsages().stream()
+                            .map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList()));
+        }
+    }
+
+    @Test
+    public void resolvesUnqualifiedDeletePredicatesAgainstKnownCteOutputs() {
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("sales.current_orders", new LinkedHashSet<>(list("id", "amount")));
+        String statement = "WITH incoming AS (SELECT order_id, archived AS removed FROM sales.incoming) "
+                + "DELETE FROM sales.current_orders USING incoming WHERE removed = true "
+                + "AND current_orders.id = incoming.order_id";
+        LineageResult result = parser.parse(statement, ParseOptions.defaults(), context);
+        assertEquals(list("WHERE:sales.incoming.archived", "WHERE:sales.current_orders.id",
+                "WHERE:sales.incoming.order_id"), result.getColumnUsages().stream()
+                .map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList()));
+    }
+
+    @Test
     public void scriptKeepsKnownRelationsAfterCreateIfNotExists() {
         List<LineageResult> results = LineSql.parseScript(
                 "CREATE TABLE sales.t (id INT, price INT) DUPLICATE KEY(id);"
