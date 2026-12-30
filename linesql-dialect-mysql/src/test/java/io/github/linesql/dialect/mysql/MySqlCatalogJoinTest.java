@@ -77,6 +77,24 @@ public class MySqlCatalogJoinTest {
     }
 
     @Test
+    public void resolvesMixedJoinNamesWithoutDiscardingDerivedSourceStatus() {
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("app.lookup_data", new HashSet<>(Collections.singletonList("lookup_id")));
+        String sql = "WITH q AS (SELECT p.amount + absent AS partial_cost, absent AS unknown_cost, 7 AS fixed_cost "
+                + "FROM app.payments p JOIN app.fees f ON p.id = f.id) "
+                + "SELECT partial_cost, unknown_cost, fixed_cost, lookup_id, missing FROM q CROSS JOIN app.lookup_data m";
+        LineageResult result = parse(sql, context);
+        assertColumn(result, "partial_cost", ColumnSourceStatus.PARTIAL, "payments.amount");
+        assertColumn(result, "unknown_cost", ColumnSourceStatus.UNRESOLVED);
+        assertColumn(result, "fixed_cost", ColumnSourceStatus.SOURCE_FREE);
+        assertColumn(result, "lookup_id", ColumnSourceStatus.RESOLVED, "lookup_data.lookup_id");
+        assertColumn(result, "missing", ColumnSourceStatus.UNRESOLVED);
+
+        context.getTableColumns().get("app.lookup_data").add("FIXED_COST");
+        assertColumn(parse(sql, context), "fixed_cost", ColumnSourceStatus.UNRESOLVED);
+    }
+
+    @Test
     public void keepsUsingKeysAheadOfOrdinaryNameMatching() {
         ParseContext context = schemas();
         context.getTableColumns().get("app.tags").add("id");
