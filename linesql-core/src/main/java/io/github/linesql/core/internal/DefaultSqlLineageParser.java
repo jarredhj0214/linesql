@@ -788,6 +788,7 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
         trial.setDefaultCatalog(context.getDefaultCatalog());
         trial.setDefaultSchema(context.getDefaultSchema());
         trial.getTableColumns().putAll(context.getTableColumns());
+        trial.getMySqlOpenHandlers().putAll(context.getMySqlOpenHandlers());
         Map<String, LineageResult> temporaryRelations = context.getTemporaryRelations();
         trial.setTemporaryRelations(temporaryRelations == null ? null : new LinkedHashMap<>(temporaryRelations));
         for (SqlDialect dialect : SqlDialect.values()) {

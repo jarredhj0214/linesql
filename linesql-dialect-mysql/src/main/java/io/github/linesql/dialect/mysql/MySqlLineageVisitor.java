@@ -133,24 +133,61 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
     @Override
     public Void visitHandlerOpenStatement(MySqlParser.HandlerOpenStatementContext ctx) {
         result.setStatementType(StatementType.CONTROL);
+        if (context != null) {
+            String name = ctx.strictIdentifier() == null ? handlerName(ctx.multipartIdentifier())
+                    : cleanIdentifier(ctx.strictIdentifier().getText());
+            Map<String, TableRef> handlers = context.getMySqlOpenHandlers();
+            if (handlers.get(name) != null) {
+                result.getDiagnostics().add(Diagnostic.error("MYSQL_HANDLER_ALREADY_OPEN",
+                        "The HANDLER name is already bound to an open table in this SQL session."));
+            } else {
+                handlers.put(name, tableRef(ctx.multipartIdentifier()));
+            }
+        }
         return null;
     }
 
     @Override
     public Void visitHandlerCloseStatement(MySqlParser.HandlerCloseStatementContext ctx) {
         result.setStatementType(StatementType.CONTROL);
+        if (context != null) {
+            Map<String, TableRef> handlers = context.getMySqlOpenHandlers();
+            String name = handlerName(ctx.multipartIdentifier());
+            if (handlers.containsKey(name)) {
+                handlers.put(name, null);
+            }
+        }
         return null;
     }
 
     @Override
     public Void visitHandlerReadStatement(MySqlParser.HandlerReadStatementContext ctx) {
         result.setStatementType(StatementType.SELECT);
-        inputTables.add(tableRef(ctx.multipartIdentifier()));
+        TableRef table = tableRef(ctx.multipartIdentifier());
+        if (context != null) {
+            Map<String, TableRef> handlers = context.getMySqlOpenHandlers();
+            String name = handlerName(ctx.multipartIdentifier());
+            if (handlers.containsKey(name)) {
+                TableRef opened = handlers.get(name);
+                if (opened == null) {
+                    result.getDiagnostics().add(Diagnostic.error("MYSQL_HANDLER_CLOSED",
+                            "The HANDLER was closed earlier in this SQL session."));
+                    return null;
+                }
+                table = new TableRef(opened.getCatalog(), opened.getSchema(), opened.getName());
+            }
+        }
+        inputTables.add(table);
         result.setInputTables(new ArrayList<>(inputTables));
         if (ctx.handlerReadTail().whereClause() != null) {
             addColumnUsages(ColumnUsageType.WHERE, sourceColumns(ctx.handlerReadTail().whereClause().expression()));
         }
         return null;
+    }
+
+    private static String handlerName(MySqlParser.MultipartIdentifierContext name) {
+        // Separate identifier components from dots inside a quoted table or alias name.
+        return String.join("\0", identifierParts(name));
     }
 
     @Override
