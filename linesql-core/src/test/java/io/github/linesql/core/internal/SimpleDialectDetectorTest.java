@@ -293,6 +293,18 @@ public class SimpleDialectDetectorTest {
     }
 
     @Test
+    public void doesNotInferMysqlFromArithmeticInLeftSemiAndAntiJoins() {
+        for (String join : new String[]{"LEFT SEMI JOIN", "LEFT ANTI JOIN"}) {
+            String sql = "SELECT l.amount DIV 3 AS bucket, MOD(l.amount, 2) AS remainder "
+                    + "FROM app.orders l " + join + " app.tags r ON l.id = r.order_id";
+            List<SqlDialect> candidates = detector.detect(sql);
+            assertEquals(SqlDialect.SPARK, candidates.get(0));
+            assertFalse(candidates.contains(SqlDialect.MYSQL));
+        }
+        assertFirst(SqlDialect.MYSQL, "SELECT amount DIV 3, 'left semi join' FROM app.orders");
+    }
+
+    @Test
     public void doesNotMisclassifySparkMergeAsOracle() {
         List<SqlDialect> candidates = detector.detect(
                 "merge into ads.users t using ods.users_delta s on t.id = s.id when matched then update set name = s.name");
