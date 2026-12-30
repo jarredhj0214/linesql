@@ -1861,16 +1861,22 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
     private void addTableFunction(List<String> name, List<StarRocksParser.ExpressionContext> arguments,
                                   StarRocksParser.TableAliasContext aliasCtx) {
         String functionName = name.get(name.size() - 1).toLowerCase(Locale.ROOT);
-        if (name.size() == 1 && "json_each".equals(functionName) && arguments.size() == 1) {
-            addJsonEachColumns(arguments.get(0), aliasCtx);
-            return;
-        }
-        boolean builtinUnnest = name.size() == 1 && "unnest".equals(functionName);
+        boolean builtIn = name.size() == 1;
+        boolean builtinUnnest = builtIn && "unnest".equals(functionName);
         Set<SourceColumn> argumentColumns = new LinkedHashSet<>();
         for (StarRocksParser.ExpressionContext argument : arguments) {
             collectSourceColumns(argument, argumentColumns);
         }
-        List<ColumnRef> sources = columnRefs(new ArrayList<>(argumentColumns), new LinkedHashSet<>());
+        List<SourceColumn> input = new ArrayList<>(argumentColumns);
+        List<ColumnRef> sources = columnRefs(input, new LinkedHashSet<>());
+        if (builtIn && "json_each".equals(functionName) && arguments.size() == 1) {
+            addKnownTableFunctionColumns(functionName, Arrays.asList("key", "value"), input, sources, aliasCtx);
+            return;
+        }
+        if (builtIn && "generate_series".equals(functionName) && (arguments.size() == 2 || arguments.size() == 3)) {
+            addKnownTableFunctionColumns(functionName, Collections.singletonList(functionName), input, sources, aliasCtx);
+            return;
+        }
         if (sources == null || (sources.isEmpty()
                 && (!builtinUnnest || arguments.isEmpty() || ColumnSources.isIncomplete(sources)))) {
             addOpaqueTableFunction(functionName, aliasCtx);
@@ -1908,18 +1914,17 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         addDerivedReference(derivedName, aliasCtx);
     }
 
-    private void addJsonEachColumns(StarRocksParser.ExpressionContext argument, StarRocksParser.TableAliasContext aliasCtx) {
+    private void addKnownTableFunctionColumns(String functionName, List<String> defaultColumns, List<SourceColumn> input,
+                                              List<ColumnRef> refs, StarRocksParser.TableAliasContext aliasCtx) {
         List<String> aliases = tableAliasColumns(aliasCtx);
-        if (!aliases.isEmpty() && aliases.size() != 2) {
-            addOpaqueTableFunction("json_each", aliasCtx);
+        if (!aliases.isEmpty() && aliases.size() != defaultColumns.size()) {
+            addOpaqueTableFunction(functionName, aliasCtx);
             return;
         }
         String alias = tableAlias(aliasCtx);
-        String name = alias == null ? "json_each" : alias.toLowerCase(Locale.ROOT);
-        List<SourceColumn> input = sourceColumns(argument);
-        List<ColumnRef> refs = columnRefs(input, new LinkedHashSet<>());
+        String name = alias == null ? functionName : alias.toLowerCase(Locale.ROOT);
         List<ColumnRef> sources = refs == null ? resolveProjectionSources(input) : ColumnSources.complete(refs);
-        List<String> outputs = aliases.isEmpty() ? Arrays.asList("key", "value") : aliases;
+        List<String> outputs = aliases.isEmpty() ? defaultColumns : aliases;
         Map<String, List<ColumnRef>> columns = new LinkedHashMap<>();
         List<ColumnLineage> positions = new ArrayList<>();
         for (String output : outputs) {
