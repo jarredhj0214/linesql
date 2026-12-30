@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.linesql.core.LineSql;
 import io.github.linesql.core.internal.SimpleDialectDetector;
+import io.github.linesql.core.model.ColumnLineage;
 import io.github.linesql.core.model.ColumnSourceStatus;
 import io.github.linesql.core.model.ColumnUsage;
 import io.github.linesql.core.model.DiagnosticSeverity;
@@ -152,6 +153,29 @@ public class StarRocksDialectParserTest {
                     "ORDER_BY".equals(usage.getType().name())
                             && "app.tags.status".equals(columnName(usage.getColumn()))));
         }
+    }
+
+    @Test
+    public void retainsStarRocksUsingKeysBeforeAnUnknownWildcardSuffix() {
+        String sql = "WITH q (tenant_key, order_key, payload) AS "
+                + "(SELECT * FROM app.orders o FULL OUTER JOIN app.tags t USING (tenant_id, id)) "
+                + "SELECT tenant_key, order_key, payload FROM q";
+        LineageResult result = LineSql.parse(sql, SqlDialect.STARROCKS);
+        assertColumnLineage(list("tenant_key <- app.orders.tenant_id, app.tags.tenant_id",
+                "order_key <- app.orders.id, app.tags.id", "payload <- "), result);
+        assertEquals(Arrays.asList(ColumnSourceStatus.RESOLVED, ColumnSourceStatus.RESOLVED, ColumnSourceStatus.UNRESOLVED),
+                result.getColumnLineage().stream().map(ColumnLineage::getSourceStatus).collect(Collectors.toList()));
+        assertTrue(result.getDiagnostics().stream().anyMatch(d -> "COLUMN_LINEAGE_PARTIAL".equals(d.getCode())));
+
+        LineageResult excluded = LineSql.parse("WITH q (order_key, payload) AS "
+                + "(SELECT * EXCLUDE (tenant_id) FROM app.orders o JOIN app.tags t USING (tenant_id, id)) "
+                + "SELECT order_key FROM q", SqlDialect.STARROCKS);
+        assertColumnLineage(list("order_key <- app.orders.id"), excluded);
+
+        ParseContext incomplete = new ParseContext();
+        incomplete.getTableColumns().put("app.tags", Collections.singleton("payload"));
+        LineageResult invalidKey = LineSql.parse(sql, SqlDialect.STARROCKS, incomplete);
+        assertTrue(invalidKey.getColumnLineage().stream().allMatch(column -> column.getSources().isEmpty()));
     }
 
     @Test
