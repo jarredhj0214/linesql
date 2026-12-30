@@ -13,9 +13,11 @@ import io.github.linesql.core.model.TableRef;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Supplier;
 import java.util.function.Function;
 
@@ -69,6 +71,55 @@ public final class LineageModelUtils {
             retargeted.add(columnLineage(targetTable, name, original.getSources(), original.getExpression()));
         }
         return retargeted;
+    }
+
+    /**
+     * Assigns declared output names by position. Only a complete, ordered physical schema
+     * can establish how many positions a wildcard contributes.
+     */
+    public static Map<String, List<ColumnRef>> bindDerivedColumnAliases(
+            List<ColumnLineage> projections, List<String> aliases, Function<TableRef, Set<String>> tableColumns) {
+        Map<String, List<ColumnRef>> columns = new LinkedHashMap<>();
+        int position = 0;
+        for (ColumnLineage projection : projections) {
+            String name = projection.getTarget().getName();
+            String expression = projection.getExpression();
+            boolean wildcard = "*".equals(name)
+                    && (expression == null || "*".equals(expression) || expression.endsWith(".*"));
+            if (!wildcard) {
+                columns.put(position < aliases.size() ? aliases.get(position) : name, projection.getSources());
+                position++;
+                continue;
+            }
+            Set<String> schema = orderedWildcardColumns(projection, tableColumns);
+            if (schema.isEmpty()) {
+                break;
+            }
+            TableRef table = projection.getSources().get(0).getTable();
+            for (String field : schema) {
+                String alias = position < aliases.size() ? aliases.get(position) : field;
+                columns.put(alias, ColumnSources.complete(Collections.singletonList(new ColumnRef(table, field))));
+                position++;
+            }
+        }
+        for (; position < aliases.size(); position++) {
+            columns.put(aliases.get(position), ColumnSources.incomplete(Collections.emptyList()));
+        }
+        return columns;
+    }
+
+    private static Set<String> orderedWildcardColumns(
+            ColumnLineage projection, Function<TableRef, Set<String>> tableColumns) {
+        List<ColumnRef> sources = projection.getSources();
+        if (sources.size() != 1 || ColumnSources.isIncomplete(sources)) {
+            return Collections.emptySet();
+        }
+        ColumnRef source = sources.get(0);
+        if (!"*".equals(source.getName()) || source.getTable() == null) {
+            return Collections.emptySet();
+        }
+        Set<String> schema = tableColumns.apply(source.getTable());
+        return schema instanceof LinkedHashSet ? schema : Collections.emptySet();
     }
 
     public static List<ColumnLineage> mergeSetColumnLineage(LineageResult left, LineageResult right) {

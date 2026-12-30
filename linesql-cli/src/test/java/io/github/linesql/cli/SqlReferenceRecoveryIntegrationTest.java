@@ -60,6 +60,49 @@ public class SqlReferenceRecoveryIntegrationTest {
     }
 
     @Test
+    public void bindsMysqlCompatibleWildcardAliasesOnlyWhenTheirPositionsAreKnown() {
+        String[] queries = {
+            "WITH stage(order_id, total) AS (SELECT * FROM app.orders) SELECT total FROM stage",
+            "SELECT stage.total FROM (SELECT * FROM app.orders) stage(order_id, total)",
+            "WITH stage(marker, order_id, total) AS (SELECT 1, o.* FROM app.orders o) SELECT total FROM stage"
+        };
+        for (SqlDialect dialect : Arrays.asList(SqlDialect.MYSQL, SqlDialect.OCEANBASE)) {
+            for (String sql : queries) {
+                ParseContext context = new ParseContext();
+                context.getTableColumns().put("app.orders", new LinkedHashSet<>(Arrays.asList("id", "amount")));
+                LineageResult resolved = LineSql.parse(sql, dialect, context);
+                ColumnLineage column = resolved.getColumnLineage().get(0);
+                assertEquals(sql, ColumnSourceStatus.RESOLVED, column.getSourceStatus());
+                assertEquals(sql, "amount", column.getSources().get(0).getName());
+                assertEquals(sql, new TableRef(null, "app", "orders"), column.getSources().get(0).getTable());
+
+                context.getTableColumns().put("app.orders", new HashSet<>(Arrays.asList("id", "amount")));
+                LineageResult unknown = LineSql.parse(sql, dialect, context);
+                ColumnLineage unbound = java.util.stream.Stream.concat(unknown.getColumnLineage().stream(),
+                        unknown.getUnresolvedColumns().stream()).filter(c -> c.getTarget().getName().equals("total"))
+                        .findFirst().get();
+                assertEquals(sql, ColumnSourceStatus.UNRESOLVED, unbound.getSourceStatus());
+                assertTrue(sql, unbound.getSources().isEmpty());
+                assertTrue(sql, unknown.getDiagnostics().stream().anyMatch(d -> d.getCode().equals("COLUMN_LINEAGE_PARTIAL")));
+            }
+        }
+    }
+
+    @Test
+    public void avoidsTreatingAnUnexpandedDerivedWildcardAsThePhysicalSchema() {
+        String sql = "WITH stage(head, order_id, total) AS (SELECT q.* FROM "
+                + "(SELECT 1 AS marker, o.* FROM app.orders o) q) SELECT head, total FROM stage";
+        for (SqlDialect dialect : Arrays.asList(SqlDialect.MYSQL, SqlDialect.OCEANBASE)) {
+            ParseContext context = new ParseContext();
+            context.getTableColumns().put("app.orders", new LinkedHashSet<>(Arrays.asList("id", "amount")));
+            LineageResult result = LineSql.parse(sql, dialect, context);
+            assertTrue(result.getColumnLineage().isEmpty());
+            assertEquals(Arrays.asList("head", "total"), result.getUnresolvedColumns().stream()
+                    .map(column -> column.getTarget().getName()).collect(Collectors.toList()));
+        }
+    }
+
+    @Test
     public void returnsSqlReferencesAcrossRegisteredDialectsEvenWithoutCompleteLineage() {
         for (SqlDialect dialect : new SqlDialect[]{SqlDialect.SPARK, SqlDialect.MYSQL, SqlDialect.STARROCKS,
                 SqlDialect.POSTGRESQL, SqlDialect.FLINK, SqlDialect.HIVE, SqlDialect.ORACLE, SqlDialect.SQLSERVER}) {
