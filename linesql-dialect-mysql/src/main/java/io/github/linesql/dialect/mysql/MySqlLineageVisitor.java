@@ -1972,8 +1972,13 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
         relationVisitor.derivedAliases.putAll(derivedAliases);
         MySqlParser.QueryTermContext term = unwrapSetBranch(query.queryTerm());
         if (term instanceof MySqlParser.QueryTermDefaultContext) {
-            relationVisitor.positionalOutputSelect =
-                    explicitBranchSelect(((MySqlParser.QueryTermDefaultContext) term).queryPrimary());
+            MySqlParser.QueryPrimaryContext primary = ((MySqlParser.QueryTermDefaultContext) term).queryPrimary();
+            if (!columnAliases.isEmpty() && primary instanceof MySqlParser.QueryPrimaryDefaultContext) {
+                relationVisitor.positionalOutputSelect =
+                        ((MySqlParser.QueryPrimaryDefaultContext) primary).querySpecification().selectClause();
+            } else {
+                relationVisitor.positionalOutputSelect = explicitBranchSelect(primary);
+            }
         }
         relationVisitor.visit(query);
         relationVisitor.refreshColumnLineage();
@@ -1988,11 +1993,17 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
                 columns.put(columnName, column.getValue());
                 outputs++;
             }
+        } else if (!columnAliases.isEmpty()) {
+            boolean canExpandWildcard = term instanceof MySqlParser.QueryTermDefaultContext && context != null;
+            columns.putAll(LineageModelUtils.bindDerivedColumnAliases(relationResult.getColumnLineage(), columnAliases,
+                    table -> canExpandWildcard ? context.getTableColumns().get(relationKey(table)) : null));
+            outputs = columns.size();
+            if (width == 0 && columns.values().stream().noneMatch(ColumnSources::isIncomplete)) {
+                width = outputs;
+            }
         } else {
             for (ColumnLineage lineage : relationResult.getColumnLineage()) {
-                String columnName = outputs < columnAliases.size()
-                        ? columnAliases.get(outputs) : lineage.getTarget().getName();
-                columns.put(columnName, lineage.getSources());
+                columns.put(lineage.getTarget().getName(), lineage.getSources());
                 outputs++;
             }
         }
