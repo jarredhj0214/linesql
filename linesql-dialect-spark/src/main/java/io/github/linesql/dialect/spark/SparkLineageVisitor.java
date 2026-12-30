@@ -50,6 +50,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     private final Set<String> derivedReferences = new LinkedHashSet<>();
     private final Map<SqlBaseParser.QueryContext, LineageResult> correlatedQueries = new IdentityHashMap<>();
     private final Map<String, List<SourceColumn>> generatedColumns = new LinkedHashMap<>();
+    private final Set<String> unknownLateralViewAliases = new LinkedHashSet<>();
     private final List<LateralViewOutput> lateralViewOutputs = new ArrayList<>();
     private final Map<String, List<ColumnRef>> pipeAssignedColumns = new LinkedHashMap<>();
     private final Map<String, List<ColumnRef>> qualifiedColumnHints = new LinkedHashMap<>();
@@ -191,6 +192,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         branch.derivedAliases.putAll(derivedAliases);
         branch.derivedReferences.addAll(derivedReferences);
         branch.generatedColumns.putAll(generatedColumns);
+        branch.unknownLateralViewAliases.addAll(unknownLateralViewAliases);
         branch.lateralViewOutputs.addAll(lateralViewOutputs);
         branch.pipeAssignedColumns.putAll(pipeAssignedColumns);
         branch.qualifiedColumnHints.putAll(qualifiedColumnHints);
@@ -1720,6 +1722,9 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
                                                               String functionName) {
         List<String> names = new ArrayList<>();
         if ("stack".equals(functionName)) {
+            if (arguments.size() < 2) {
+                return names;
+            }
             try {
                 int rows = Integer.parseInt(arguments.get(0).getText());
                 if (rows > 0) {
@@ -1734,6 +1739,10 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             return names;
         }
 
+        if (arguments.size() != 1 || !(functionName.equals("explode") || functionName.equals("explode_outer")
+                || functionName.equals("posexplode") || functionName.equals("posexplode_outer"))) {
+            return names;
+        }
         SqlBaseParser.ExpressionContext collection = arguments.get(0);
         SqlBaseParser.FunctionCallContext constructor = directFunctionCall(collection);
         if (constructor == null || !collection.getText().equals(constructor.getText())) {
@@ -2465,6 +2474,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         derivedReferences.clear();
         qualifiedColumnHints.clear();
         generatedColumns.clear();
+        unknownLateralViewAliases.clear();
         lateralViewOutputs.clear();
         pipeAssignedColumns.clear();
         usingJoinKeys = Collections.emptyMap();
@@ -2592,11 +2602,21 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         }
         String relationAlias = cleanIdentifier(ctx.tblName.getText());
         String functionName = cleanIdentifier(ctx.qualifiedName().getText()).toLowerCase(Locale.ROOT);
-        for (int i = 0; i < ctx.colName.size(); i++) {
+        List<String> names = new ArrayList<>();
+        for (SqlBaseParser.IdentifierContext name : ctx.colName) {
+            names.add(cleanIdentifier(name.getText()));
+        }
+        if (names.isEmpty()) {
+            names = tableGeneratorDefaultColumns(ctx.expression(), functionName);
+        }
+        if (names.isEmpty()) {
+            unknownLateralViewAliases.add(relationAlias.toLowerCase(Locale.ROOT));
+        }
+        for (int i = 0; i < names.size(); i++) {
             List<SourceColumn> outputSources = "stack".equals(functionName)
-                    ? stackOutputSources(ctx.expression(), i, ctx.colName.size())
+                    ? stackOutputSources(ctx.expression(), i, names.size())
                     : sources;
-            String outputName = cleanIdentifier(ctx.colName.get(i).getText());
+            String outputName = names.get(i);
             addGeneratedColumn(relationAlias, outputName, outputSources);
             lateralViewOutputs.add(new LateralViewOutput(outputName, outputSources));
         }
@@ -4091,7 +4111,8 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         for (int qualifierLength = parts.size() - 1; qualifierLength >= 1; qualifierLength--) {
             String qualifier = String.join(".", parts.subList(0, qualifierLength));
             String possibleQualifier = qualifier.toLowerCase(Locale.ROOT);
-            if (tableAliases.containsKey(possibleQualifier) || derivedAliases.containsKey(possibleQualifier)) {
+            if (tableAliases.containsKey(possibleQualifier) || derivedAliases.containsKey(possibleQualifier)
+                    || unknownLateralViewAliases.contains(possibleQualifier)) {
                 List<String> path = parts.subList(qualifierLength, parts.size());
                 return new SourceColumn(null, qualifier, String.join(".", path), path);
             }
@@ -4945,6 +4966,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         private final Map<String, String> aliases = new LinkedHashMap<>(derivedAliases);
         private final Set<String> references = new LinkedHashSet<>(derivedReferences);
         private final Map<String, List<SourceColumn>> generated = new LinkedHashMap<>(generatedColumns);
+        private final Set<String> unknownLateralAliases = new LinkedHashSet<>(unknownLateralViewAliases);
         private final List<LateralViewOutput> lateralOutputs = new ArrayList<>(lateralViewOutputs);
         private final Map<String, List<ColumnRef>> hints = new LinkedHashMap<>();
         private final List<VisibleRelation> relations = new ArrayList<>(visibleRelations);
@@ -4964,6 +4986,8 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             derivedReferences.addAll(references);
             generatedColumns.clear();
             generatedColumns.putAll(generated);
+            unknownLateralViewAliases.clear();
+            unknownLateralViewAliases.addAll(unknownLateralAliases);
             lateralViewOutputs.clear();
             lateralViewOutputs.addAll(lateralOutputs);
             qualifiedColumnHints.clear();
