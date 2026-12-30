@@ -1840,8 +1840,33 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         sources.addAll(queryProjectionSourceColumns(ctx.expression()));
         Projection resolved = new Projection(new ArrayList<>(sources), projection.targetColumn,
                 projection.expression, projection.ordinal);
-        resolved.incompleteExpression = sources.isEmpty();
+        resolved.incompleteExpression = incompleteSubqueryProjection(ctx.expression(), sources.isEmpty());
         return resolved;
+    }
+
+    private boolean incompleteSubqueryProjection(ParseTree tree, boolean projectionHasNoSources) {
+        if (tree instanceof SqlBaseParser.SubqueryExpressionContext) {
+            LineageResult result = correlatedQueryLineage(((SqlBaseParser.SubqueryExpressionContext) tree).query());
+            if (result.getColumnLineage().size() != 1 || !result.getUnresolvedColumns().isEmpty()) {
+                return true;
+            }
+            ColumnLineage column = result.getColumnLineage().get(0);
+            ColumnSourceStatus status = column.getSourceStatus();
+            if (status == ColumnSourceStatus.SOURCE_FREE) {
+                return !column.getSources().isEmpty();
+            }
+            return status != ColumnSourceStatus.RESOLVED || column.getSources().isEmpty()
+                    || column.getSources().stream().anyMatch(source -> source.getTable() == null || "*".equals(source.getName()));
+        }
+        if (tree instanceof SqlBaseParser.QueryContext) {
+            return projectionHasNoSources;
+        }
+        for (int i = 0; i < tree.getChildCount(); i++) {
+            if (incompleteSubqueryProjection(tree.getChild(i), projectionHasNoSources)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override
