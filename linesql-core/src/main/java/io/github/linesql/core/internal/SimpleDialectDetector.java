@@ -445,6 +445,15 @@ public class SimpleDialectDetector implements DialectDetector {
                     + "\\s+set\\s+recovery\\s+(?:simple|full|bulk_logged)\\b)");
     private static final String SINGLE_QUOTED_STRING = "'(?:''|\\\\.|[^'\\\\])*+'";
     private static final String POSTGRES_COPY_IDENTIFIER = "(?:" + POSTGRES_NAME + "|" + DOUBLE_QUOTED_IDENTIFIER + ")";
+    private static final String POSTGRES_PARTITION_RELATION = POSTGRES_COPY_IDENTIFIER
+            + "(?:\\s*\\.\\s*" + POSTGRES_COPY_IDENTIFIER + ")*";
+    private static final Pattern POSTGRES_PARTITION_MAINTENANCE = Pattern.compile(
+            "^\\s*alter\\s+table\\s+(?:if\\s+exists\\s+)?" + POSTGRES_PARTITION_RELATION
+                    + "\\s+(?:attach\\s+partition\\s+" + POSTGRES_PARTITION_RELATION
+                    + "\\s+(?:for\\s+values\\b|default\\b)"
+                    + "|detach\\s+partition\\s+" + POSTGRES_PARTITION_RELATION
+                    + "(?:\\s+(?:concurrently|finalize))?\\s*;?\\s*$)");
+
     private static final Pattern POSTGRES_COPY_COMMAND = Pattern.compile(
             "^\\s*copy\\b\\s*(?:\\(\\s*(?:select|with|table|values|insert|update|delete|merge)\\b"
                     + "|(?!into\\b)" + POSTGRES_COPY_IDENTIFIER
@@ -1017,6 +1026,8 @@ public class SimpleDialectDetector implements DialectDetector {
             candidates.add(candidate(SqlDialect.POSTGRESQL, 0.98, "PostgreSQL temporal row OVERLAPS expression"));
         } else if (POSTGRES_ROW_LOCKING.matcher(unquotedSyntax).find()) {
             candidates.add(candidate(SqlDialect.POSTGRESQL, 0.98, "PostgreSQL query row-lock strength"));
+        } else if (POSTGRES_PARTITION_MAINTENANCE.matcher(relationSyntax).find()) {
+            candidates.add(candidate(SqlDialect.POSTGRESQL, 0.99, "PostgreSQL partition attachment or detachment"));
         } else if (unquotedSyntax.contains("table") && POSTGRES_TABLE_INHERITANCE.matcher(
                 QUOTED_IDENTIFIER.matcher(relationSyntax).replaceAll("quoted_identifier")).find()) {
             candidates.add(candidate(SqlDialect.POSTGRESQL, 0.98, "PostgreSQL TABLE inheritance syntax"));

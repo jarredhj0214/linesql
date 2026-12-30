@@ -23,6 +23,27 @@ import static org.junit.Assert.assertTrue;
 public class LineSqlAutoDetectionIntegrationTest {
 
     @Test
+    public void recognizesPostgresPartitionAttachmentAndDetachment() {
+        String[] queries = {
+            "ALTER TABLE IF EXISTS app.events ATTACH PARTITION app.events_default DEFAULT",
+            "ALTER TABLE app.events ATTACH PARTITION app.events_y2027 FOR VALUES FROM (1) TO (2)",
+            "ALTER TABLE IF EXISTS app.events DETACH PARTITION app.events_y2025 FINALIZE",
+            "ALTER TABLE app.events DETACH PARTITION app.events_y2024 CONCURRENTLY"
+        };
+        for (String sql : queries) {
+            LineageResult explicit = LineSql.parse(sql, SqlDialect.POSTGRESQL);
+            LineageResult automatic = LineSql.parse(sql);
+            assertEquals(sql, SqlDialect.POSTGRESQL, automatic.getDialect());
+            assertEquals(sql, explicit.getStatementType(), automatic.getStatementType());
+            assertEquals(sql, explicit.getInputTables(), automatic.getInputTables());
+            assertEquals(sql, explicit.getOutputTables(), automatic.getOutputTables());
+            assertTrue(sql, automatic.getDiagnostics().stream()
+                    .noneMatch(diagnostic -> diagnostic.getSeverity().name().equals("ERROR")));
+        }
+        assertDialect(SqlDialect.SPARK, "SELECT 'ALTER TABLE app.events DETACH PARTITION app.old' AS note");
+    }
+
+    @Test
     public void distinguishesMysqlInfileFromSparkInpath() {
         for (String modifiers : Arrays.asList("", "LOCAL ", "LOW_PRIORITY ", "CONCURRENT LOCAL ")) {
             LineageResult mysql = LineSql.parse("LOAD DATA " + modifiers
