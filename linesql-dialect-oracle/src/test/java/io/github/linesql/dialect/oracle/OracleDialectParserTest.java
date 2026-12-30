@@ -26,6 +26,38 @@ import static org.junit.Assert.assertTrue;
 
 public class OracleDialectParserTest {
     @Test
+    public void usesOracleCurrentSchemaForLaterObjectsAndKeepsExplicitQualifiers() {
+        String sql = "ALTER SESSION SET CURRENT_SCHEMA = mart; "
+                + "WITH stage AS (SELECT id FROM orders) SELECT id FROM stage; "
+                + "INSERT INTO summary SELECT id FROM other.orders; "
+                + "ALTER TABLE other.orders RENAME TO orders_archive; "
+                + "ALTER SESSION SET CURRENT_SCHEMA = \"Archive\"; SELECT id FROM orders; "
+                + "SELECT 1 FROM DUAL;";
+        List<LineageResult> results = LineSql.parseScript(sql, SqlDialect.ORACLE);
+        assertEquals(7, results.size());
+        assertEquals(StatementType.CONTROL, results.get(0).getStatementType());
+        assertTrue(results.get(0).getInputTables().isEmpty());
+        assertEquals(java.util.Collections.singletonList("mart.orders"), tableNames(results.get(1).getInputTables()));
+        assertEquals("mart", results.get(1).getColumnLineage().get(0).getSources().get(0).getTable().getSchema());
+        assertEquals(java.util.Collections.singletonList("other.orders"), tableNames(results.get(2).getInputTables()));
+        assertEquals(java.util.Collections.singletonList("mart.summary"), tableNames(results.get(2).getOutputTables()));
+        assertEquals(java.util.Collections.singletonList("other.orders_archive"), tableNames(results.get(3).getOutputTables()));
+        assertEquals(java.util.Collections.singletonList("Archive.orders"), tableNames(results.get(5).getInputTables()));
+        assertTrue(results.get(6).getInputTables().isEmpty());
+
+        List<LineageResult> automatic = LineSql.parseScript(
+                "ALTER SESSION SET CURRENT_SCHEMA = mart; SELECT id FROM orders;");
+        assertEquals(2, automatic.size());
+        assertEquals(SqlDialect.ORACLE, automatic.get(0).getDialect());
+        assertEquals(SqlDialect.ORACLE, automatic.get(1).getDialect());
+        assertEquals(java.util.Collections.singletonList("mart.orders"), tableNames(automatic.get(1).getInputTables()));
+
+        List<LineageResult> remote = LineSql.parseScript(
+                "ALTER SESSION SET CURRENT_SCHEMA = mart; SELECT id FROM orders@remote_link;", SqlDialect.ORACLE);
+        assertEquals(java.util.Collections.singletonList("orders"), tableNames(remote.get(1).getInputTables()));
+    }
+
+    @Test
     public void bindsOracleCteWildcardAliasesWithOrderedSources() {
         String[] queries = {
             "WITH stage(order_id, total) AS (SELECT * FROM app.orders) SELECT total FROM stage",
