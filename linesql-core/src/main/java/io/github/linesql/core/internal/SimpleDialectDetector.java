@@ -426,6 +426,9 @@ public class SimpleDialectDetector implements DialectDetector {
             BACKTICK_IDENTIFIER + "|" + DOUBLE_QUOTED_IDENTIFIER + "|\\[(?:\\]\\]|[^\\]])*+\\]");
     private static final String TSQL_DDL_NAME = "(?:" + TSQL_NAME + "|" + DOUBLE_QUOTED_IDENTIFIER
             + "|\\[(?:\\]\\]|[^\\]])*+\\])";
+    private static final Pattern TSQL_IDENTITY_INSERT = Pattern.compile(
+            "^\\s*set\\s+identity_insert\\s+" + TSQL_DDL_NAME
+                    + "(?:\\s*\\.\\s*" + TSQL_DDL_NAME + "){0,2}\\s+(?:on|off)\\b");
     private static final Pattern TSQL_TABLE_TYPE_OR_PRINCIPAL_DDL = Pattern.compile(
             "^\\s*(?:create\\s+type\\s+" + TSQL_DDL_NAME + "(?:\\s*\\.\\s*" + TSQL_DDL_NAME + ")?"
                     + "\\s+as\\s+table\\s*\\("
@@ -1486,6 +1489,8 @@ public class SimpleDialectDetector implements DialectDetector {
             candidates.add(candidate(SqlDialect.SQLSERVER, 0.99, "SQL Server vector search or index syntax"));
         } else if (TSQL_TABLE_SCOPED_MAINTENANCE.matcher(relationSyntax).find()) {
             candidates.add(candidate(SqlDialect.SQLSERVER, 0.99, "SQL Server index, statistics, or database maintenance"));
+        } else if (TSQL_IDENTITY_INSERT.matcher(relationSyntax).find()) {
+            candidates.add(candidate(SqlDialect.SQLSERVER, 0.99, "SQL Server IDENTITY_INSERT setting"));
         } else if (TSQL_TABLE_TYPE_OR_PRINCIPAL_DDL.matcher(relationSyntax).find()) {
             candidates.add(candidate(SqlDialect.SQLSERVER, 0.99, "SQL Server table type, principal, or credential definition"));
         } else if (SimpleStatementSplitter.startsDistinctSqlServerRoutine(relationSyntax)) {
