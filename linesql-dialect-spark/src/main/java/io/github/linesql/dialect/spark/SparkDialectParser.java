@@ -244,7 +244,7 @@ public class SparkDialectParser implements SplitDialectParser {
         return parts.size() == 1 ? parts.get(0) : null;
     }
 
-    private static String stringLiteral(SqlBaseParser.ExpressionContext expression) {
+    static String stringLiteral(SqlBaseParser.ExpressionContext expression) {
         Token token = expression.getStart();
         if (token != expression.getStop() || (token.getType() != SqlBaseLexer.STRING_LITERAL
                 && token.getType() != SqlBaseLexer.DOUBLEQUOTED_STRING)) {

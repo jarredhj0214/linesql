@@ -2606,22 +2606,81 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         for (SqlBaseParser.IdentifierContext name : ctx.colName) {
             names.add(cleanIdentifier(name.getText()));
         }
+        Map<String, List<SourceColumn>> inlineFields = "inline".equals(functionName) || "inline_outer".equals(functionName)
+                ? inlineFieldSources(ctx.expression()) : Collections.emptyMap();
         if (names.isEmpty()) {
-            names = tableGeneratorDefaultColumns(ctx.expression(), functionName);
+            names = inlineFields.isEmpty() ? tableGeneratorDefaultColumns(ctx.expression(), functionName)
+                    : new ArrayList<>(inlineFields.keySet());
         }
         if (names.isEmpty()) {
             unknownLateralViewAliases.add(relationAlias.toLowerCase(Locale.ROOT));
         }
+        List<List<SourceColumn>> inlineSources = inlineFields.isEmpty()
+                ? Collections.emptyList() : new ArrayList<>(inlineFields.values());
         for (int i = 0; i < names.size(); i++) {
-            List<SourceColumn> outputSources = "stack".equals(functionName)
-                    ? stackOutputSources(ctx.expression(), i, names.size())
-                    : sources;
+            List<SourceColumn> outputSources = sources;
+            if ("stack".equals(functionName)) {
+                outputSources = stackOutputSources(ctx.expression(), i, names.size());
+            } else if (inlineSources.size() == names.size()) {
+                outputSources = inlineSources.get(i);
+            }
             String outputName = names.get(i);
             addGeneratedColumn(relationAlias, outputName, outputSources);
             lateralViewOutputs.add(new LateralViewOutput(outputName, outputSources));
         }
         refreshColumnLineage();
         return visitChildren(ctx);
+    }
+
+    private static Map<String, List<SourceColumn>> inlineFieldSources(List<SqlBaseParser.ExpressionContext> expressions) {
+        if (expressions.size() != 1) {
+            return Collections.emptyMap();
+        }
+        SqlBaseParser.ExpressionContext collection = expressions.get(0);
+        SqlBaseParser.FunctionCallContext array = directFunctionCall(collection);
+        if (array == null || !collection.getText().equals(array.getText())
+                || !"array".equalsIgnoreCase(array.functionName().getText())) {
+            return Collections.emptyMap();
+        }
+        Map<String, List<SourceColumn>> fields = new LinkedHashMap<>();
+        for (SqlBaseParser.FunctionArgumentContext row : array.argument) {
+            Map<String, List<SourceColumn>> rowFields = namedStructFieldSources(row.expression());
+            if (rowFields.isEmpty()) {
+                return Collections.emptyMap();
+            }
+            if (fields.isEmpty()) {
+                fields.putAll(rowFields);
+            } else if (new ArrayList<>(fields.keySet()).equals(new ArrayList<>(rowFields.keySet()))) {
+                rowFields.forEach((name, sources) -> fields.get(name).addAll(sources));
+            } else {
+                return Collections.emptyMap();
+            }
+        }
+        return fields;
+    }
+
+    private static Map<String, List<SourceColumn>> namedStructFieldSources(SqlBaseParser.ExpressionContext row) {
+        if (row == null) {
+            return Collections.emptyMap();
+        }
+        SqlBaseParser.FunctionCallContext struct = directFunctionCall(row);
+        if (struct == null || !row.getText().equals(struct.getText())
+                || !"named_struct".equalsIgnoreCase(struct.functionName().getText())
+                || struct.argument.size() % 2 != 0) {
+            return Collections.emptyMap();
+        }
+        Map<String, List<SourceColumn>> fields = new LinkedHashMap<>();
+        Set<String> names = new LinkedHashSet<>();
+        for (int i = 0; i < struct.argument.size(); i += 2) {
+            SqlBaseParser.ExpressionContext label = struct.argument.get(i).expression();
+            SqlBaseParser.ExpressionContext expression = struct.argument.get(i + 1).expression();
+            String name = label == null ? null : SparkDialectParser.stringLiteral(label);
+            if (name == null || expression == null || !names.add(name.toLowerCase(Locale.ROOT))) {
+                return Collections.emptyMap();
+            }
+            fields.put(name, sourceColumns(expression));
+        }
+        return fields;
     }
 
     private List<SourceColumn> stackOutputSources(
