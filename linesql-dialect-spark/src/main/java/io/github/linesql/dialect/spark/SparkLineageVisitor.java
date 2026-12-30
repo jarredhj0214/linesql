@@ -1911,6 +1911,9 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
                 continue;
             }
             SqlBaseParser.JoinRelationContext join = extension.joinRelation();
+            SqlBaseParser.JoinTypeContext joinType = join.joinType();
+            boolean leftOnly = joinType != null && (joinType.SEMI() != null || joinType.ANTI() != null);
+            JoinOutputScope leftOutputScope = leftOnly ? new JoinOutputScope() : null;
             int rightStart = visibleRelations.size();
             visit(join.right);
             Map<String, List<ColumnRef>> rightKeys = nestedJoinKeys(join.right);
@@ -1923,14 +1926,17 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
                 if (asof != null) {
                     collectAsofMatchColumnUsages(asof, keys);
                 }
-                Map<String, List<ColumnRef>> merged = mergedUsingKeys(join.joinType(), using, keys, rightKeys,
+                Map<String, List<ColumnRef>> merged = mergedUsingKeys(joinType, using, keys, rightKeys,
                         relationStart, rightStart);
-                keys.putAll(rightKeys);
+                if (!leftOnly) {
+                    keys.putAll(rightKeys);
+                }
                 keys.putAll(merged);
             } else {
-                keys.putAll(rightKeys);
+                Map<String, List<ColumnRef>> predicateKeys = leftOnly ? new LinkedHashMap<>(keys) : keys;
+                predicateKeys.putAll(rightKeys);
                 Map<String, List<ColumnRef>> enclosingKeys = usingJoinKeys;
-                usingJoinKeys = keys;
+                usingJoinKeys = predicateKeys;
                 try {
                     if (criteria != null) {
                         collectJoinColumnUsages(criteria, relationStart);
@@ -1943,6 +1949,9 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
                 } finally {
                     usingJoinKeys = enclosingKeys;
                 }
+            }
+            if (leftOutputScope != null) {
+                leftOutputScope.restore();
             }
         }
         if (!keys.isEmpty()) {
@@ -4785,6 +4794,41 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         PendingColumnUsage(ColumnUsageType type, List<SourceColumn> sourceColumns) {
             this.type = type;
             this.sourceColumns = sourceColumns;
+        }
+    }
+
+    private final class JoinOutputScope {
+        private final Map<String, TableRef> tables = new LinkedHashMap<>(tableAliases);
+        private final Map<String, String> aliases = new LinkedHashMap<>(derivedAliases);
+        private final Set<String> references = new LinkedHashSet<>(derivedReferences);
+        private final Map<String, List<SourceColumn>> generated = new LinkedHashMap<>(generatedColumns);
+        private final List<LateralViewOutput> lateralOutputs = new ArrayList<>(lateralViewOutputs);
+        private final Map<String, List<ColumnRef>> hints = new LinkedHashMap<>();
+        private final List<VisibleRelation> relations = new ArrayList<>(visibleRelations);
+        private final TableRef firstTable = firstVisibleInputTable;
+        private final int relationCount = visibleRelationCount;
+
+        private JoinOutputScope() {
+            qualifiedColumnHints.forEach((name, sources) -> hints.put(name, new ArrayList<>(sources)));
+        }
+
+        private void restore() {
+            tableAliases.clear();
+            tableAliases.putAll(tables);
+            derivedAliases.clear();
+            derivedAliases.putAll(aliases);
+            derivedReferences.clear();
+            derivedReferences.addAll(references);
+            generatedColumns.clear();
+            generatedColumns.putAll(generated);
+            lateralViewOutputs.clear();
+            lateralViewOutputs.addAll(lateralOutputs);
+            qualifiedColumnHints.clear();
+            qualifiedColumnHints.putAll(hints);
+            visibleRelations.clear();
+            visibleRelations.addAll(relations);
+            firstVisibleInputTable = firstTable;
+            visibleRelationCount = relationCount;
         }
     }
 

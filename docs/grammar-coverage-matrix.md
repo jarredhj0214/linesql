@@ -137,6 +137,8 @@ Ordered schemas also let Spark expand set-operation wildcards and bind branch an
 
 For a bare column in a mixed join, Spark uses complete physical schemas and known derived projections to find the sole owner. Resolved, source-free, partial, and unresolved states carry through that lookup.
 
+Spark resolves projected columns and wildcards against the left output of semi and anti joins. Join predicate usages retain sources from both sides. [Spark JOIN reference](https://spark.apache.org/docs/3.5.6/sql-ref-syntax-qry-select-join.html)
+
 Spark analyzes recursive UNION ALL outputs by position and resolves correlated scalar projections. Literal SQL stored in a STRING session variable can be expanded by EXECUTE IMMEDIATE.
 
 ### MySQL

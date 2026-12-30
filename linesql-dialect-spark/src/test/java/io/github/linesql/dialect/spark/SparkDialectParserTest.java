@@ -98,6 +98,35 @@ public class SparkDialectParserTest {
     }
 
     @Test
+    public void retainsOnlyLeftOutputsForSemiAndAntiJoins() {
+        String cte = "WITH q AS (SELECT id, amount FROM app.orders) ";
+        for (String join : Arrays.asList("LEFT SEMI", "LEFT ANTI")) {
+            String from = " FROM q " + join + " JOIN "
+                    + "(SELECT r.id, r.note FROM app.refunds r) lookup";
+            LineageResult result = LineSql.parse(cte + "SELECT id, amount" + from
+                    + " ON q.id = lookup.id", SqlDialect.SPARK);
+            assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+            assertEquals(Arrays.asList("id", "amount"), result.getColumnLineage().stream()
+                    .map(column -> column.getTarget().getName()).collect(Collectors.toList()));
+            assertEquals("app.orders.id", columnName(result.getColumnLineage().get(0).getSources().get(0)));
+            assertEquals(Arrays.asList("app.orders", "app.refunds"), tableNames(result.getInputTables()));
+            for (String source : Arrays.asList("app.orders.id", "app.refunds.id")) {
+                assertTrue(result.getColumnUsages().stream().anyMatch(usage ->
+                        "JOIN_ON".equals(usage.getType().name()) && source.equals(columnName(usage.getColumn()))));
+            }
+
+            LineageResult wildcard = LineSql.parse(cte + "SELECT *" + from + " USING (id)", SqlDialect.SPARK);
+            assertEquals(Arrays.asList("id", "amount"), wildcard.getColumnLineage().stream()
+                    .map(column -> column.getTarget().getName()).collect(Collectors.toList()));
+            assertEquals("app.orders.id", columnName(wildcard.getColumnLineage().get(0).getSources().get(0)));
+
+            LineageResult hidden = LineSql.parse(cte + "SELECT lookup.note" + from
+                    + " ON q.id = lookup.id", SqlDialect.SPARK);
+            assertEquals(ColumnSourceStatus.UNRESOLVED, hidden.getUnresolvedColumns().get(0).getSourceStatus());
+        }
+    }
+
+    @Test
     public void carriesLateralViewOutputsThroughUnqualifiedStars() {
         String seed = "WITH seed AS (SELECT events AS entries FROM app.events), expanded AS (";
         String lateral = " FROM seed s LATERAL VIEW explode(s.entries) items AS item) ";
