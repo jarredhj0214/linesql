@@ -1049,6 +1049,7 @@ alterTableStatement
 
 alterTableAction
     : partitionSpecChange
+    | tableMaintenanceOperation
     | ADD COLUMN? (IF NOT EXISTS)? identifier dataType generatedColumn? aggregateType? columnConstraint* columnPosition? rollupTarget? propertiesClause?
     | DROP COLUMN (IF EXISTS)? identifier rollupSource?
     | ADD (COLUMN | COLUMNS)? (IF NOT EXISTS)? LPAREN tableElementList RPAREN rollupTarget? propertiesClause?
@@ -1089,6 +1090,10 @@ alterTableAction
     | SET LPAREN propertyList RPAREN
     | COMMENT EQ? string
     | .+?
+    ;
+
+tableMaintenanceOperation
+    : EXECUTE identifier LPAREN expressionList? RPAREN (WHERE selection=expression)?
     ;
 
 partitionSpecChange

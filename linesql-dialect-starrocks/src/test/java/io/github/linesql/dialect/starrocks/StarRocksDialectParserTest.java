@@ -932,6 +932,26 @@ public class StarRocksDialectParserTest {
     }
 
     @Test
+    public void capturesIcebergTableProcedurePredicateColumns() {
+        String rewrite = "ALTER TABLE iceberg.sales.orders EXECUTE rewrite_data_files("
+                + "\"min_file_size_bytes\" = 134217728) WHERE partition_day >= DATE '2026-01-01' "
+                + "AND region IN ('east', 'west')";
+        LineageResult selected = parser.parse(rewrite, ParseOptions.defaults(), new ParseContext());
+        assertTrue(selected.getDiagnostics().toString(), selected.getDiagnostics().isEmpty());
+        assertEquals(StatementType.ALTER_TABLE, selected.getStatementType());
+        assertEquals(list("iceberg.sales.orders"), tableNames(selected.getOutputTables()));
+        assertEquals(list("WHERE:iceberg.sales.orders.partition_day", "WHERE:iceberg.sales.orders.region"),
+                selected.getColumnUsages().stream().map(StarRocksDialectParserTest::columnUsageName)
+                        .collect(Collectors.toList()));
+
+        LineageResult whole = parser.parse("ALTER TABLE iceberg.sales.orders EXECUTE rewrite_data_files()",
+                ParseOptions.defaults(), new ParseContext());
+        assertTrue(whole.getDiagnostics().toString(), whole.getDiagnostics().isEmpty());
+        assertEquals(list("iceberg.sales.orders"), tableNames(whole.getOutputTables()));
+        assertTrue(whole.getColumnUsages().isEmpty());
+    }
+
+    @Test
     public void subsequentStatementsUseRenamedAndRemainingColumns() {
         List<LineageResult> results = LineSql.parseScript(
                 "CREATE TABLE sales.t (id BIGINT, fee BIGINT, tax BIGINT) DUPLICATE KEY(id);"
