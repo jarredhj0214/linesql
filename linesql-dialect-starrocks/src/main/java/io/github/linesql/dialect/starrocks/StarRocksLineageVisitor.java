@@ -1862,6 +1862,13 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             columns.put(aliasColumns.get(i).toLowerCase(Locale.ROOT),
                     columnSources == null ? Collections.emptyList() : columnSources);
         }
+        if (builtinUnnest && (positional || (arguments.size() == 1 && aliasColumns.isEmpty()))) {
+            List<ColumnLineage> positions = new ArrayList<>();
+            for (Map.Entry<String, List<ColumnRef>> column : columns.entrySet()) {
+                positions.add(LineageModelUtils.columnLineage(null, column.getKey(), column.getValue(), null));
+            }
+            derivedOutputPositions.put(columns, positions);
+        }
         derivedColumnLineage.put(derivedName, columns);
         addDerivedReference(derivedName, aliasCtx);
     }
@@ -3468,7 +3475,14 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             derivedName = derivedReferences.iterator().next();
         }
         if (derivedName == null) {
-            return sourceColumn.qualifier == null && hasAmbiguousJoinedDerivedColumn(sourceColumn.name)
+            if (sourceColumn.qualifier != null) {
+                return null;
+            }
+            List<ColumnRef> refs = uniqueJoinedDerivedColumnRefs(sourceColumn.name);
+            if (refs != null) {
+                return refs;
+            }
+            return hasAmbiguousJoinedDerivedColumn(sourceColumn.name)
                     ? ColumnSources.incomplete(Collections.emptyList()) : null;
         }
         Map<String, List<ColumnRef>> columns = derivedColumnLineage.get(derivedName);
@@ -3480,6 +3494,33 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             return refs;
         }
         return wildcardDerivedColumnRefs(columns.get("*"), sourceColumn.name);
+    }
+
+    private List<ColumnRef> uniqueJoinedDerivedColumnRefs(String name) {
+        if (hasRestrictedRelationOutput || visibleRelationCount != visibleRelations.size()) {
+            return null;
+        }
+        List<ColumnRef> found = null;
+        for (VisibleRelation relation : visibleRelations) {
+            if (relation.derivedName == null) {
+                return null;
+            }
+            Map<String, List<ColumnRef>> columns = derivedColumnLineage.get(relation.derivedName);
+            List<ColumnLineage> positions = derivedOutputPositions.get(columns);
+            if (positions == null || columns.containsKey("*")) {
+                return null;
+            }
+            for (ColumnLineage position : positions) {
+                if (!name.equalsIgnoreCase(position.getTarget().getName())) {
+                    continue;
+                }
+                if (found != null) {
+                    return ColumnSources.incomplete(Collections.emptyList());
+                }
+                found = position.getSources();
+            }
+        }
+        return found;
     }
 
     private boolean hasAmbiguousJoinedDerivedColumn(String name) {
