@@ -1337,6 +1337,29 @@ public class StarRocksDialectParserTest {
     }
 
     @Test
+    public void pivotHidesConsumedInputColumnsWhileKeepingGroupingAndMeasureLineage() {
+        String pivot = " FROM sales.orders o PIVOT (SUM(amount) FOR status IN (1 AS paid))";
+        String[] queries = {
+            "SELECT order_id, paid, o.amount, status" + pivot,
+            "WITH p AS (SELECT *" + pivot + ") SELECT order_id, paid, amount, status FROM p"
+        };
+        for (String sql : queries) {
+            LineageResult result = LineSql.parse(sql, SqlDialect.STARROCKS);
+            List<ColumnLineage> outputs = new ArrayList<>(result.getColumnLineage());
+            outputs.addAll(result.getUnresolvedColumns());
+            assertEquals(list("amount", "status"), outputs.stream()
+                    .filter(output -> output.getSourceStatus() == ColumnSourceStatus.UNRESOLVED)
+                    .map(output -> output.getTarget().getName()).collect(Collectors.toList()));
+            assertEquals(list("sales.orders.order_id", "sales.orders.amount"), outputs.stream()
+                    .filter(output -> output.getSourceStatus() == ColumnSourceStatus.RESOLVED)
+                    .flatMap(output -> output.getSources().stream())
+                    .map(StarRocksDialectParserTest::columnName).collect(Collectors.toList()));
+            assertTrue(result.getDiagnostics().stream().anyMatch(diagnostic ->
+                    "COLUMN_LINEAGE_PARTIAL".equals(diagnostic.getCode())));
+        }
+    }
+
+    @Test
     public void resolvesEngineGeneratedPivotNamesForSimpleUnaliasedAggregates() {
         LineageResult result = parser.parse(
                 "SELECT `first_count(*)`, `first_sum(sales.o.amount)`, `first_avg(DISTINCT sales.o.amount)` "
