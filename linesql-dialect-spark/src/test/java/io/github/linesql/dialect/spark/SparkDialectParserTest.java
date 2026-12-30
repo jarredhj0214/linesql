@@ -61,6 +61,21 @@ public class SparkDialectParserTest {
     }
 
     @Test
+    public void keepsSparkExplainPlansOutOfSessionState() {
+        LineageResult insert = LineSql.parse(
+                "EXPLAIN INSERT INTO reports.orders SELECT id FROM sales.orders", SqlDialect.SPARK);
+        assertEquals(StatementType.READ_METADATA, insert.getStatementType());
+        assertEquals(Collections.singletonList(new TableRef(null, "sales", "orders")), insert.getInputTables());
+        assertEquals(Collections.singletonList(new TableRef(null, "reports", "orders")), insert.getOutputTables());
+
+        List<LineageResult> script = LineSql.parseScript(
+                "EXPLAIN CREATE TEMPORARY VIEW staging AS SELECT id FROM sales.orders; SELECT * FROM staging",
+                SqlDialect.SPARK);
+        assertEquals(StatementType.READ_METADATA, script.get(0).getStatementType());
+        assertEquals(Collections.singletonList(new TableRef(null, null, "staging")), script.get(1).getInputTables());
+    }
+
+    @Test
     public void foldsLexerLookaheadByUnicodeCodePointAndPreservesSourceText() {
         int supplementaryLowercase = 0x10428;
         int supplementaryUppercase = 0x10400;

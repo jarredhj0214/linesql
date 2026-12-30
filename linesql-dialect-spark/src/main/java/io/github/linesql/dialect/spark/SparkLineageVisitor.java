@@ -1035,11 +1035,31 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
 
     @Override
     public Void visitExplain(SqlBaseParser.ExplainContext ctx) {
-        if (ctx.statement() != null) {
-            return visit(ctx.statement());
+        if (ctx.statement() == null) {
+            result.setStatementType(StatementType.UNKNOWN);
+            suppressMissingColumnLineageDiagnostic = true;
+            return null;
         }
-        result.setStatementType(StatementType.UNKNOWN);
-        suppressMissingColumnLineageDiagnostic = true;
+
+        ParseContext session = context;
+        if (session != null) {
+            context = new ParseContext();
+            context.setDefaultCatalog(session.getDefaultCatalog());
+            context.setDefaultSchema(session.getDefaultSchema());
+            context.getTableColumns().putAll(session.getTableColumns());
+            if (session.getTemporaryRelations() != null) {
+                context.setTemporaryRelations(new LinkedHashMap<>(session.getTemporaryRelations()));
+            }
+        }
+        try {
+            visit(ctx.statement());
+            StatementType type = result.getStatementType();
+            if (type != StatementType.SELECT && type != StatementType.UNKNOWN) {
+                result.setStatementType(StatementType.READ_METADATA);
+            }
+        } finally {
+            context = session;
+        }
         return null;
     }
 
