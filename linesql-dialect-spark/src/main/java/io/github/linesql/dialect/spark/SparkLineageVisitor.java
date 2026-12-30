@@ -1869,7 +1869,20 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         if (type.SEMI() != null || type.ANTI() != null || type.CROSS() != null || criteria == null) {
             return Collections.emptyList();
         }
-        return identifierNames(criteria.identifierList());
+        List<String> names = identifierNames(criteria.identifierList());
+        for (VisibleRelation input : visibleRelations) {
+            Map<String, List<ColumnRef>> columns = derivedColumnLineage.get(input.derivedName);
+            List<ColumnLineage> positions = derivedOutputPositions.get(columns);
+            if (positions == null || positions.stream().anyMatch(column -> "*".equals(column.getTarget().getName()))) {
+                return Collections.emptyList();
+            }
+            for (String name : names) {
+                if (positions.stream().filter(column -> name.equalsIgnoreCase(column.getTarget().getName())).count() != 1) {
+                    return Collections.emptyList();
+                }
+            }
+        }
+        return names;
     }
 
     @Override
@@ -1962,6 +1975,9 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         List<ColumnRef> refs = keys.get(key);
         if (refs != null) {
             return refs;
+        }
+        if (end - start == 1) {
+            return usingColumnRefs(visibleRelations.get(start), column);
         }
         refs = new ArrayList<>();
         for (int i = start; i < end; i++) {
@@ -3222,6 +3238,9 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
                 if (refs.isEmpty() && ColumnSources.status(refs) == ColumnSourceStatus.UNKNOWN) {
                     refs = ColumnSources.incomplete(refs);
                 }
+                if (ColumnSources.isIncomplete(refs) && !projection.excludedStarColumns.contains(key)) {
+                    recordUnresolvedProjection(name);
+                }
                 addDerivedStarColumn(columnLineage, targetTable, projection, name, ColumnSources.complete(refs));
             }
             expanded.removeIf(column -> merged.contains(column.getTarget().getName().toLowerCase(Locale.ROOT)));
@@ -3657,7 +3676,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         if (columns == null) {
             return new ArrayList<>();
         }
-        List<ColumnRef> refs = columns.get(columnName);
+        List<ColumnRef> refs = columns.get(columnName.toLowerCase(Locale.ROOT));
         if (refs != null) {
             return refs;
         }

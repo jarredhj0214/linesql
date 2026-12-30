@@ -84,6 +84,17 @@ public class SparkDialectParserTest {
                     : Arrays.asList("app.events.event_id", "app.ratings.event_key"), keySources);
         }
 
+        LineageResult insert = LineSql.parse("INSERT INTO app.summary (event, title, rating) "
+                + "SELECT * FROM " + left + "RIGHT" + right, SqlDialect.SPARK);
+        assertEquals(Arrays.asList("event", "title", "rating"), insert.getColumnLineage().stream()
+                .map(column -> column.getTarget().getName()).collect(Collectors.toList()));
+        assertEquals("app.ratings.event_key", columnName(insert.getColumnLineage().get(0).getSources().get(0)));
+
+        LineageResult literal = LineSql.parse("SELECT * FROM (SELECT 1 AS id) l "
+                + "INNER JOIN (SELECT event_key AS id FROM app.ratings) r USING (ID)", SqlDialect.SPARK);
+        assertEquals(1, literal.getColumnLineage().size());
+        assertEquals(ColumnSourceStatus.SOURCE_FREE, literal.getColumnLineage().get(0).getSourceStatus());
+
         LineageResult qualified = LineSql.parse("SELECT e.*, r.* FROM " + left + "INNER" + right,
                 SqlDialect.SPARK);
         assertEquals(Arrays.asList("id", "name", "id", "score"), qualified.getColumnLineage().stream()
