@@ -21,6 +21,23 @@ public class SqlReferenceRecoveryIntegrationTest {
     }
 
     @Test
+    public void automaticallyRecognizesOracleMultitableInserts() {
+        String targets = "INTO mart.sale_archive (id) VALUES (id) INTO mart.sale_audit (id) VALUES (id) ";
+        String source = "SELECT id FROM app.sales";
+        for (String sql : Arrays.asList("INSERT ALL " + targets + source,
+                "INSERT FIRST WHEN id > 10 THEN " + targets + source)) {
+            LineageResult result = LineSql.parse(sql);
+            assertEquals(SqlDialect.ORACLE, result.getDialect());
+            assertEquals(StatementType.INSERT, result.getStatementType());
+            assertEquals(Collections.singletonList(new TableRef(null, "app", "sales")), result.getInputTables());
+            assertEquals(Arrays.asList(new TableRef(null, "mart", "sale_archive"),
+                    new TableRef(null, "mart", "sale_audit")), result.getOutputTables());
+            assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        }
+        assertEquals(SqlDialect.SPARK, LineSql.parse("INSERT INTO mart.sales SELECT id FROM app.sales").getDialect());
+    }
+
+    @Test
     public void returnsSqlReferencesAcrossRegisteredDialectsEvenWithoutCompleteLineage() {
         for (SqlDialect dialect : new SqlDialect[]{SqlDialect.SPARK, SqlDialect.MYSQL, SqlDialect.STARROCKS,
                 SqlDialect.POSTGRESQL, SqlDialect.FLINK, SqlDialect.HIVE, SqlDialect.ORACLE, SqlDialect.SQLSERVER}) {
