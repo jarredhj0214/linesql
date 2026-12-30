@@ -887,6 +887,25 @@ public class LineSqlAutoDetectionIntegrationTest {
     }
 
     @Test
+    public void detectsStarRocksDynamicSecondsIntervalInConvertTz() {
+        LineageResult result = LineSql.parse("SELECT CONVERT_TZ(DATE_ADD(e.created_at, "
+                + "INTERVAL (CAST(e.seconds_to_add AS BIGINT)) SECOND), 'UTC', 'Asia/Shanghai') AS local_time "
+                + "FROM app.events e");
+        assertEquals(SqlDialect.STARROCKS, result.getDialect());
+        assertEquals(StatementType.SELECT, result.getStatementType());
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertEquals("events", result.getInputTables().get(0).getName());
+        assertEquals(2, result.getColumnLineage().get(0).getSources().size());
+        assertEquals("created_at", result.getColumnLineage().get(0).getSources().get(0).getName());
+        assertEquals("seconds_to_add", result.getColumnLineage().get(0).getSources().get(1).getName());
+
+        assertDialect(SqlDialect.SPARK, "SELECT DATE_ADD(event_date, CAST(offset_days AS BIGINT)) FROM app.events");
+        assertTrue(LineSql.parse("SELECT CONVERT_TZ(DATE_ADD(created_at, INTERVAL (CAST(seconds_to_add AS SIGNED)) "
+                + "SECOND), 'UTC', 'Asia/Shanghai') FROM app.events").getDialect() != SqlDialect.STARROCKS);
+        assertDialect(SqlDialect.SPARK, "SELECT 'CONVERT_TZ(DATE_ADD(t, INTERVAL (CAST(s AS BIGINT)) SECOND), ' AS note");
+    }
+
+    @Test
     public void detectsStarRocksVarcharCastWithCommaLimit() {
         LineageResult result = LineSql.parse("SELECT CAST(o.name AS VARCHAR) AS name, "
                 + "date_format(o.created_at, '%Y-%m-%d') AS day FROM app.orders o LIMIT 0, 20");

@@ -607,6 +607,10 @@ public class SimpleDialectDetector implements DialectDetector {
     private static final Pattern COMMA_LIMIT = Pattern.compile("\\blimit\\s+\\d+\\s*,\\s*\\d+(?![\\w.])");
     private static final Pattern STARROCKS_VARCHAR_CAST = Pattern.compile(
             "\\bcast\\s*\\([^();]+\\bas\\s+varchar\\s*(?:\\(\\s*\\d+\\s*\\))?\\s*\\)");
+    private static final Pattern STARROCKS_DYNAMIC_SECONDS_INTERVAL = Pattern.compile(
+            "(?<![\\w.$])convert_tz\\s*\\(\\s*date_add\\s*\\([^,();]*,\\s*"
+                    + "interval\\s*\\(\\s*cast\\s*\\([^,();]*\\bas\\s+bigint\\s*\\)"
+                    + "\\s*\\)\\s+second\\s*\\)\\s*,");
     private static final String STARROCKS_ARRAY_ELEMENT =
             "(?:" + SINGLE_QUOTED_STRING + "|[+-]?\\d+(?:\\.\\d+)?|true|false|null)";
     private static final Pattern STARROCKS_BARE_ARRAY_LITERAL_OR_QUOTE = Pattern.compile(
@@ -1229,6 +1233,9 @@ public class SimpleDialectDetector implements DialectDetector {
                 QUOTED_IDENTIFIER.matcher(relationSyntax).replaceAll("quoted_identifier")).find())
                 || (relationSyntax.indexOf('[') >= 0 && STARROCKS_BRACKET_JOIN_HINT.matcher(relationSyntax).find())) {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.99, "StarRocks index or bracketed join hint syntax"));
+        } else if (unquotedSyntax.contains("convert_tz")
+                && STARROCKS_DYNAMIC_SECONDS_INTERVAL.matcher(unquotedSyntax).find()) {
+            candidates.add(candidate(SqlDialect.STARROCKS, 0.98, "StarRocks dynamic seconds interval in CONVERT_TZ"));
         } else if (commaLimit && STARROCKS_VARCHAR_CAST.matcher(unquotedSyntax).find()) {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.98, "StarRocks VARCHAR cast and comma LIMIT"));
         } else if (relationSyntax.indexOf('[') >= 0 && STARROCKS_UNNEST_JOIN.matcher(unquotedSyntax).find()
