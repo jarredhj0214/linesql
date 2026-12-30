@@ -20,6 +20,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -27,6 +29,26 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 public class MySqlDialectParserTest {
+
+    @Test
+    public void preservesKnownMySqlUsagesInPartiallyResolvedPredicates() {
+        String sql = "SELECT o.id FROM app.orders o JOIN app.tags t ON o.id = t.order_id AND active = 1 "
+                + "WHERE o.amount > 0 AND code IS NOT NULL";
+        LineageResult unknown = LineSql.parse(sql, SqlDialect.MYSQL);
+        assertEquals(Arrays.asList("JOIN_ON:app.orders.id", "JOIN_ON:app.tags.order_id", "WHERE:app.orders.amount"),
+                unknown.getColumnUsages().stream().map(MySqlDialectParserTest::columnUsageName)
+                        .collect(Collectors.toList()));
+
+        ParseContext schemas = new ParseContext();
+        schemas.getTableColumns().put("app.orders", new LinkedHashSet<>(Arrays.asList("id", "amount")));
+        schemas.getTableColumns().put("app.tags", new LinkedHashSet<>(Arrays.asList("order_id", "active", "code")));
+        LineageResult resolved = LineSql.parse(sql, SqlDialect.MYSQL, schemas);
+        assertEquals(Arrays.asList("JOIN_ON:app.orders.id", "JOIN_ON:app.tags.order_id", "JOIN_ON:app.tags.active",
+                        "WHERE:app.orders.amount", "WHERE:app.tags.code"),
+                resolved.getColumnUsages().stream().map(MySqlDialectParserTest::columnUsageName)
+                        .collect(Collectors.toList()));
+    }
+
     private final MySqlDialectParser parser = new MySqlDialectParser();
 
     @Test

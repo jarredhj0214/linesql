@@ -2127,10 +2127,7 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
     }
 
     private void addColumnUsages(ColumnUsageType type, List<SourceColumn> sourceColumns) {
-        List<ColumnRef> refs = columnUsageRefs(type, sourceColumns);
-        if (refs != null) {
-            LineageModelUtils.addColumnUsages(result, type, refs);
-        }
+        LineageModelUtils.addColumnUsages(result, type, columnUsageRefs(type, sourceColumns));
     }
 
     private List<ColumnRef> columnUsageRefs(ColumnUsageType type, List<SourceColumn> sourceColumns) {
@@ -2158,10 +2155,9 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
             List<SourceColumn> singleton = new ArrayList<>();
             singleton.add(sourceColumn);
             List<ColumnRef> resolved = columnRefs(singleton);
-            if (resolved == null) {
-                return null;
+            if (resolved != null) {
+                refs.addAll(resolved);
             }
-            refs.addAll(resolved);
         }
         return refs;
     }
