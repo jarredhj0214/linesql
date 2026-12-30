@@ -3,6 +3,8 @@ package io.github.linesql.dialect.spark;
 import io.github.linesql.core.LineSql;
 import io.github.linesql.core.model.*;
 import org.junit.Test;
+
+import java.util.Arrays;
 import static org.junit.Assert.*;
 
 public class SparkTableFunctionLineageTest {
@@ -32,6 +34,47 @@ public class SparkTableFunctionLineageTest {
         ColumnRef generatedSource = result.getColumnLineage().get(1).getSources().get(0);
         assertEquals("events", generatedSource.getTable().getName());
         assertEquals("payload", generatedSource.getName());
+    }
+
+    @Test
+    public void resolvesDefaultLateralViewColumnsThroughCtesAndWrites() {
+        String sql = "WITH expanded AS (SELECT generated.col AS amount FROM sales.orders o "
+                + "LATERAL VIEW EXPLODE(ARRAY(o.total, 0)) generated) "
+                + "INSERT INTO mart.summary (net_amount) SELECT * FROM expanded";
+        LineageResult result = LineSql.parse(sql, SqlDialect.SPARK);
+        assertTrue(result.getDiagnostics().isEmpty());
+        assertEquals(1, result.getColumnLineage().size());
+        ColumnLineage amount = result.getColumnLineage().get(0);
+        assertEquals("net_amount", amount.getTarget().getName());
+        assertEquals(ColumnSourceStatus.RESOLVED, amount.getSourceStatus());
+        assertEquals(1, amount.getSources().size());
+        assertEquals(new TableRef(null, "sales", "orders"), amount.getSources().get(0).getTable());
+        assertEquals("total", amount.getSources().get(0).getName());
+    }
+
+    @Test
+    public void keepsDefaultGeneratorOutputOrderAndSourceStatus() {
+        LineageResult map = LineSql.parse("SELECT g.pos, g.key, g.value FROM sales.orders o "
+                + "LATERAL VIEW POSEXPLODE(MAP('one', o.total)) g", SqlDialect.SPARK);
+        assertTrue(map.getDiagnostics().isEmpty());
+        assertEquals(3, map.getColumnLineage().size());
+        for (int i = 0; i < 3; i++) {
+            assertEquals(Arrays.asList("pos", "key", "value").get(i),
+                    map.getColumnLineage().get(i).getTarget().getName());
+        }
+        assertEquals("total", map.getColumnLineage().get(2).getSources().get(0).getName());
+
+        LineageResult stack = LineSql.parse("SELECT g.col0, g.col1 FROM sales.orders o "
+                + "LATERAL VIEW STACK(2, o.total, 1, 0, 2) g", SqlDialect.SPARK);
+        assertTrue(stack.getDiagnostics().isEmpty());
+        assertEquals(2, stack.getColumnLineage().size());
+        assertEquals("total", stack.getColumnLineage().get(0).getSources().get(0).getName());
+        assertEquals(ColumnSourceStatus.SOURCE_FREE, stack.getColumnLineage().get(1).getSourceStatus());
+
+        LineageResult unknown = LineSql.parse("SELECT g.col FROM sales.orders o "
+                + "LATERAL VIEW EXPLODE(o.unknown_kind) g", SqlDialect.SPARK);
+        assertTrue(unknown.getColumnLineage().isEmpty());
+        assertEquals(ColumnSourceStatus.UNRESOLVED, unknown.getUnresolvedColumns().get(0).getSourceStatus());
     }
 
     @Test
