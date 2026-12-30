@@ -449,9 +449,11 @@ class SqlServerLineageVisitor extends SqlServerParserBaseVisitor<Void> {
 
     @Override
     public Void visitDropStatisticsStatement(SqlServerParser.DropStatisticsStatementContext ctx) {
-        List<String> parts = identifierParts(ctx.multipartIdentifier());
-        if (parts.size() > 1) {
-            outputTables.add(LineageModelUtils.tableRefFromParts(parts.subList(0, parts.size() - 1)));
+        for (SqlServerParser.MultipartIdentifierContext statistic : ctx.multipartIdentifier()) {
+            List<String> parts = identifierParts(statistic);
+            if (parts.size() > 1) {
+                outputTables.add(LineageModelUtils.tableRefFromParts(parts.subList(0, parts.size() - 1)));
+            }
         }
         result.setOutputTables(new ArrayList<>(outputTables));
         return null;
