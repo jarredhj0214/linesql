@@ -24,8 +24,12 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
@@ -36,24 +40,36 @@ public class PostgreSqlDialectParserTest {
     public void bindsPostgresWildcardAliasesOnlyWithOrderedInputColumns() {
         String[] queries = {
             "WITH stage(order_id, total) AS (SELECT * FROM app.orders) SELECT total FROM stage",
-            "SELECT stage.total FROM (SELECT * FROM app.orders) AS stage(order_id, total)"
+            "SELECT stage.total FROM (SELECT o.* FROM app.orders o) AS stage(order_id, total)",
+            "WITH stage(marker, order_id, total) AS (SELECT 1, o.* FROM app.orders o) SELECT total FROM stage"
         };
         for (String sql : queries) {
             ParseContext context = new ParseContext();
-            context.getTableColumns().put("app.orders",
-                    new java.util.LinkedHashSet<>(java.util.Arrays.asList("id", "amount")));
-            LineageResult resolved = LineSql.parse(sql, SqlDialect.POSTGRESQL, context);
-            assertEquals(sql, "amount", resolved.getColumnLineage().get(0).getSources().get(0).getName());
-            assertEquals(sql, new TableRef(null, "app", "orders"),
-                    resolved.getColumnLineage().get(0).getSources().get(0).getTable());
+            context.getTableColumns().put("app.orders", new LinkedHashSet<>(Arrays.asList("id", "amount")));
+            ColumnLineage output = outputColumn(LineSql.parse(sql, SqlDialect.POSTGRESQL, context), "total");
+            assertEquals(sql, ColumnSourceStatus.RESOLVED, output.getSourceStatus());
+            assertEquals(sql, "amount", output.getSources().get(0).getName());
+            assertEquals(sql, new TableRef(null, "app", "orders"), output.getSources().get(0).getTable());
 
-            LineageResult unknown = LineSql.parse(sql, SqlDialect.POSTGRESQL);
-            ColumnLineage output = java.util.stream.Stream.concat(unknown.getColumnLineage().stream(),
-                    unknown.getUnresolvedColumns().stream()).filter(c -> c.getTarget().getName().equals("total"))
-                    .findFirst().get();
-            assertEquals(sql, ColumnSourceStatus.UNRESOLVED, output.getSourceStatus());
-            assertTrue(sql, output.getSources().isEmpty());
+            context.getTableColumns().put("app.orders", new HashSet<>(Arrays.asList("id", "amount")));
+            for (ParseContext incomplete : Arrays.asList(new ParseContext(), context)) {
+                ColumnLineage unknown = outputColumn(LineSql.parse(sql, SqlDialect.POSTGRESQL, incomplete), "total");
+                assertEquals(sql, ColumnSourceStatus.UNRESOLVED, unknown.getSourceStatus());
+                assertTrue(sql, unknown.getSources().isEmpty());
+            }
         }
+
+        LineageResult set = LineSql.parse("WITH stage(marker, order_id, total) AS "
+                + "(SELECT 1, o.* FROM app.orders o UNION ALL SELECT 2, p.id, p.amount FROM app.payments p) "
+                + "SELECT marker, total FROM stage", SqlDialect.POSTGRESQL);
+        assertEquals(ColumnSourceStatus.SOURCE_FREE, outputColumn(set, "marker").getSourceStatus());
+        assertEquals(ColumnSourceStatus.UNRESOLVED, outputColumn(set, "total").getSourceStatus());
+    }
+
+    private static ColumnLineage outputColumn(LineageResult result, String name) {
+        return Stream.concat(result.getColumnLineage().stream(), result.getUnresolvedColumns().stream())
+                .filter(column -> name.equals(column.getTarget().getName())).findFirst()
+                .orElseThrow(() -> new AssertionError("Missing output column " + name));
     }
 
     private final PostgreSqlDialectParser parser = new PostgreSqlDialectParser();
