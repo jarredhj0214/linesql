@@ -136,7 +136,7 @@ selectItem
     ;
 
 excludeClause
-    : EXCLUDE LPAREN identifierList RPAREN
+    : (EXCLUDE | EXCEPT) LPAREN identifierList RPAREN
     ;
 
 fromClause

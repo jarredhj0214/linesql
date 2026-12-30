@@ -262,6 +262,23 @@ public class StarRocksDialectParserTest {
     }
 
     @Test
+    public void excludesWildcardColumnsWithExceptBeforeBindingSetAndWritePositions() {
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("app.orders", new LinkedHashSet<>(Arrays.asList("id", "amount", "tax")));
+        String sql = "INSERT INTO app.report (net, charge) SELECT o.* EXCEPT (id) FROM app.orders o "
+                + "EXCEPT SELECT amount, tax FROM app.refunds";
+        LineageResult result = LineSql.parse(sql, SqlDialect.STARROCKS, context);
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertColumnLineage(list("app.report.net <- app.orders.amount, app.refunds.amount",
+                "app.report.charge <- app.orders.tax, app.refunds.tax"), result);
+
+        LineageResult unknown = LineSql.parse("SELECT * EXCEPT (id) FROM app.orders", SqlDialect.STARROCKS);
+        assertColumnLineage(list("* <- app.orders.*"), unknown);
+        assertTrue(unknown.getDiagnostics().stream().anyMatch(diagnostic ->
+                "COLUMN_LINEAGE_PARTIAL".equals(diagnostic.getCode())));
+    }
+
+    @Test
     public void carriesOrderedDuplicateWildcardColumnsThroughCteAndDerivedTable() {
         ParseContext context = new ParseContext();
         context.getTableColumns().put("app.orders", new LinkedHashSet<>(Arrays.asList("id", "status")));
