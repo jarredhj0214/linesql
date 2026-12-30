@@ -1412,6 +1412,24 @@ public class StarRocksDialectParserTest {
     }
 
     @Test
+    public void starRocksPivotAfterJoinUsesTheJoinedInput() {
+        String projection = "SELECT o.id, p.discount, paid FROM sales.orders o ";
+        String pivot = " PIVOT (SUM(o.amount) FOR status IN (1 AS paid))";
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("sales.orders", new LinkedHashSet<>(list("id", "amount", "status")));
+        context.getTableColumns().put("sales.promos", new LinkedHashSet<>(list("order_id", "discount")));
+        for (String source : list("JOIN sales.promos p ON o.id = p.order_id", ", sales.promos p")) {
+            LineageResult result = LineSql.parse(projection + source + pivot, SqlDialect.STARROCKS, context);
+            assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+            assertEquals(list("sales.orders", "sales.promos"), tableNames(result.getInputTables()));
+            assertColumnLineage(list("id <- sales.orders.id", "discount <- sales.promos.discount",
+                    "paid <- sales.orders.amount"), result);
+            assertTrue(result.getColumnUsages().stream().map(StarRocksDialectParserTest::columnUsageName)
+                    .anyMatch(usage -> usage.equals("GROUP_BY:sales.orders.status")));
+        }
+    }
+
+    @Test
     public void resolvesEngineGeneratedPivotNamesForSimpleUnaliasedAggregates() {
         LineageResult result = parser.parse(
                 "SELECT `first_count(*)`, `first_sum(sales.o.amount)`, `first_avg(DISTINCT sales.o.amount)` "
