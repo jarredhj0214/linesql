@@ -87,6 +87,26 @@ public class StarRocksDialectParserTest {
     }
 
     @Test
+    public void resolvesStarRocksMixedJoinColumnsUsingKnownInputSchemas() {
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("app.lookup_data", new LinkedHashSet<>(Collections.singletonList("lookup_id")));
+        String sql = "WITH q AS (SELECT p.amount + absent AS partial_cost, absent AS unknown_cost, 7 AS fixed_cost "
+                + "FROM app.payments p JOIN app.fees f ON p.id = f.id) "
+                + "SELECT partial_cost, unknown_cost, fixed_cost, lookup_id, missing FROM q CROSS JOIN app.lookup_data m";
+        LineageResult result = LineSql.parse(sql, SqlDialect.STARROCKS, context);
+        assertColumnLineage(list("partial_cost <- app.payments.amount", "unknown_cost <- ", "fixed_cost <- ",
+                "lookup_id <- app.lookup_data.lookup_id", "missing <- "), result);
+        assertEquals(Arrays.asList(ColumnSourceStatus.PARTIAL, ColumnSourceStatus.UNRESOLVED,
+                        ColumnSourceStatus.SOURCE_FREE, ColumnSourceStatus.RESOLVED, ColumnSourceStatus.UNRESOLVED),
+                result.getColumnLineage().stream().map(column -> column.getSourceStatus()).collect(Collectors.toList()));
+
+        context.getTableColumns().get("app.lookup_data").add("FIXED_COST");
+        LineageResult ambiguous = LineSql.parse(sql, SqlDialect.STARROCKS, context);
+        assertEquals(ColumnSourceStatus.UNRESOLVED, ambiguous.getColumnLineage().get(2).getSourceStatus());
+        assertTrue(ambiguous.getColumnLineage().get(2).getSources().isEmpty());
+    }
+
+    @Test
     public void bindsUsingWildcardInJoinOrderAndKeepsNonKeyDuplicates() {
         ParseContext context = new ParseContext();
         context.getTableColumns().put("app.orders", new LinkedHashSet<>(Arrays.asList("status", "id", "amount")));
