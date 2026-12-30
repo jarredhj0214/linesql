@@ -429,6 +429,8 @@ public class SimpleDialectDetector implements DialectDetector {
     private static final Pattern TSQL_IDENTITY_INSERT = Pattern.compile(
             "^\\s*set\\s+identity_insert\\s+" + TSQL_DDL_NAME
                     + "(?:\\s*\\.\\s*" + TSQL_DDL_NAME + "){0,2}\\s+(?:on|off)\\b");
+    private static final Pattern TSQL_USE_PREFIX = Pattern.compile(
+            "^(?:\\s*use\\s+" + TSQL_DDL_NAME + "\\s*;)+");
     private static final Pattern TSQL_TABLE_TYPE_OR_PRINCIPAL_DDL = Pattern.compile(
             "^\\s*(?:create\\s+type\\s+" + TSQL_DDL_NAME + "(?:\\s*\\.\\s*" + TSQL_DDL_NAME + ")?"
                     + "\\s+as\\s+table\\s*\\("
@@ -1514,7 +1516,8 @@ public class SimpleDialectDetector implements DialectDetector {
             candidates.add(candidate(SqlDialect.SQLSERVER, 0.97, "SQL Server XML namespaces or nodes() method"));
         } else if (!mysqlPrepare && unquotedSyntax.indexOf('@') >= 0 && TSQL_TABLE_VARIABLE.matcher(unquotedSyntax).find()) {
             candidates.add(candidate(SqlDialect.SQLSERVER, 0.98, "SQL Server table variable"));
-        } else if (unquotedSyntax.contains("output") && TSQL_DML_OUTPUT.matcher(unquotedSyntax).find()) {
+        } else if (unquotedSyntax.contains("output") && (TSQL_DML_OUTPUT.matcher(unquotedSyntax).find()
+                || (containsStatementSeparator && hasSqlServerOutputAfterUse(relationSyntax)))) {
             candidates.add(candidate(SqlDialect.SQLSERVER, 0.98, "SQL Server DML OUTPUT row images"));
         } else if (TSQL_OBJECT_SCOPE.matcher(relationSyntax).find()) {
             candidates.add(candidate(SqlDialect.SQLSERVER, 0.97, "SQL Server scoped permission or object transfer"));
@@ -1847,6 +1850,15 @@ public class SimpleDialectDetector implements DialectDetector {
 
     private static String stripComments(String sql) {
         return rewriteLexicalText(sql, false).text;
+    }
+
+    private static boolean hasSqlServerOutputAfterUse(String relationSyntax) {
+        Matcher prefix = TSQL_USE_PREFIX.matcher(relationSyntax);
+        if (!prefix.find()) {
+            return false;
+        }
+        String statement = QUOTED_IDENTIFIER.matcher(relationSyntax.substring(prefix.end())).replaceAll(" ");
+        return TSQL_DML_OUTPUT.matcher(statement).find();
     }
 
     private static boolean hasStatementInScript(String sql, SqlDialect dialect, Pattern statementSyntax) {

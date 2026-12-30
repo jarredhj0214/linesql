@@ -371,6 +371,28 @@ public class LineSqlAutoDetectionIntegrationTest {
     }
 
     @Test
+    public void appliesSqlServerUseToTheFollowingOutputStatement() {
+        String update = "UPDATE target SET total = incoming.total OUTPUT inserted.total "
+                + "FROM dbo.summary AS target JOIN dbo.delta AS incoming ON target.id = incoming.id";
+        for (String database : Arrays.asList("warehouse", "[warehouse]")) {
+            String script = "USE " + database + ";\n-- write the new total\n" + update + ";";
+            List<LineageResult> results = LineSql.parseScript(script);
+            assertEquals(2, results.size());
+            assertEquals(SqlDialect.SQLSERVER, results.get(0).getDialect());
+            assertEquals(StatementType.USE_SCHEMA, results.get(0).getStatementType());
+            LineageResult write = results.get(1);
+            assertEquals(SqlDialect.SQLSERVER, write.getDialect());
+            assertEquals(StatementType.UPDATE, write.getStatementType());
+            assertEquals(Collections.singletonList(new TableRef("warehouse", "dbo", "summary")),
+                    write.getOutputTables());
+            assertTrue(write.getInputTables().contains(new TableRef("warehouse", "dbo", "delta")));
+        }
+
+        String neutral = "USE warehouse; SELECT '" + update + "' AS example; SELECT id FROM dbo.summary";
+        assertTrue(LineSql.parseScript(neutral).stream().allMatch(result -> result.getDialect() == SqlDialect.SPARK));
+    }
+
+    @Test
     public void keepsSqlServerProcAndAlterFunctionBodiesInOneBatch() {
         String body = " dbo.refresh_orders AS BEGIN SELECT id FROM dbo.orders; END;";
         for (String sql : java.util.Arrays.asList("CREATE PROC" + body, "ALTER PROC" + body,
