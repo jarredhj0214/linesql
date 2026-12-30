@@ -78,6 +78,43 @@ public class SparkTableFunctionLineageTest {
     }
 
     @Test
+    public void keepsInlineStructFieldsAndTheirDependenciesInOutputOrder() {
+        String collection = "ARRAY(NAMED_STRUCT('item', o.id, 'amount', o.total, 'category', 'retail'), "
+                + "NAMED_STRUCT('item', o.id, 'amount', o.discount, 'category', 'retail'))";
+        for (String function : Arrays.asList("INLINE", "INLINE_OUTER")) {
+            String sql = "WITH expanded AS (SELECT g.item, g.amount, g.category FROM sales.orders o "
+                    + "LATERAL VIEW " + function + "(" + collection + ") g) SELECT * FROM expanded";
+            LineageResult result = LineSql.parse(sql, SqlDialect.SPARK);
+            assertTrue(result.getDiagnostics().isEmpty());
+            assertEquals(3, result.getColumnLineage().size());
+            ColumnLineage item = result.getColumnLineage().get(0);
+            assertEquals("item", item.getTarget().getName());
+            assertEquals(1, item.getSources().size());
+            assertEquals("id", item.getSources().get(0).getName());
+            ColumnLineage amount = result.getColumnLineage().get(1);
+            assertEquals("amount", amount.getTarget().getName());
+            assertEquals(2, amount.getSources().size());
+            assertEquals("total", amount.getSources().get(0).getName());
+            assertEquals("discount", amount.getSources().get(1).getName());
+            ColumnLineage category = result.getColumnLineage().get(2);
+            assertEquals("category", category.getTarget().getName());
+            assertEquals(ColumnSourceStatus.SOURCE_FREE, category.getSourceStatus());
+        }
+
+        LineageResult aliased = LineSql.parse("SELECT g.net FROM sales.orders o LATERAL VIEW INLINE("
+                + collection + ") g AS item_key, net, segment", SqlDialect.SPARK);
+        assertTrue(aliased.getDiagnostics().isEmpty());
+        assertEquals(2, aliased.getColumnLineage().get(0).getSources().size());
+        assertEquals("total", aliased.getColumnLineage().get(0).getSources().get(0).getName());
+        assertEquals("discount", aliased.getColumnLineage().get(0).getSources().get(1).getName());
+
+        LineageResult unknown = LineSql.parse("SELECT g.item FROM sales.orders o "
+                + "LATERAL VIEW INLINE(o.details) g", SqlDialect.SPARK);
+        assertTrue(unknown.getColumnLineage().isEmpty());
+        assertEquals(ColumnSourceStatus.UNRESOLVED, unknown.getUnresolvedColumns().get(0).getSourceStatus());
+    }
+
+    @Test
     public void leavesDuplicateQualifiedColumnsAcrossDerivedAndGeneratedInputsUnresolved() {
         String sql = "SELECT q.label, e.id FROM app.events e "
                 + "CROSS JOIN (SELECT o.amount AS label FROM app.orders o) q "
