@@ -1450,6 +1450,21 @@ public class StarRocksDialectParserTest {
     }
 
     @Test
+    public void starRocksPivotReusesTheKnownCteInputShape() {
+        String sql = "WITH input_rows AS (SELECT status, id, amount FROM sales.orders), "
+                + "pivoted (order_id, total) AS "
+                + "(SELECT * FROM input_rows PIVOT (SUM(amount) FOR status IN (1 AS paid))) "
+                + "SELECT order_id, total FROM pivoted";
+        LineageResult result = LineSql.parse(sql, SqlDialect.STARROCKS);
+        assertColumnLineage(list("order_id <- sales.orders.id", "total <- sales.orders.amount"), result);
+
+        String qualified = "WITH input_rows AS (SELECT status, id, amount FROM sales.orders) "
+                + "SELECT s.* FROM input_rows s PIVOT (SUM(s.amount) FOR status IN (1 AS paid))";
+        LineageResult grouping = LineSql.parse(qualified, SqlDialect.STARROCKS);
+        assertColumnLineage(list("id <- sales.orders.id"), grouping);
+    }
+
+    @Test
     public void bindsJoinedStarRocksPivotWildcardInGroupingThenMeasureOrder() {
         String sql = "SELECT * FROM sales.orders o JOIN sales.promos p USING (id) "
                 + "PIVOT (SUM(o.amount) FOR status IN (1 AS paid))";

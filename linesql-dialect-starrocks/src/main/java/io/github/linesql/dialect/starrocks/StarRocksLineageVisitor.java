@@ -3307,15 +3307,13 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         if (wildcard.qualifier == null && !joinedPivotInputColumns.isEmpty()) {
             return joinedPivotOutputColumns;
         }
-        if (wildcard.qualifier == null && visibleRelations.size() == 1) {
-            List<ColumnLineage> pivot = pivotWildcardColumns(visibleRelations.get(0));
-            if (pivot != null) {
-                return pivot;
-            }
+        if (wildcard.qualifier == null && visibleRelations.size() == 1
+                && !visibleRelations.get(0).pivotInputColumns.isEmpty()) {
+            return pivotWildcardColumns(visibleRelations.get(0));
         }
         String derivedName = wildcardDerivedName(wildcard);
         if (derivedName != null) {
-            return derivedWildcardColumns(derivedName);
+            return withoutPivotInputColumns(derivedWildcardColumns(derivedName), pivotInputColumns(wildcard.qualifier));
         }
         if (wildcard.qualifier == null && wildcardJoinRelation != null) {
             List<ColumnLineage> joined = usingJoinWildcardColumns(wildcardJoinRelation);
@@ -3334,11 +3332,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         }
         if (wildcard.qualifier != null) {
             List<ColumnLineage> fields = physicalWildcardColumns(tableAliases.get(wildcard.qualifier.toLowerCase(Locale.ROOT)));
-            Set<String> consumed = pivotInputColumns(wildcard.qualifier);
-            if (fields != null && !consumed.isEmpty()) {
-                fields.removeIf(field -> consumed.contains(field.getTarget().getName().toLowerCase(Locale.ROOT)));
-            }
-            return fields;
+            return withoutPivotInputColumns(fields, pivotInputColumns(wildcard.qualifier));
         }
         if (hasNonConcatenatingProjection || visibleRelations.isEmpty()) {
             return null;
@@ -3489,7 +3483,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
     }
 
     private List<ColumnLineage> pivotWildcardColumns(VisibleRelation input) {
-        return input.knownPivotMeasures ? pivotOutputColumns(physicalWildcardColumns(input.table), input.pivotInputColumns)
+        return input.knownPivotMeasures ? pivotOutputColumns(relationWildcardColumns(input), input.pivotInputColumns)
                 : null;
     }
 
@@ -3502,12 +3496,18 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         if (names.contains("*") || !names.containsAll(consumed)) {
             return null;
         }
-        List<ColumnLineage> output = input.stream()
-                .filter(field -> !consumed.contains(field.getTarget().getName().toLowerCase(Locale.ROOT)))
-                .collect(Collectors.toCollection(ArrayList::new));
+        List<ColumnLineage> output = new ArrayList<>(withoutPivotInputColumns(input, consumed));
         pivotColumnLineage.forEach((name, sources) ->
                 output.add(LineageModelUtils.columnLineage(null, name, sources, null)));
         return output;
+    }
+
+    private static List<ColumnLineage> withoutPivotInputColumns(List<ColumnLineage> fields, Set<String> consumed) {
+        if (fields == null || consumed.isEmpty()) {
+            return fields;
+        }
+        return fields.stream().filter(field -> !consumed.contains(field.getTarget().getName().toLowerCase(Locale.ROOT)))
+                .collect(Collectors.toCollection(ArrayList::new));
     }
 
     private List<ColumnLineage> physicalWildcardColumns(TableRef table) {
