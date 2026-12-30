@@ -4292,6 +4292,14 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         }
         if (tree instanceof SqlBaseParser.DereferenceContext) {
             SqlBaseParser.DereferenceContext dereference = (SqlBaseParser.DereferenceContext) tree;
+            ParseTree base = dereference.base;
+            while (base instanceof SqlBaseParser.DereferenceContext) {
+                base = ((SqlBaseParser.DereferenceContext) base).base;
+            }
+            if (!(base instanceof SqlBaseParser.ColumnReferenceContext)) {
+                collectSourceColumns(base, columns, includeSubqueries, lambdaParameters);
+                return;
+            }
             List<String> parts = splitIdentifier(dereference.getText());
             if (!parts.isEmpty() && !lambdaParameters.contains(parts.get(0).toLowerCase(java.util.Locale.ROOT))) {
                 columns.add(new SourceColumn(null, String.join(".", parts)));

@@ -29,6 +29,32 @@ import static org.junit.Assert.assertTrue;
 
 public class SparkDialectParserTest {
     @Test
+    public void tracesStructFieldsOfSubscriptExpressions() {
+        String sql = "WITH stage AS (SELECT e.entries AS values_map, e.event_key AS lookup_key FROM app.events e) "
+                + "SELECT values_map[values_map[lookup_key].next_key].info.label AS label, "
+                + "array(named_struct('label', 'x'))[0].label AS literal FROM stage";
+        LineageResult result = LineSql.parse(sql, SqlDialect.SPARK);
+
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertEquals(Arrays.asList("app.events.entries", "app.events.event_key"),
+                result.getColumnLineage().get(0).getSources().stream()
+                        .map(SparkDialectParserTest::columnName).collect(Collectors.toList()));
+        assertEquals(ColumnSourceStatus.RESOLVED, result.getColumnLineage().get(0).getSourceStatus());
+        assertEquals(ColumnSourceStatus.SOURCE_FREE, result.getColumnLineage().get(1).getSourceStatus());
+    }
+
+    @Test
+    public void tracesStructFieldsOfFunctionResultsInLambdaScope() {
+        LineageResult result = LineSql.parse(
+                "SELECT transform(e.items, item -> named_struct('key', item, 'tag', e.tag).tag) AS tags "
+                        + "FROM app.events e", SqlDialect.SPARK);
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertEquals(Arrays.asList("app.events.items", "app.events.tag"),
+                result.getColumnLineage().get(0).getSources().stream()
+                        .map(SparkDialectParserTest::columnName).collect(Collectors.toList()));
+    }
+
+    @Test
     public void resolvesUnqualifiedStructPathsThroughJoinsWithKnownDerivedOutputs() {
         String cte = "WITH hints AS (SELECT 1 AS marker) ";
         String projection = "SELECT named_struct('code', payload.details.code, 'label', "
