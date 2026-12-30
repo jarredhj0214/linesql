@@ -672,8 +672,13 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
     public Void visitAlterTableRename(OracleParser.AlterTableRenameContext ctx) {
         List<OracleParser.MultipartIdentifierContext> ids = ctx.multipartIdentifier();
         result.setStatementType(StatementType.RENAME_TABLE);
-        inputTables.add(tableRef(ids.get(0)));
-        outputTables.add(tableRef(ids.get(1)));
+        TableRef source = tableRef(ids.get(0));
+        TableRef target = tableRef(ids.get(1));
+        if (target.getCatalog() == null && target.getSchema() == null) {
+            target = new TableRef(source.getCatalog(), source.getSchema(), target.getName());
+        }
+        inputTables.add(source);
+        outputTables.add(target);
         result.setInputTables(new ArrayList<>(inputTables));
         result.setOutputTables(new ArrayList<>(outputTables));
         return null;

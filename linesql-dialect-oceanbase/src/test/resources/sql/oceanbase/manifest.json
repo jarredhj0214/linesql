@@ -3463,10 +3463,11 @@
     },
     {
       "id": "oracle_mode_rename_table",
+      "compatibilityMode": "oracle",
       "file": "cases/oracle_mode_rename_table.sql",
       "statementType": "RENAME_TABLE",
       "inputTables": ["mart.users_tmp"],
-      "outputTables": ["users_archive"],
+      "outputTables": ["mart.users_archive"],
       "columnLineage": [],
       "description": "OceanBase Oracle mode ALTER TABLE RENAME TO records old and new table lineage"
     },

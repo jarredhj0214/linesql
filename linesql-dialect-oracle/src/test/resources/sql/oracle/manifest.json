@@ -2470,7 +2470,7 @@
         "mart.users_tmp"
       ],
       "outputTables": [
-        "users_archive"
+        "mart.users_archive"
       ],
       "columnLineage": [],
       "description": "Oracle ALTER TABLE RENAME TO old and new table lineage"
