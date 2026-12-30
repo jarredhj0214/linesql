@@ -811,6 +811,10 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
             return LineageResult.error(dialect, "DIALECT_NOT_REGISTERED", "No parser registered for dialect: " + dialect);
         }
         LineageResult result = parser.parse(SqlTextNormalizer.normalize(sql, dialect), options, context);
+        return withExplainNamespace(sql, result, context);
+    }
+
+    private static LineageResult withExplainNamespace(String sql, LineageResult result, ParseContext context) {
         if (context != null && (context.getDefaultCatalog() != null || context.getDefaultSchema() != null)
                 && isExplainStatement(sql)) {
             applyExplainNamespace(result, context);
@@ -881,7 +885,8 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
     public LineageResult analyze(ParsedSql parsed, ParseOptions options, ParseContext context) {
         DialectParser parser = parsers.get(parsed.getDialect());
         if (parser instanceof SplitDialectParser) {
-            return ((SplitDialectParser) parser).analyze(parsed, options, context);
+            LineageResult result = ((SplitDialectParser) parser).analyze(parsed, options, context);
+            return withExplainNamespace(parsed.getSql(), result, context);
         }
         return LineageResult.error(parsed.getDialect(), "LINEAGE_ANALYZER_NOT_REGISTERED",
                 "No independent lineage analyzer registered for dialect: " + parsed.getDialect());
