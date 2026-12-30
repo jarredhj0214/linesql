@@ -108,6 +108,27 @@ public class StarRocksDialectParserTest {
     }
 
     @Test
+    public void retainsTopLevelSetPositionsWhenADerivedWildcardExpands() {
+        LineageResult result = LineSql.parse("WITH recent AS (SELECT id, group_id FROM app.recent) "
+                + "SELECT a.*, b.raw_value AS value FROM recent a LEFT JOIN app.history b ON a.id = b.id "
+                + "UNION ALL SELECT id, IF(group_id > 0, priority, 0), archived_value FROM app.archive",
+                SqlDialect.STARROCKS);
+        assertColumnLineage(list("id <- app.recent.id, app.archive.id",
+                "group_id <- app.recent.group_id, app.archive.group_id, app.archive.priority",
+                "value <- app.history.raw_value, app.archive.archived_value"), result);
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+    }
+
+    @Test
+    public void keepsOnlyKnownSetPrefixBeforeAnUnknownPlainWildcard() {
+        LineageResult result = LineSql.parse("SELECT a.id, a.*, a.tax FROM app.orders a "
+                + "UNION ALL SELECT id, amount, cost, tax FROM app.refunds", SqlDialect.STARROCKS);
+        assertColumnLineage(list("id <- app.orders.id, app.refunds.id",
+                "* <- app.orders.*, app.orders.tax, app.refunds.amount, app.refunds.cost, app.refunds.tax"), result);
+        assertTrue(result.getDiagnostics().stream().anyMatch(d -> "COLUMN_LINEAGE_PARTIAL".equals(d.getCode())));
+    }
+
+    @Test
     public void doesNotZipSetPositionsAfterAnUnknownExcludeWildcard() {
         String sql = "SELECT o.id, o.* EXCLUDE (id), o.tax FROM app.orders o "
                 + "UNION ALL SELECT r.id, r.amount, r.cost, r.tax FROM app.tags r";
