@@ -11,6 +11,7 @@ import io.github.linesql.core.model.TableRef;
 import org.junit.Test;
 
 import java.util.Arrays;
+import java.util.LinkedHashSet;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -43,6 +44,21 @@ public class OceanBaseColumnSourceStatusTest {
                 assertColumn(result, "total", ColumnSourceStatus.PARTIAL, "amount");
                 assertColumn(result, "source_id", ColumnSourceStatus.RESOLVED, "id");
             }
+        }
+    }
+
+    @Test
+    public void bothCompatibilityModesRespectWildcardAliasPositions() {
+        String sql = "WITH stage(order_id, total) AS (SELECT * FROM app.orders) SELECT total FROM stage";
+        for (String mode : Arrays.asList("mysql", "oracle")) {
+            ParseOptions options = ParseOptions.builder()
+                    .dialectOption(OceanBaseDialectParser.COMPATIBILITY_MODE_OPTION, mode).build();
+            ParseContext context = new ParseContext();
+            context.getTableColumns().put("app.orders", new LinkedHashSet<>(Arrays.asList("id", "amount")));
+            ParsedSql parsed = parser.parseSyntax(sql, options);
+            assertTrue(mode, parsed.isSuccess());
+            assertColumn(parser.analyze(parsed, options, context), "total", ColumnSourceStatus.RESOLVED, "amount");
+            assertColumn(parser.analyze(parsed, options, new ParseContext()), "total", ColumnSourceStatus.UNRESOLVED);
         }
     }
 

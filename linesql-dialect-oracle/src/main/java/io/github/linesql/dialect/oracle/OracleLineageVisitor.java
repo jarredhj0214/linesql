@@ -1771,21 +1771,22 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
     }
 
     private static OracleParser.SelectClauseContext explicitBranchSelect(OracleParser.QueryTermContext term) {
+        OracleParser.SelectClauseContext select = selectClause(term);
+        if (select != null && select.selectItemList().selectItem().stream()
+                .allMatch(item -> item instanceof OracleParser.SelectExpressionContext)) {
+            return select;
+        }
+        return null;
+    }
+
+    private static OracleParser.SelectClauseContext selectClause(OracleParser.QueryTermContext term) {
         term = unwrapSetBranch(term);
         if (!(term instanceof OracleParser.QueryTermDefaultContext)) {
             return null;
         }
-        OracleParser.QueryPrimaryContext primary =
-                ((OracleParser.QueryTermDefaultContext) term).queryPrimary();
-        if (primary instanceof OracleParser.QueryPrimaryDefaultContext) {
-            OracleParser.SelectClauseContext select =
-                    ((OracleParser.QueryPrimaryDefaultContext) primary).querySpecification().selectClause();
-            if (select.selectItemList().selectItem().stream()
-                    .allMatch(item -> item instanceof OracleParser.SelectExpressionContext)) {
-                return select;
-            }
-        }
-        return null;
+        OracleParser.QueryPrimaryContext primary = ((OracleParser.QueryTermDefaultContext) term).queryPrimary();
+        return primary instanceof OracleParser.QueryPrimaryDefaultContext
+                ? ((OracleParser.QueryPrimaryDefaultContext) primary).querySpecification().selectClause() : null;
     }
 
     private static OracleParser.QueryTermContext unwrapSetBranch(OracleParser.QueryTermContext term) {
@@ -1944,21 +1945,40 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
         }
         relationVisitor.preserveDerivedPositions = true;
         if (!aliasIdentifiers.isEmpty()) {
-            relationVisitor.setBranchSelect = explicitBranchSelect(query.queryTerm());
+            relationVisitor.setBranchSelect = selectClause(query.queryTerm());
         }
         relationVisitor.visit(query);
         relationVisitor.refreshColumnLineage();
 
         Map<String, List<ColumnRef>> columns = new LinkedHashMap<>();
         List<ColumnLineage> lineages = relationResult.getColumnLineage();
-        for (int i = 0; i < lineages.size(); i++) {
-            ColumnLineage lineage = lineages.get(i);
-            String columnName = i < aliasIdentifiers.size() ? cleanIdentifier(aliasIdentifiers.get(i))
-                    : lineage.getTarget().getName();
-            columns.put(columnName, lineage.getSources());
+        int width = explicitOutputWidth(query.queryTerm());
+        boolean provenWildcardWidth = false;
+        if (aliasIdentifiers.isEmpty()) {
+            for (ColumnLineage lineage : lineages) {
+                columns.put(lineage.getTarget().getName(), lineage.getSources());
+            }
+        } else {
+            List<String> aliases = new ArrayList<>();
+            for (String identifier : aliasIdentifiers) {
+                aliases.add(cleanIdentifier(identifier));
+            }
+            if (width == 0) {
+                lineages = relationVisitor.positionalDerivedLineages(relationVisitor.setBranchSelect);
+            }
+            columns.putAll(LineageModelUtils.bindDerivedColumnAliases(lineages, aliases,
+                    table -> context == null ? null : context.getTableColumns().get(catalogTableKey(table))));
+            provenWildcardWidth = width == 0 && columns.size() == aliases.size()
+                    && columns.values().stream().noneMatch(ColumnSources::isIncomplete);
         }
         derivedColumnLineage.put(name, columns);
         Map<String, List<ColumnRef>> catalogColumns = catalogOutputColumns(query.queryTerm(), lineages, aliasIdentifiers);
+        if (provenWildcardWidth) {
+            catalogColumns = new LinkedHashMap<>();
+            for (String identifier : aliasIdentifiers) {
+                catalogColumns.put(catalogColumnName(identifier), columns.get(cleanIdentifier(identifier)));
+            }
+        }
         if (catalogColumns != null) {
             knownDerivedOutputs.put(columns, catalogColumns);
         }
@@ -1966,6 +1986,40 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
             addInputTable(table, false);
         }
         LineageModelUtils.mergeColumnUsages(result, relationResult);
+    }
+
+    private List<ColumnLineage> positionalDerivedLineages(OracleParser.SelectClauseContext select) {
+        if (select == null || projections.size() != select.selectItemList().selectItem().size()) {
+            return Collections.emptyList();
+        }
+        OracleParser.QuerySpecificationContext query = (OracleParser.QuerySpecificationContext) select.getParent();
+        TableRef table = singleDirectWildcardSource(query);
+        List<ColumnLineage> lineages = new ArrayList<>();
+        for (Projection projection : projections) {
+            List<ColumnRef> sources;
+            if (projection.wildcard()) {
+                String qualifier = projection.sourceColumns.get(0).qualifier;
+                TableRef qualified = qualifier == null ? table : tableAliases.get(qualifier.toLowerCase(Locale.ROOT));
+                sources = table != null && table.equals(qualified)
+                        ? Collections.singletonList(new ColumnRef(table, "*"))
+                        : ColumnSources.incomplete(Collections.emptyList());
+            } else {
+                sources = projectionSources(projection.sourceColumns, projection.expressionTree);
+            }
+            lineages.add(LineageModelUtils.columnLineage(
+                    null, projection.targetColumn, sources, projection.expression));
+        }
+        return lineages;
+    }
+
+    private TableRef singleDirectWildcardSource(OracleParser.QuerySpecificationContext query) {
+        if (hasTransformedJoinInput || visibleRelations.size() != 1 || visibleRelationCount != 1
+                || query.fromClause() == null || query.fromClause().relationList().relation().size() != 1) {
+            return null;
+        }
+        OracleParser.RelationContext relation = query.fromClause().relationList().relation(0);
+        return relation.joinRelation().isEmpty() && relation.relationPrimary() instanceof OracleParser.TableNameContext
+                ? visibleRelations.get(0).table : null;
     }
 
     private static Map<String, List<ColumnRef>> catalogOutputColumns(
