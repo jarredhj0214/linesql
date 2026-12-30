@@ -569,6 +569,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     public Void visitCacheTable(SqlBaseParser.CacheTableContext ctx) {
         result.setStatementType(StatementType.CACHE_TABLE);
         if (ctx.query() == null) {
+            suppressMissingColumnLineageDiagnostic = true;
             addOutput(ctx.identifierReference());
         } else {
             addOutput(rawTableRef(ctx.identifierReference().getText()), null);

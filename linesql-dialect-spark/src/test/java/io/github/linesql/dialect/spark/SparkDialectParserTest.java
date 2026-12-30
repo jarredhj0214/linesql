@@ -1002,6 +1002,29 @@ public class SparkDialectParserTest {
     }
 
     @Test
+    public void cacheExistingTableDoesNotRequireProjectedColumnLineage() {
+        for (String sql : Arrays.asList("CACHE TABLE sales.orders",
+                "CACHE LAZY TABLE sales.orders OPTIONS ('storageLevel' = 'MEMORY_ONLY')")) {
+            LineageResult result = LineSql.parse(sql, SqlDialect.SPARK);
+            assertEquals(StatementType.CACHE_TABLE, result.getStatementType());
+            assertEquals(Arrays.asList("sales.orders"), tableNames(result.getOutputTables()));
+            assertTrue(result.getColumnLineage().isEmpty());
+            assertTrue(result.getDiagnostics().isEmpty());
+        }
+
+        LineageResult query = LineSql.parse("CACHE TABLE cached AS SELECT id FROM sales.orders",
+                SqlDialect.SPARK);
+        assertEquals(Arrays.asList("sales.orders"), tableNames(query.getInputTables()));
+        assertEquals(1, query.getColumnLineage().size());
+        assertTrue(query.getDiagnostics().isEmpty());
+
+        LineageResult unresolved = LineSql.parse("CACHE TABLE cached AS SELECT unknown_alias.id "
+                + "FROM sales.orders AS o JOIN sales.accounts AS a ON o.id = a.id", SqlDialect.SPARK);
+        assertTrue(unresolved.getDiagnostics().stream()
+                .anyMatch(diagnostic -> "COLUMN_LINEAGE_NOT_IMPLEMENTED".equals(diagnostic.getCode())));
+    }
+
+    @Test
     public void parsesCacheTableAsSelect() {
         LineageResult result = LineSql.parse(sqlCase("cache_table_as_select"));
 
