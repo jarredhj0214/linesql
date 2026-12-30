@@ -3608,6 +3608,11 @@ class PostgreSqlLineageVisitor extends PostgreSqlParserBaseVisitor<Void> {
             List<ColumnRef> derivedRefs = sourceColumn.qualifier == null
                     ? unqualifiedDerivedColumnRefs(sourceColumn)
                     : derivedColumnRefs(sourceColumn);
+            if (derivedRefs == null && sourceColumn.qualifier == null && sourceColumn.path.size() <= 1
+                    && currentDmlTarget == null && !physicalJoin && visibleRelations.size() > 1
+                    && visibleRelationCount == visibleRelations.size()) {
+                derivedRefs = knownMixedInputColumnRefs(columnBindingName(sourceColumn));
+            }
             if (derivedRefs != null) {
                 incomplete |= ColumnSources.isIncomplete(derivedRefs);
                 knownSourceFree |= ColumnSources.status(derivedRefs) == ColumnSourceStatus.SOURCE_FREE;
@@ -3637,6 +3642,37 @@ class PostgreSqlLineageVisitor extends PostgreSqlParserBaseVisitor<Void> {
             return ColumnSources.incomplete(refs);
         }
         return knownSourceFree && refs.isEmpty() ? ColumnSources.complete(refs) : refs;
+    }
+
+    private List<ColumnRef> knownMixedInputColumnRefs(String name) {
+        if (context == null || visibleRelations.stream().noneMatch(relation -> relation.table != null)) {
+            return null;
+        }
+        List<ColumnRef> found = null;
+        for (VisibleRelation relation : visibleRelations) {
+            List<ColumnRef> refs = null;
+            if (relation.table != null) {
+                Set<String> schema = context.getTableColumns().get(catalogTableKey(relation.table));
+                if (schema == null || schema.isEmpty()) {
+                    return null;
+                }
+                if (schema.contains(name)) {
+                    refs = Collections.singletonList(new ColumnRef(relation.table, name));
+                }
+            } else {
+                if (!knownColumnRelations.contains(relation.derivedName)) {
+                    return null;
+                }
+                refs = derivedColumnLineage.get(relation.derivedName).get(name);
+            }
+            if (refs != null) {
+                if (found != null) {
+                    return ColumnSources.incomplete(Collections.emptyList());
+                }
+                found = refs;
+            }
+        }
+        return found == null ? ColumnSources.incomplete(Collections.emptyList()) : found;
     }
 
     private ColumnRef resolvePhysicalJoinColumn(String name) {

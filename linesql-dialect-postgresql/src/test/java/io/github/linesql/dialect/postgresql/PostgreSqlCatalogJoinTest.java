@@ -92,6 +92,26 @@ public class PostgreSqlCatalogJoinTest {
     }
 
     @Test
+    public void resolvesMixedJoinColumnsWithPostgresIdentifierSemantics() {
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("app.lookup_data", new HashSet<>(Arrays.asList("lookup_id", "FIXED_COST")));
+        String sql = "WITH q AS (SELECT p.amount + absent AS partial_cost, absent AS unknown_cost, 7 AS fixed_cost "
+                + "FROM app.payments p JOIN app.fees f ON p.id = f.id) "
+                + "SELECT partial_cost, unknown_cost, fixed_cost, \"FIXED_COST\" AS quoted_cost, lookup_id, missing "
+                + "FROM q CROSS JOIN app.lookup_data m";
+        LineageResult result = parse(sql, context);
+        assertColumn(result, "partial_cost", ColumnSourceStatus.PARTIAL, "payments.amount");
+        assertColumn(result, "unknown_cost", ColumnSourceStatus.UNRESOLVED);
+        assertColumn(result, "fixed_cost", ColumnSourceStatus.SOURCE_FREE);
+        assertColumn(result, "quoted_cost", ColumnSourceStatus.RESOLVED, "lookup_data.FIXED_COST");
+        assertColumn(result, "lookup_id", ColumnSourceStatus.RESOLVED, "lookup_data.lookup_id");
+        assertColumn(result, "missing", ColumnSourceStatus.UNRESOLVED);
+
+        context.getTableColumns().get("app.lookup_data").add("fixed_cost");
+        assertColumn(parse(sql, context), "fixed_cost", ColumnSourceStatus.UNRESOLVED);
+    }
+
+    @Test
     public void keepsMergedUsingKeySemanticsBeforeCatalogMatching() {
         ParseContext context = schemas();
         context.getTableColumns().get("app.tags").add("id");
