@@ -44,6 +44,8 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     private final Map<String, Map<String, List<ColumnRef>>> derivedColumnLineage = new LinkedHashMap<>();
     private final Map<Map<String, List<ColumnRef>>, List<ColumnLineage>> derivedOutputPositions =
             new IdentityHashMap<>();
+    private final Map<Map<String, List<ColumnRef>>, Set<String>> derivedStarExclusions =
+            new IdentityHashMap<>();
     private final Map<String, String> derivedAliases = new LinkedHashMap<>();
     private final Set<String> derivedReferences = new LinkedHashSet<>();
     private final Map<SqlBaseParser.QueryContext, LineageResult> correlatedQueries = new IdentityHashMap<>();
@@ -185,6 +187,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         branch.cteNames.addAll(cteNames);
         branch.derivedColumnLineage.putAll(derivedColumnLineage);
         branch.derivedOutputPositions.putAll(derivedOutputPositions);
+        branch.derivedStarExclusions.putAll(derivedStarExclusions);
         branch.derivedAliases.putAll(derivedAliases);
         branch.derivedReferences.addAll(derivedReferences);
         branch.generatedColumns.putAll(generatedColumns);
@@ -1367,7 +1370,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
                 || (parent instanceof SqlBaseParser.JoinRelationContext
                         && ((SqlBaseParser.JoinRelationContext) parent).LATERAL() != null);
         if (lateral) {
-            registerDerivedResult(name, aliases, lineageForQuery(ctx.query(), true));
+            registerDerivedResult(name, aliases, lineageForQuery(ctx.query(), true), Collections.emptySet());
         } else {
             registerDerivedRelation(name, ctx.query(), aliases);
         }
@@ -2803,14 +2806,16 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         relationVisitor.cteNames.addAll(cteNames);
         relationVisitor.derivedColumnLineage.putAll(derivedColumnLineage);
         relationVisitor.derivedOutputPositions.putAll(derivedOutputPositions);
+        relationVisitor.derivedStarExclusions.putAll(derivedStarExclusions);
         relationVisitor.derivedAliases.putAll(derivedAliases);
         relationVisitor.setContext(context);
         relationVisitor.visit(query);
         relationVisitor.finalizeResult();
-        registerDerivedResult(relationName, columnAliases, relationResult);
+        registerDerivedResult(relationName, columnAliases, relationResult, relationVisitor.commonStarExclusions());
     }
 
-    private void registerDerivedResult(String relationName, List<String> columnAliases, LineageResult relationResult) {
+    private void registerDerivedResult(String relationName, List<String> columnAliases,
+                                       LineageResult relationResult, Set<String> starExclusions) {
         Map<String, List<ColumnRef>> columns = new LinkedHashMap<>();
         Map<String, String> outputNames = new LinkedHashMap<>();
         List<ColumnLineage> positions = new ArrayList<>();
@@ -2848,6 +2853,9 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             columns.put("*", singletonColumnRef(relationResult.getInputTables().get(0), "*"));
         }
         derivedColumnLineage.put(relationName, columns);
+        if (columnAliases.isEmpty() && columns.containsKey("*") && !starExclusions.isEmpty()) {
+            derivedStarExclusions.put(columns, starExclusions);
+        }
         for (TableRef table : relationResult.getInputTables()) {
             addInputTable(table, false);
         }
@@ -2866,6 +2874,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         queryVisitor.cteNames.addAll(cteNames);
         queryVisitor.derivedColumnLineage.putAll(derivedColumnLineage);
         queryVisitor.derivedOutputPositions.putAll(derivedOutputPositions);
+        queryVisitor.derivedStarExclusions.putAll(derivedStarExclusions);
         queryVisitor.derivedAliases.putAll(derivedAliases);
         queryVisitor.derivedReferences.addAll(derivedReferences);
         queryVisitor.setContext(context);
@@ -2885,6 +2894,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         queryVisitor.cteNames.addAll(cteNames);
         queryVisitor.derivedColumnLineage.putAll(derivedColumnLineage);
         queryVisitor.derivedOutputPositions.putAll(derivedOutputPositions);
+        queryVisitor.derivedStarExclusions.putAll(derivedStarExclusions);
         queryVisitor.derivedAliases.putAll(derivedAliases);
         queryVisitor.derivedReferences.addAll(derivedReferences);
         queryVisitor.setContext(context);
@@ -2916,6 +2926,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         queryVisitor.cteNames.addAll(cteNames);
         queryVisitor.derivedColumnLineage.putAll(derivedColumnLineage);
         queryVisitor.derivedOutputPositions.putAll(derivedOutputPositions);
+        queryVisitor.derivedStarExclusions.putAll(derivedStarExclusions);
         queryVisitor.derivedAliases.putAll(derivedAliases);
         queryVisitor.setContext(context);
         queryVisitor.visit(query);
@@ -3383,6 +3394,31 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         }
     }
 
+    private Set<String> commonStarExclusions() {
+        Set<String> common = null;
+        for (Projection projection : projections) {
+            if (!projection.star) {
+                continue;
+            }
+            Set<String> excluded = new LinkedHashSet<>(projection.excludedStarColumns);
+            List<StarSource> sources = starSources(projection.starQualifier);
+            if (sources.size() == 1) {
+                excluded.addAll(derivedStarExclusions.getOrDefault(sources.get(0).columns, Collections.emptySet()));
+            }
+            if (common == null) {
+                common = excluded;
+            } else {
+                common.retainAll(excluded);
+            }
+        }
+        return common == null ? Collections.emptySet() : common;
+    }
+
+    private boolean derivedStarExcludes(Map<String, List<ColumnRef>> columns, String name) {
+        return derivedStarExclusions.getOrDefault(columns, Collections.emptySet())
+                .contains(name.toLowerCase(Locale.ROOT));
+    }
+
     private List<StarSource> starSources(String qualifier) {
         List<StarSource> sources = new ArrayList<>();
         if (qualifier != null) {
@@ -3756,6 +3792,9 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         if (refs != null) {
             return refs;
         }
+        if (derivedStarExcludes(columns, columnName)) {
+            return ColumnSources.incomplete(Collections.emptyList());
+        }
         List<ColumnRef> wildcard = columns.get("*");
         if (wildcard != null && wildcard.size() == 1 && wildcard.get(0).getTable() != null) {
             return singletonColumnRef(wildcard.get(0).getTable(), columnName);
@@ -4008,6 +4047,9 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         if (refs != null) {
             return refs;
         }
+        if (derivedStarExcludes(columns, sourceColumn.name)) {
+            return ColumnSources.incomplete(Collections.emptyList());
+        }
         List<ColumnRef> wildcard = columns.get("*");
         List<ColumnRef> wildcardRefs = retargetWildcardRefs(wildcard, sourceColumn.name);
         if (!wildcardRefs.isEmpty()) {
@@ -4120,6 +4162,9 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             if (columns == null) {
                 return null;
             }
+            if (derivedStarExcludes(columns, sourceColumn.name)) {
+                continue;
+            }
             List<ColumnRef> refs = retargetWildcardRefs(columns.get("*"), sourceColumn.name);
             if (refs.isEmpty()) {
                 continue;
@@ -4133,7 +4178,8 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     }
 
     private boolean wildcardExposesColumn(Map<String, List<ColumnRef>> columns, String name) {
-        if (columns == null || !columns.containsKey("*") || context == null || context.getTableColumns().isEmpty()) {
+        if (columns == null || !columns.containsKey("*") || derivedStarExcludes(columns, name)
+                || context == null || context.getTableColumns().isEmpty()) {
             return false;
         }
         List<ColumnLineage> positions = derivedOutputPositions.get(columns);
@@ -4216,6 +4262,9 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
                 }
                 found = named;
             }
+            if (derivedStarExcludes(columns, name)) {
+                continue;
+            }
             for (ColumnRef wildcard : columns.getOrDefault("*", Collections.emptyList())) {
                 if (tableHasColumn(wildcard.getTable(), name) || tableHasColumn(wildcard.getTable(), root)) {
                     if (found != null) {
@@ -4276,10 +4325,8 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
 
     private boolean visibleDerivedRelationMayExposeColumn(String derivedName, String columnName) {
         Map<String, List<ColumnRef>> columns = derivedColumnLineage.get(derivedName);
-        if (columns == null || columns.containsKey("*")) {
-            return true;
-        }
-        return caseInsensitiveColumnRefs(columns, columnName) != null;
+        return columns == null || caseInsensitiveColumnRefs(columns, columnName) != null
+                || (columns.containsKey("*") && !derivedStarExcludes(columns, columnName));
     }
 
     private static List<ColumnRef> caseInsensitiveColumnRefs(Map<String, List<ColumnRef>> columns, String columnName) {
