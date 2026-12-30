@@ -27,8 +27,11 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
+    private static final Pattern STAR_EXPRESSION = Pattern.compile("(?is)(?:[^()]+\\.)?\\*\\s*(?:EXCEPT\\b.*)?");
+
     private static final int MAX_DIAGNOSTIC_OUTPUT_COLUMNS = 10;
     private final LineageResult result;
     private final List<SourceColumn> referenceCandidates = new ArrayList<>();
@@ -2755,6 +2758,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
 
     private void registerDerivedResult(String relationName, List<String> columnAliases, LineageResult relationResult) {
         Map<String, List<ColumnRef>> columns = new LinkedHashMap<>();
+        Map<String, String> outputNames = new LinkedHashMap<>();
         List<ColumnLineage> positions = new ArrayList<>();
         List<ColumnLineage> lineages = relationResult.getColumnLineage();
         for (int i = 0; i < lineages.size(); i++) {
@@ -2772,7 +2776,15 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             }
             String columnName = i < columnAliases.size() ? columnAliases.get(i) : projectedName;
             List<ColumnRef> sources = distinctProjectionSources(lineage.getSources());
-            columns.put(columnName, sources);
+            String expression = lineage.getExpression();
+            boolean explicit = expression != null && !STAR_EXPRESSION.matcher(expression).matches();
+            String previous = explicit ? outputNames.putIfAbsent(columnName.toLowerCase(Locale.ROOT), columnName)
+                    : null;
+            if (previous == null) {
+                columns.put(columnName, sources);
+            } else {
+                columns.put(previous, ColumnSources.incomplete(Collections.emptyList()));
+            }
             positions.add(columnLineage(null, columnName, sources, lineage.getExpression()));
         }
         if (!positions.isEmpty()) {
