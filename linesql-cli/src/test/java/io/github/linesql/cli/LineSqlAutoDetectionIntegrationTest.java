@@ -331,6 +331,23 @@ public class LineSqlAutoDetectionIntegrationTest {
     }
 
     @Test
+    public void keepsSqlServerProcAndAlterFunctionBodiesInOneBatch() {
+        String body = " dbo.refresh_orders AS BEGIN SELECT id FROM dbo.orders; END;";
+        for (String sql : java.util.Arrays.asList("CREATE PROC" + body, "ALTER PROC" + body,
+                "ALTER FUNCTION dbo.order_count() RETURNS int AS "
+                        + "BEGIN DECLARE @n int; SELECT @n = COUNT(*) FROM dbo.orders; RETURN @n; END;")) {
+            List<LineageResult> results = LineSql.parseScript(sql);
+            assertEquals(1, results.size());
+            assertEquals(SqlDialect.SQLSERVER, results.get(0).getDialect());
+            assertEquals(sql.startsWith("CREATE") ? StatementType.CREATE_ROUTINE : StatementType.ALTER_ROUTINE,
+                    results.get(0).getStatementType());
+            assertEquals(Collections.singletonList(new TableRef(null, "dbo", "orders")),
+                    results.get(0).getInputTables());
+        }
+        assertFalse(LineSql.parse("ALTER FUNCTION public.f(integer) IMMUTABLE").getDialect() == SqlDialect.SQLSERVER);
+    }
+
+    @Test
     public void detectsSqlServerTableAndQueryHints() {
         String script = "SELECT o.id FROM dbo.orders AS o WITH (UPDLOCK, READPAST, ROWLOCK) WHERE o.status = 1;"
                 + " SELECT o.id FROM dbo.orders AS o WHERE o.status = 1 OPTION (RECOMPILE, MAXDOP 2);";
@@ -1778,7 +1795,7 @@ public class LineSqlAutoDetectionIntegrationTest {
         assertEquals("SPARK_PARSE_ERROR", ambiguous.getDiagnostics().get(0).getCode());
 
         List<LineageResult> routineFragments =
-                LineSql.parseScript("ALTER PROC dbo.refresh_orders AS BEGIN SELECT id FROM dbo.orders; END;");
+                LineSql.parseScript("ALTER PROCEDURE dbo.refresh_orders AS BEGIN SELECT id FROM dbo.orders; END;");
         assertTrue(routineFragments.size() > 1);
         assertTrue(routineFragments.stream().allMatch(result -> result.getDialect() == SqlDialect.SPARK));
 

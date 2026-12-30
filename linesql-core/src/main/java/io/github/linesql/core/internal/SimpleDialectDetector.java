@@ -1409,8 +1409,8 @@ public class SimpleDialectDetector implements DialectDetector {
                 || (CREATE_VECTOR_INDEX.matcher(unquotedSyntax).find()
                     && !ORACLE_VECTOR_SCHEMA.matcher(unquotedSyntax).find())) {
             candidates.add(candidate(SqlDialect.SQLSERVER, 0.99, "SQL Server vector search or index syntax"));
-        } else if (SimpleStatementSplitter.startsSqlServerCreateOrAlterRoutine(unquotedSyntax)) {
-            candidates.add(candidate(SqlDialect.SQLSERVER, 0.99, "SQL Server CREATE OR ALTER routine syntax"));
+        } else if (SimpleStatementSplitter.startsDistinctSqlServerRoutine(relationSyntax)) {
+            candidates.add(candidate(SqlDialect.SQLSERVER, 0.99, "SQL Server routine definition header"));
         } else if (sqlServerGo && TSQL_BATCH_ROUTINE.matcher(unquotedSyntax).find()) {
             candidates.add(candidate(SqlDialect.SQLSERVER, 0.98, "SQL Server routine and GO batch delimiter"));
         } else if (relationSyntax.matches("(?s)^\\s*with\\s+xmlnamespaces\\s*\\(.*")
