@@ -49,6 +49,11 @@ public class SimpleStatementSplitter implements StatementSplitter {
                     + "|ALTER\\s+(?:PROC(?:EDURE)?|FUNCTION))\\b", Pattern.CASE_INSENSITIVE);
 
     private static final String SQL_TRIVIA = "(?:\\s++|--[^\\r\\n]*|/\\*[\\s\\S]*?\\*/)";
+    private static final Pattern SQL_SERVER_TRY_BEGIN = Pattern.compile(
+            "(?<![\\p{L}\\p{N}_$#@])BEGIN" + SQL_TRIVIA + "++TRY\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern SQL_SERVER_CATCH_END = Pattern.compile(
+            "(?<![\\p{L}\\p{N}_$#@])END" + SQL_TRIVIA + "++CATCH\\b", Pattern.CASE_INSENSITIVE);
+
     private static final Pattern POSTGRES_ROUTINE = Pattern.compile(
             "^\\s*CREATE\\s+(?:OR\\s+REPLACE\\s+)?(?:FUNCTION|PROCEDURE)\\b", Pattern.CASE_INSENSITIVE);
     private static final String POSTGRES_COPY_IDENTIFIER = "(?:\"(?:\"\"|[^\"])*\"|[\\p{L}_][\\p{L}\\p{N}_$]*)";
@@ -108,8 +113,13 @@ public class SimpleStatementSplitter implements StatementSplitter {
         return SQL_SERVER_DISTINCT_ROUTINE_HEADER.matcher(sql).find();
     }
 
+    static boolean startsDistinctSqlServerTryCatch(String sql) {
+        return SQL_SERVER_TRY_BEGIN.matcher(sql.trim()).lookingAt();
+    }
+
     ScriptStatements splitDetectedSqlServerBatches(String script) {
-        if (startsDistinctSqlServerRoutine(stripComments(script, true))) {
+        String statements = stripComments(script, true);
+        if (startsDistinctSqlServerRoutine(statements) || startsDistinctSqlServerTryCatch(statements)) {
             return splitWithDelimiters(script, SqlDialect.SQLSERVER);
         }
         if (containsSqlServerGo(script)) {
@@ -138,6 +148,7 @@ public class SimpleStatementSplitter implements StatementSplitter {
         int previousCopyEnd = 0;
         boolean sqlServer = dialect == SqlDialect.SQLSERVER;
         boolean oracle = dialect == SqlDialect.ORACLE;
+        boolean sqlServerTryCatch = sqlServer || dialect == SqlDialect.UNKNOWN;
         boolean oracleQuotedLiterals = oracle || dialect == SqlDialect.UNKNOWN || dialect == SqlDialect.OCEANBASE;
         boolean flinkStatementSets = dialect == SqlDialect.FLINK || dialect == SqlDialect.UNKNOWN;
         boolean postgresAtomic = dialect == SqlDialect.POSTGRESQL || dialect == SqlDialect.UNKNOWN;
@@ -164,6 +175,9 @@ public class SimpleStatementSplitter implements StatementSplitter {
         int statementSetPartStart = -1;
         int compoundPartStart = -1;
         int mysqlCompoundDepth = 0;
+        int sqlServerTryDepth = 0;
+        Matcher tryOpening = SQL_SERVER_TRY_BEGIN.matcher(script).useTransparentBounds(true);
+        Matcher catchClosing = SQL_SERVER_CATCH_END.matcher(script).useTransparentBounds(true);
         Matcher mysqlOpening = MYSQL_BEGIN.matcher(script).useTransparentBounds(true);
         Matcher atomicOpening = POSTGRES_ATOMIC.matcher(script).useTransparentBounds(true);
         int blockCommentDepth = 0;
@@ -250,6 +264,7 @@ public class SimpleStatementSplitter implements StatementSplitter {
                     addIfNotBlank(statements, current, dialect, nestedComments);
                     current.setLength(0);
                     routineBatch = false;
+                    sqlServerTryDepth = 0;
                     i = lineEnd - 1;
                     continue;
                 }
@@ -260,7 +275,7 @@ public class SimpleStatementSplitter implements StatementSplitter {
                 i += mysqlDelimiter.length() - 1;
                 continue;
             }
-            if (sqlServer && quote == 0 && c == '[') {
+            if ((sqlServer || sqlServerTryDepth > 0) && quote == 0 && c == '[') {
                 quote = ']';
                 current.append(c);
                 continue;
@@ -328,6 +343,16 @@ public class SimpleStatementSplitter implements StatementSplitter {
                 current.append(c);
                 continue;
             }
+            if (quote == 0 && sqlServerTryCatch && !mysql) {
+                if ((c == 'b' || c == 'B') && script.regionMatches(true, i, "BEGIN", 0, 5)
+                        && tryOpening.region(i, script.length()).lookingAt()
+                        && (sqlServerTryDepth > 0 || !hasSqlContent(current.toString(), dialect, nestedComments))) {
+                    sqlServerTryDepth++;
+                } else if (sqlServerTryDepth > 0 && (c == 'e' || c == 'E')
+                        && catchClosing.region(i, script.length()).lookingAt()) {
+                    sqlServerTryDepth--;
+                }
+            }
             if (quote == 0 && (c == 'b' || c == 'B')) {
                 if (postgresAtomic && !mysql && compoundPartStart < 0
                         && atomicOpening.region(i, script.length()).lookingAt()
@@ -343,7 +368,7 @@ public class SimpleStatementSplitter implements StatementSplitter {
                     }
                 }
             }
-            if (quote == 0 && c == ';' && !routineBatch && ";".equals(mysqlDelimiter)) {
+            if (quote == 0 && c == ';' && !routineBatch && sqlServerTryDepth == 0 && ";".equals(mysqlDelimiter)) {
                 if (compoundPartStart >= 0) {
                     String part = stripComments(current.substring(compoundPartStart), nestedComments, mysql).trim();
                     if (!part.equalsIgnoreCase("END") || (mysqlCompoundDepth > 0 && --mysqlCompoundDepth > 0)) {

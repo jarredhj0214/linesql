@@ -1436,6 +1436,8 @@ public class SimpleDialectDetector implements DialectDetector {
             candidates.add(candidate(SqlDialect.SQLSERVER, 0.99, "SQL Server table type, principal, or credential definition"));
         } else if (SimpleStatementSplitter.startsDistinctSqlServerRoutine(relationSyntax)) {
             candidates.add(candidate(SqlDialect.SQLSERVER, 0.99, "SQL Server routine definition header"));
+        } else if (SimpleStatementSplitter.startsDistinctSqlServerTryCatch(unquotedSyntax)) {
+            candidates.add(candidate(SqlDialect.SQLSERVER, 0.99, "SQL Server TRY/CATCH block header"));
         } else if (sqlServerGo && TSQL_BATCH_ROUTINE.matcher(unquotedSyntax).find()) {
             candidates.add(candidate(SqlDialect.SQLSERVER, 0.98, "SQL Server routine and GO batch delimiter"));
         } else if (relationSyntax.matches("(?s)^\\s*with\\s+xmlnamespaces\\s*\\(.*")
