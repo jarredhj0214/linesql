@@ -46,6 +46,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
     private Map<String, List<ColumnRef>> usingJoinColumns = Collections.emptyMap();
     private final Map<String, List<ColumnRef>> pivotColumnLineage = new LinkedHashMap<>();
     private final Set<String> derivedReferences = new LinkedHashSet<>();
+    private final Set<String> hiddenJoinAliases = new LinkedHashSet<>();
     private final Map<StarRocksParser.QueryContext, StarRocksLineageVisitor> analyzedSubqueries = new IdentityHashMap<>();
     private final Map<StarRocksParser.SetOperationContext, Integer> knownSetOutputPrefixes = new IdentityHashMap<>();
     private final Deque<Set<String>> lambdaParameterScopes = new ArrayDeque<>();
@@ -63,6 +64,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
     private boolean preserveSetExclusionPositions;
     private boolean hasNonConcatenatingProjection;
     private boolean hasRestrictedRelationOutput;
+    private boolean hasLeftOnlyJoinOutput;
     private boolean hasBinaryUsingProjection;
     private ParseContext context;
 
@@ -2013,15 +2015,19 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             joinedKeys = Collections.emptyMap();
         }
         for (StarRocksParser.JoinRelationContext join : ctx.joinRelation()) {
+            StarRocksParser.JoinTypeContext type = join.joinType();
+            boolean oneSided = type != null && (type.SEMI_JOIN() != null || type.ANTI() != null);
+            boolean leftOnly = oneSided && type.RIGHT() == null;
+            LeftJoinOutputScope leftOutput = leftOnly ? new LeftJoinOutputScope() : null;
             int rightStart = visibleRelations.size();
             visit(join.relationPrimary());
             StarRocksParser.JoinCriteriaContext criteria = join.joinCriteria();
-            StarRocksParser.JoinTypeContext type = join.joinType();
-            boolean oneSided = type != null && (type.SEMI_JOIN() != null || type.ANTI() != null);
             if (criteria != null && criteria.identifierList() != null) {
                 hasNonConcatenatingProjection = true;
                 collectJoinColumnUsages(criteria, relationStart);
-                joinedKeys = joinUsingOutput(join, joinedKeys, relationStart, rightStart);
+                if (!leftOnly) {
+                    joinedKeys = joinUsingOutput(join, joinedKeys, relationStart, rightStart);
+                }
             } else {
                 Map<String, List<ColumnRef>> rightKeys = relationUsingKeys(join.relationPrimary());
                 Map<String, List<ColumnRef>> predicateKeys = combineJoinKeys(joinedKeys, rightKeys);
@@ -2035,7 +2041,12 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
                     joinedKeys = predicateKeys;
                 }
             }
-            hasRestrictedRelationOutput |= oneSided;
+            if (leftOutput != null) {
+                leftOutput.restore();
+                hasLeftOnlyJoinOutput = true;
+            } else {
+                hasRestrictedRelationOutput |= oneSided;
+            }
         }
         if (!joinedKeys.isEmpty()) {
             usingKeysByRelation.put(ctx, joinedKeys);
@@ -3295,7 +3306,9 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             if (sourceColumn.qualifier != null) {
                 String qualifierKey = sourceColumn.qualifier.toLowerCase(Locale.ROOT);
                 table = tableAliases.get(qualifierKey);
-                if (table == null && derivedAliases.containsKey(qualifierKey)) {
+                if (table == null && (derivedAliases.containsKey(qualifierKey)
+                        || (hiddenJoinAliases.contains(qualifierKey)
+                            && !hasKnownPhysicalColumn(defaultTable, sourceColumn.qualifier)))) {
                     return null;
                 }
                 if (table == null && defaultTable != null) {
@@ -3313,7 +3326,8 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
                 refs.add(match);
                 continue;
             }
-            if (table == null) {
+            if (table == null || (hasLeftOnlyJoinOutput && sourceColumn.qualifier == null
+                    && missingFromKnownPhysicalSchema(table, sourceColumn.name))) {
                 return null;
             }
             refs.add(new ColumnRef(table, sourceColumn.name));
@@ -3342,6 +3356,16 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
 
     private Set<String> physicalColumnNames(TableRef table) {
         return table == null || context == null ? null : context.getTableColumns().get(relationKey(table));
+    }
+
+    private boolean missingFromKnownPhysicalSchema(TableRef table, String name) {
+        Set<String> schema = physicalColumnNames(table);
+        return schema != null && !schema.isEmpty() && schema.stream().noneMatch(name::equalsIgnoreCase);
+    }
+
+    private boolean hasKnownPhysicalColumn(TableRef table, String name) {
+        Set<String> schema = physicalColumnNames(table);
+        return schema != null && schema.stream().anyMatch(name::equalsIgnoreCase);
     }
 
     private List<ColumnRef> wildcardColumnRefs(String qualifier) {
@@ -3418,7 +3442,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         }
         String qualifier = sourceColumn.qualifier;
         if (qualifier != null && qualifier.startsWith("\0") && !"*".equals(sourceColumn.name)
-                && !tableAliases.containsKey(qualifier)) {
+                && !tableAliases.containsKey(qualifier) && !hiddenJoinAliases.contains(qualifier)) {
             // Keep the existing field dereference fallback when this is not a bound table prefix.
             return new SourceColumn(qualifier.substring(qualifier.lastIndexOf('\0') + 1), sourceColumn.name);
         }
@@ -4929,6 +4953,35 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         @Override
         public int hashCode() {
             return java.util.Objects.hash(resolvedRef, qualifier, name);
+        }
+    }
+
+    private final class LeftJoinOutputScope {
+        private final Map<String, TableRef> tables = new LinkedHashMap<>(tableAliases);
+        private final Map<String, String> aliases = new LinkedHashMap<>(derivedAliases);
+        private final Set<String> references = new LinkedHashSet<>(derivedReferences);
+        private final List<VisibleRelation> relations = new ArrayList<>(visibleRelations);
+        private final Map<String, List<ColumnRef>> pivotColumns = new LinkedHashMap<>(pivotColumnLineage);
+        private final int relationCount = visibleRelationCount;
+        private final boolean nonConcatenating = hasNonConcatenatingProjection;
+        private final boolean restricted = hasRestrictedRelationOutput;
+
+        private void restore() {
+            tableAliases.keySet().stream().filter(name -> !tables.containsKey(name)).forEach(hiddenJoinAliases::add);
+            derivedAliases.keySet().stream().filter(name -> !aliases.containsKey(name)).forEach(hiddenJoinAliases::add);
+            tableAliases.clear();
+            tableAliases.putAll(tables);
+            derivedAliases.clear();
+            derivedAliases.putAll(aliases);
+            derivedReferences.clear();
+            derivedReferences.addAll(references);
+            visibleRelations.clear();
+            visibleRelations.addAll(relations);
+            pivotColumnLineage.clear();
+            pivotColumnLineage.putAll(pivotColumns);
+            visibleRelationCount = relationCount;
+            hasNonConcatenatingProjection = nonConcatenating;
+            hasRestrictedRelationOutput = restricted;
         }
     }
 
