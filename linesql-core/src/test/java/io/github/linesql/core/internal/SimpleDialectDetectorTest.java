@@ -380,6 +380,25 @@ public class SimpleDialectDetectorTest {
     }
 
     @Test
+    public void recognizesMysqlStorageAndPartitionOptionsOnlyAtTableLevel() {
+        assertFirst(SqlDialect.MYSQL,
+                "CREATE TABLE app.sales (id DECIMAL(18,2), note varchar(40)) ENGINE = InnoDB");
+        assertFirst(SqlDialect.MYSQL,
+                "CREATE TEMPORARY TABLE app.sales (id INT) ENGINE MyISAM DEFAULT CHARSET=utf8");
+        assertFirst(SqlDialect.MYSQL,
+                "CREATE TABLE app.sales (id INT) PARTITION BY LINEAR KEY ALGORITHM=2 (id) PARTITIONS 8");
+        assertFirst(SqlDialect.MYSQL,
+                "CREATE TABLE app.sales (id INT) PARTITION BY KEY (id) PARTITIONS 8");
+        assertFalse(detector.detect("CREATE TABLE app.sales (id INT) AS SELECT engine = innodb FROM app.source")
+                .contains(SqlDialect.MYSQL));
+        assertFalse(detector.detect("CREATE TABLE app.sales (id STRING COMMENT 'ENGINE = InnoDB') USING parquet")
+                .contains(SqlDialect.MYSQL));
+        assertFalse(detector.detect("CREATE TABLE app.sales AS SELECT ROW_NUMBER() OVER (PARTITION BY key(id)) "
+                + "FROM app.source").contains(SqlDialect.MYSQL));
+        assertFalse(detector.detect("CREATE TABLE app.sales (id INT) ENGINE=OLAP").contains(SqlDialect.MYSQL));
+    }
+
+    @Test
     public void recognizesMysqlInsertModifiersAndAlternativeValueForms() {
         assertFirst(SqlDialect.MYSQL, "INSERT IGNORE INTO app.orders (id) SELECT id FROM app.staging");
         assertFirst(SqlDialect.MYSQL, "INSERT INTO `app`.`orders` SET `id` = 1");

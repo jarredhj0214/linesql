@@ -476,6 +476,13 @@ public class SimpleDialectDetector implements DialectDetector {
     private static final String SQL_IDENTIFIER =
             "(?:[a-z_][\\w$]*|" + BACKTICK_IDENTIFIER + "|" + DOUBLE_QUOTED_IDENTIFIER + ")";
 
+    private static final Pattern CREATE_TABLE_PREFIX = Pattern.compile("^\\s*create\\s+(?:temporary\\s+)?table\\b");
+    private static final Pattern MYSQL_TABLE_OPTION_TOKEN = Pattern.compile(
+            "(?<option>\\bengine\\b\\s*=?\\s*(?:innodb|myisam)\\b"
+                    + "|\\bpartition\\s+by\\s+(?:linear\\s+(?:hash|key)|key)\\b"
+                    + "(?=\\s*(?:algorithm\\s*=\\s*[12]\\s*)?\\())"
+                    + "|\\bselect\\b|[();]");
+
     private static final String MYSQL_INSERT_TARGET = "^\\s*insert\\s+(?:into\\s+)?" + SQL_IDENTIFIER
             + "(?:\\s*\\.\\s*" + SQL_IDENTIFIER + ")?";
     private static final Pattern MYSQL_SCHEDULED_EVENT = Pattern.compile(
@@ -874,6 +881,7 @@ public class SimpleDialectDetector implements DialectDetector {
                 || normalized.matches("(?s).*\\binto\\s+(out|dump)file\\b.*")
                 || (!sparkJsonTableSignal && !oracleJsonTableType && JSON_TABLE_CALL.matcher(unquotedSyntax).find())
                 || MYSQL_DUPLICATE_KEY_UPDATE.matcher(unquotedSyntax).find()
+                || hasMysqlCreateTableOptions(unquotedSyntax)
                 || MYSQL_INSERT_FORMS.matcher(relationSyntax).find()
                 || MYSQL_SCHEDULED_EVENT.matcher(relationSyntax).find()
                 || (unquotedSyntax.contains("->") && containsSignatureOutsideQuotes(MYSQL_JSON_ARROW_OR_QUOTE, normalized))
@@ -1533,6 +1541,26 @@ public class SimpleDialectDetector implements DialectDetector {
                     return true;
                 }
                 asofDepth = -1;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasMysqlCreateTableOptions(String sql) {
+        Matcher create = CREATE_TABLE_PREFIX.matcher(sql);
+        if (!create.find()) {
+            return false;
+        }
+        Matcher tokens = MYSQL_TABLE_OPTION_TOKEN.matcher(sql).region(create.end(), sql.length());
+        int depth = 0;
+        while (tokens.find()) {
+            String token = tokens.group();
+            if ("(".equals(token)) {
+                depth++;
+            } else if (")".equals(token)) {
+                depth--;
+            } else if (depth == 0) {
+                return tokens.group("option") != null;
             }
         }
         return false;
