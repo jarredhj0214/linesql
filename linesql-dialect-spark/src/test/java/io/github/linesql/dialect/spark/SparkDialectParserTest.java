@@ -29,6 +29,48 @@ import static org.junit.Assert.assertTrue;
 
 public class SparkDialectParserTest {
     @Test
+    public void resolvesUnqualifiedStructPathsThroughJoinsWithKnownDerivedOutputs() {
+        String cte = "WITH hints AS (SELECT 1 AS marker) ";
+        String projection = "SELECT named_struct('code', payload.details.code, 'label', "
+                + "attrs.label) AS info FROM app.events e LEFT JOIN hints h ON e.id = h.marker";
+        LineageResult result = LineSql.parse(cte + projection, SqlDialect.SPARK);
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertEquals(Arrays.asList("app.events.payload.details.code", "app.events.attrs.label"),
+                result.getColumnLineage().get(0).getSources().stream()
+                        .map(SparkDialectParserTest::columnName).collect(Collectors.toList()));
+
+        LineageResult wildcard = LineSql.parse(
+                "WITH hints AS (SELECT * FROM app.hints) " + projection, SqlDialect.SPARK);
+        assertTrue(wildcard.getDiagnostics().stream()
+                .anyMatch(diagnostic -> "COLUMN_LINEAGE_PARTIAL".equals(diagnostic.getCode())));
+    }
+
+    @Test
+    public void usesSchemaToDisambiguateUnqualifiedStructRootsInPhysicalJoins() {
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("app.events", new HashSet<>(Arrays.asList("id", "payload")));
+        context.getTableColumns().put("app.other", Collections.singleton("id"));
+        String join = " FROM app.events e JOIN app.other o ON e.id = o.id";
+        String sql = "SELECT payload.code AS code" + join;
+
+        LineageResult resolved = LineSql.parse(sql, SqlDialect.SPARK, context);
+        assertTrue(resolved.getDiagnostics().toString(), resolved.getDiagnostics().isEmpty());
+        assertEquals("app.events.payload.code",
+                columnName(resolved.getColumnLineage().get(0).getSources().get(0)));
+
+        context.getTableColumns().put("app.other", new HashSet<>(Arrays.asList("id", "payload")));
+        LineageResult ambiguous = LineSql.parse(sql, SqlDialect.SPARK, context);
+        assertEquals(ColumnSourceStatus.UNRESOLVED, ambiguous.getUnresolvedColumns().get(0).getSourceStatus());
+
+        LineageResult missing = LineSql.parse("SELECT absent.code AS code" + join, SqlDialect.SPARK, context);
+        assertEquals(ColumnSourceStatus.UNRESOLVED, missing.getUnresolvedColumns().get(0).getSourceStatus());
+
+        LineageResult qualified = LineSql.parse("SELECT o.payload.code AS code" + join, SqlDialect.SPARK, context);
+        assertEquals("app.other.payload.code",
+                columnName(qualified.getColumnLineage().get(0).getSources().get(0)));
+    }
+
+    @Test
     public void deduplicatesPhysicalSourcesThroughNestedProjections() {
         String ctes = "WITH base AS (SELECT amount AS first_value, amount AS second_value FROM app.events), "
                 + "repeated AS (SELECT first_value + second_value AS x, first_value - second_value AS y FROM base), "
