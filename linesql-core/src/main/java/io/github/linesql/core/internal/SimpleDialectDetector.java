@@ -579,6 +579,18 @@ public class SimpleDialectDetector implements DialectDetector {
             "^\\s*show\\s+create\\s+view\\s+" + SQL_IDENTIFIER
                     + "(?:\\s*\\.\\s*" + SQL_IDENTIFIER + ")?\\s*;?\\s*$", Pattern.CASE_INSENSITIVE);
     private static final String ORACLE_RELATION_IDENTIFIER = "(?:" + ORACLE_NAME + "|" + DOUBLE_QUOTED_IDENTIFIER + ")";
+    private static final String ORACLE_QUALIFIED_RELATION = ORACLE_RELATION_IDENTIFIER
+            + "(?:\\s*\\.\\s*" + ORACLE_RELATION_IDENTIFIER + ")?";
+    private static final Pattern ORACLE_VIEW_DDL_OPTIONS = Pattern.compile(
+            "^\\s*(?:create\\s+(?:or\\s+replace\\s+)?(?:(?:no\\s+)?force\\s+)?view\\s+"
+                    + ORACLE_QUALIFIED_RELATION + "(?:\\s*\\(\\s*" + ORACLE_RELATION_IDENTIFIER
+                    + "(?:\\s*,\\s*" + ORACLE_RELATION_IDENTIFIER + ")*\\s*\\))?"
+                    + "\\s+bequeath\\s+(?:definer|current_user)\\s+as\\b"
+                    + "|create\\s+materialized\\s+view\\s+" + ORACLE_QUALIFIED_RELATION
+                    + "\\s+(?:(?:build\\s+(?:immediate|deferred)\\s+)?refresh\\s+(?:fast|complete|force)"
+                    + "|on\\s+prebuilt\\s+table)\\b"
+                    + "|drop\\s+materialized\\s+view\\s+(?:if\\s+exists\\s+)?"
+                    + ORACLE_QUALIFIED_RELATION + "\\s+preserve\\s+table\\b)");
     private static final Pattern ORACLE_RELATION_OPTION_OR_QUOTE = Pattern.compile(
             "(\\b(?:from|join)\\s+" + ORACLE_RELATION_IDENTIFIER
                     + "(?:\\s*\\.\\s*" + ORACLE_RELATION_IDENTIFIER + ")*"
@@ -1394,6 +1406,8 @@ public class SimpleDialectDetector implements DialectDetector {
             candidates.add(candidate(SqlDialect.ORACLE, 0.98, "Oracle alternative-quoted string literal"));
         } else if (ORACLE_MULTI_TABLE_INSERT.matcher(unquotedSyntax).find()) {
             candidates.add(candidate(SqlDialect.ORACLE, 0.99, "Oracle multitable INSERT syntax"));
+        } else if (ORACLE_VIEW_DDL_OPTIONS.matcher(relationSyntax).find()) {
+            candidates.add(candidate(SqlDialect.ORACLE, 0.98, "Oracle view or materialized view options"));
         } else if (ORACLE_PACKAGE_DDL.matcher(unquotedSyntax).find()) {
             candidates.add(candidate(SqlDialect.ORACLE, 0.99, "Oracle package DDL"));
         } else if (ORACLE_ANONYMOUS_BLOCK_START.matcher(unquotedSyntax).find()

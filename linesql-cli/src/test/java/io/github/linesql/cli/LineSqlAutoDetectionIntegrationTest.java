@@ -3414,6 +3414,33 @@ public class LineSqlAutoDetectionIntegrationTest {
         assertTrue(LineSql.parse("LOCK TABLE app.orders IN EXCLUSIVE MODE").getDialect() != SqlDialect.MYSQL);
     }
 
+    @Test
+    public void recognizesOracleViewDdlOptions() {
+        String[] queries = {
+            "CREATE OR REPLACE VIEW app.v BEQUEATH DEFINER AS SELECT id FROM app.t",
+            "CREATE VIEW app.v (key_id) BEQUEATH CURRENT_USER AS SELECT id FROM app.t",
+            "CREATE MATERIALIZED VIEW app.v BUILD DEFERRED REFRESH COMPLETE AS SELECT id FROM app.t",
+            "CREATE MATERIALIZED VIEW app.v REFRESH FORCE ON DEMAND AS SELECT id FROM app.t",
+            "DROP MATERIALIZED VIEW app.v PRESERVE TABLE"
+        };
+        for (String sql : queries) {
+            LineageResult explicit = LineSql.parse(sql, SqlDialect.ORACLE);
+            LineageResult automatic = LineSql.parse(sql);
+            assertEquals(sql, SqlDialect.ORACLE, automatic.getDialect());
+            assertEquals(sql, explicit.getStatementType(), automatic.getStatementType());
+            assertEquals(sql, explicit.getInputTables(), automatic.getInputTables());
+            assertEquals(sql, explicit.getOutputTables(), automatic.getOutputTables());
+            assertTrue(sql, automatic.getDiagnostics().stream()
+                    .noneMatch(diagnostic -> diagnostic.getSeverity().name().equals("ERROR")));
+        }
+        assertDialect(SqlDialect.SPARK, "SELECT 'CREATE VIEW app.v BEQUEATH DEFINER AS SELECT id FROM app.t'");
+        assertDialect(SqlDialect.STARROCKS, "CREATE MATERIALIZED VIEW app.v REFRESH ASYNC AS SELECT id FROM app.t");
+        assertDialect(SqlDialect.STARROCKS,
+                "CREATE MATERIALIZED VIEW app.v BUILD DEFERRED REFRESH MANUAL AS SELECT id FROM app.t");
+        assertDialect(SqlDialect.STARROCKS,
+                "CREATE MATERIALIZED VIEW app.v BUILD IMMEDIATE REFRESH ASYNC AS SELECT id FROM app.t");
+    }
+
     private static void assertDialect(SqlDialect expected, String sql) {
         LineageResult result = LineSql.parse(sql);
 
