@@ -1025,6 +1025,29 @@ public class SparkDialectParserTest {
     }
 
     @Test
+    public void retainsNamesForParenthesizedDirectColumnsAcrossDerivedRelations() {
+        for (String projection : Arrays.asList("(id)", "((o.id))", "(((o.`id`)))")) {
+            String sql = "SELECT stage.id FROM (SELECT DISTINCT " + projection + " FROM sales.orders o) stage "
+                    + "JOIN sales.customers c ON stage.id = c.id";
+            LineageResult result = LineSql.parse(sql, SqlDialect.SPARK);
+            assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+            assertEquals(1, result.getColumnLineage().size());
+            assertEquals("id", result.getColumnLineage().get(0).getTarget().getName());
+            assertEquals("sales.orders.id", columnName(result.getColumnLineage().get(0).getSources().get(0)));
+        }
+
+        LineageResult write = LineSql.parse("WITH stage AS (SELECT DISTINCT ((o.id)) FROM sales.orders o) "
+                + "INSERT INTO mart.summary (order_id) SELECT id FROM stage", SqlDialect.SPARK);
+        assertEquals("mart.summary.order_id", columnName(write.getColumnLineage().get(0).getTarget()));
+        assertEquals("sales.orders.id", columnName(write.getColumnLineage().get(0).getSources().get(0)));
+
+        LineageResult computed = LineSql.parse("SELECT stage.id FROM "
+                + "(SELECT (o.id + 1) FROM sales.orders o) stage", SqlDialect.SPARK);
+        assertTrue(computed.getColumnLineage().isEmpty());
+        assertEquals(ColumnSourceStatus.UNRESOLVED, computed.getUnresolvedColumns().get(0).getSourceStatus());
+    }
+
+    @Test
     public void parsesCacheTableAsSelect() {
         LineageResult result = LineSql.parse(sqlCase("cache_table_as_select"));
 

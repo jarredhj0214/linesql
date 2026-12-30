@@ -4594,7 +4594,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
                 ? sourceColumnsExcludingSubqueries(ctx.expression())
                 : sourceColumns(ctx.expression());
         String inferredColumn = sourceColumns.size() == 1
-                ? inferredSingleSourceTargetColumn(expression, sourceColumns.get(0))
+                ? inferredSingleSourceTargetColumn(ctx.expression(), sourceColumns.get(0))
                 : null;
         if (ctx.identifierList() != null) {
             return null;
@@ -4723,7 +4723,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         String expression = ctx.getText();
         List<SourceColumn> sourceColumns = sourceColumns(ctx);
         String targetColumn = sourceColumns.size() == 1
-                ? inferredSingleSourceTargetColumn(expression, sourceColumns.get(0))
+                ? inferredSingleSourceTargetColumn(ctx, sourceColumns.get(0))
                 : null;
         if (targetColumn == null) {
             return null;
@@ -4731,8 +4731,10 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         return new Projection(sourceColumns, targetColumn, expression, -1);
     }
 
-    private static String inferredSingleSourceTargetColumn(String expression, SourceColumn column) {
-        if (isDirectColumnExpression(expression, column)) {
+    private static String inferredSingleSourceTargetColumn(SqlBaseParser.ExpressionContext tree, SourceColumn column) {
+        String expression = tree.getText();
+        if (isDirectColumnExpression(expression, column)
+                || (expression.startsWith("(") && isParenthesizedColumn(tree, column))) {
             return unqualifiedColumnName(column.name);
         }
         if (isAggregateLikeExpression(expression)) {
@@ -4746,6 +4748,20 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             return null;
         }
         return sourceName;
+    }
+
+    private static boolean isParenthesizedColumn(ParseTree tree, SourceColumn column) {
+        while (!(tree instanceof SqlBaseParser.ColumnReferenceContext
+                || tree instanceof SqlBaseParser.DereferenceContext)) {
+            if (tree instanceof SqlBaseParser.ParenthesizedExpressionContext) {
+                tree = ((SqlBaseParser.ParenthesizedExpressionContext) tree).expression();
+            } else if (tree.getChildCount() == 1) {
+                tree = tree.getChild(0);
+            } else {
+                return false;
+            }
+        }
+        return isDirectColumnExpression(tree.getText(), column);
     }
 
     private static boolean isDirectColumnExpression(String expression, SourceColumn column) {
