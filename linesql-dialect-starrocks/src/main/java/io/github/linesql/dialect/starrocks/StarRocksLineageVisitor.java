@@ -65,7 +65,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
     private boolean hasNonConcatenatingProjection;
     private boolean hasRestrictedRelationOutput;
     private boolean hasOneSidedJoinOutput;
-    private boolean hasBinaryUsingProjection;
+    private StarRocksParser.RelationContext wildcardJoinRelation;
     private ParseContext context;
 
     StarRocksLineageVisitor(LineageResult result) {
@@ -1965,21 +1965,15 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         usingJoinColumns = relations.size() == 1
                 ? usingKeysByRelation.getOrDefault(relations.get(0), Collections.emptyMap())
                 : Collections.emptyMap();
-        hasBinaryUsingProjection = relations.size() == 1 && visibleRelations.size() == 2
-                && isBinaryUsingProjection(relations.get(0));
+        wildcardJoinRelation = relations.size() == 1 ? relations.get(0) : null;
         return null;
     }
 
-    private boolean isBinaryUsingProjection(StarRocksParser.RelationContext relation) {
-        if (!relation.pivotClause().isEmpty() || relation.joinRelation().size() != 1) {
-            return false;
-        }
-        StarRocksParser.JoinRelationContext join = relation.joinRelation(0);
+    private static boolean isUsingProjectionJoin(StarRocksParser.JoinRelationContext join) {
         StarRocksParser.JoinTypeContext type = join.joinType();
         return join.joinCriteria() != null && join.joinCriteria().identifierList() != null
                 && (type == null || (type.SEMI_JOIN() == null && type.ANTI() == null
-                        && type.CROSS() == null && type.ASOF() == null))
-                && usingJoinColumns.size() == identifierNames(join.joinCriteria().identifierList()).size();
+                        && type.CROSS() == null && type.ASOF() == null));
     }
 
     private void addJoinPredicateUsages(ParseTree predicate, Map<String, List<ColumnRef>> joinKeys) {
@@ -3128,8 +3122,11 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         if (derivedName != null) {
             return derivedWildcardColumns(derivedName);
         }
-        if (wildcard.qualifier == null && hasBinaryUsingProjection) {
-            return usingJoinWildcardColumns();
+        if (wildcard.qualifier == null && wildcardJoinRelation != null) {
+            List<ColumnLineage> joined = usingJoinWildcardColumns(wildcardJoinRelation);
+            if (joined != null) {
+                return joined;
+            }
         }
         if (!preserveDerivedPositions && projection.excludedColumns.isEmpty()) {
             return null;
@@ -3157,25 +3154,52 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         return combined;
     }
 
-    private List<ColumnLineage> usingJoinWildcardColumns() {
-        List<ColumnLineage> left = relationWildcardColumns(visibleRelations.get(0));
-        List<ColumnLineage> right = relationWildcardColumns(visibleRelations.get(1));
+    private List<ColumnLineage> usingJoinWildcardColumns(StarRocksParser.RelationContext relation) {
+        List<StarRocksParser.JoinRelationContext> joins = relation.joinRelation();
+        if (joins.isEmpty() || !relation.pivotClause().isEmpty() || visibleRelations.size() != joins.size() + 1
+                || !joins.stream().allMatch(StarRocksLineageVisitor::isUsingProjectionJoin)) {
+            return null;
+        }
+        List<ColumnLineage> output = relationWildcardColumns(visibleRelations.get(0));
+        for (int index = 0; index < joins.size(); index++) {
+            List<ColumnLineage> right = relationWildcardColumns(visibleRelations.get(index + 1));
+            output = mergeUsingWildcardColumns(output, right, joins.get(index));
+            if (output == null) {
+                return null;
+            }
+        }
+        return output;
+    }
+
+    private List<ColumnLineage> mergeUsingWildcardColumns(List<ColumnLineage> left, List<ColumnLineage> right,
+                                                         StarRocksParser.JoinRelationContext join) {
         if (left == null || right == null || left.stream().anyMatch(column -> "*".equals(column.getTarget().getName()))
                 || right.stream().anyMatch(column -> "*".equals(column.getTarget().getName()))) {
             return null;
         }
+        StarRocksParser.JoinTypeContext type = join.joinType();
+        boolean fullJoin = type != null && type.FULL() != null;
+        boolean rightJoin = type != null && type.RIGHT() != null;
         List<ColumnLineage> output = new ArrayList<>();
-        for (Map.Entry<String, List<ColumnRef>> key : usingJoinColumns.entrySet()) {
-            String name = key.getKey();
-            if (countWildcardColumns(left, name) != 1 || countWildcardColumns(right, name) != 1
-                    || ColumnSources.isIncomplete(key.getValue())) {
+        Set<String> keys = new LinkedHashSet<>();
+        for (String name : identifierNames(join.joinCriteria().identifierList())) {
+            ColumnLineage leftKey = uniqueWildcardColumn(left, name);
+            ColumnLineage rightKey = uniqueWildcardColumn(right, name);
+            String key = name.toLowerCase(Locale.ROOT);
+            if (leftKey == null || rightKey == null || !keys.add(key)) {
                 return null;
             }
-            output.add(LineageModelUtils.columnLineage(null, name, key.getValue(), null));
+            List<ColumnRef> sources = fullJoin
+                    ? LineageModelUtils.mergeColumnRefs(leftKey.getSources(), rightKey.getSources())
+                    : (rightJoin ? rightKey.getSources() : leftKey.getSources());
+            if (ColumnSources.isIncomplete(sources)) {
+                return null;
+            }
+            output.add(LineageModelUtils.columnLineage(null, key, sources, null));
         }
         for (List<ColumnLineage> input : Arrays.asList(left, right)) {
             for (ColumnLineage column : input) {
-                if (!usingJoinColumns.containsKey(column.getTarget().getName().toLowerCase(Locale.ROOT))) {
+                if (!keys.contains(column.getTarget().getName().toLowerCase(Locale.ROOT))) {
                     output.add(column);
                 }
             }
@@ -3183,8 +3207,17 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         return output;
     }
 
-    private static long countWildcardColumns(List<ColumnLineage> columns, String name) {
-        return columns.stream().filter(column -> name.equalsIgnoreCase(column.getTarget().getName())).count();
+    private static ColumnLineage uniqueWildcardColumn(List<ColumnLineage> columns, String name) {
+        ColumnLineage match = null;
+        for (ColumnLineage column : columns) {
+            if (name.equalsIgnoreCase(column.getTarget().getName())) {
+                if (match != null) {
+                    return null;
+                }
+                match = column;
+            }
+        }
+        return match;
     }
 
     private List<ColumnLineage> relationWildcardColumns(VisibleRelation relation) {

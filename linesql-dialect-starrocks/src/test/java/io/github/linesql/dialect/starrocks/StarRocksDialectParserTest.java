@@ -155,6 +155,35 @@ public class StarRocksDialectParserTest {
     }
 
     @Test
+    public void mapsChainedUsingWildcardPositionsBeforeApplyingExclusions() {
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("app.orders",
+                new LinkedHashSet<>(Arrays.asList("status", "id", "region_id", "obsolete")));
+        context.getTableColumns().put("app.tags", new LinkedHashSet<>(Arrays.asList("status", "id", "obsolete")));
+        context.getTableColumns().put("app.regions",
+                new LinkedHashSet<>(Arrays.asList("status", "region_id", "obsolete")));
+
+        String template = "WITH q (region_key, order_key, order_status, tag_status, region_status) AS "
+                + "(SELECT * EXCLUDE (obsolete) FROM app.orders o FULL OUTER JOIN app.tags t USING (id) "
+                + "%s JOIN app.regions r USING (region_id)) SELECT * FROM q ORDER BY 5";
+        for (String join : list("LEFT", "RIGHT")) {
+            LineageResult result = LineSql.parse(String.format(template, join), SqlDialect.STARROCKS, context);
+            String regionKey = "LEFT".equals(join) ? "app.orders.region_id" : "app.regions.region_id";
+            assertColumnLineage(list("region_key <- " + regionKey, "order_key <- app.orders.id, app.tags.id",
+                    "order_status <- app.orders.status", "tag_status <- app.tags.status",
+                    "region_status <- app.regions.status"), result);
+            assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+            assertTrue(result.getColumnUsages().stream().anyMatch(usage ->
+                    "ORDER_BY".equals(usage.getType().name())
+                            && "app.regions.status".equals(columnName(usage.getColumn()))));
+        }
+
+        context.getTableColumns().remove("app.regions");
+        LineageResult unknown = LineSql.parse(String.format(template, "LEFT"), SqlDialect.STARROCKS, context);
+        assertTrue(unknown.getDiagnostics().stream().anyMatch(d -> "COLUMN_LINEAGE_PARTIAL".equals(d.getCode())));
+    }
+
+    @Test
     public void retainsTopLevelSetPositionsWhenADerivedWildcardExpands() {
         LineageResult result = LineSql.parse("WITH recent AS (SELECT id, group_id FROM app.recent) "
                 + "SELECT a.*, b.raw_value AS value FROM recent a LEFT JOIN app.history b ON a.id = b.id "
