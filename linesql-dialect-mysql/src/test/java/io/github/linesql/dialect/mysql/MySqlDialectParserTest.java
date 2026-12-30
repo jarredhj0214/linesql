@@ -1,5 +1,8 @@
 package io.github.linesql.dialect.mysql;
 
+import io.github.linesql.core.model.DiagnosticSeverity;
+import io.github.linesql.core.model.TableRef;
+import io.github.linesql.core.model.ColumnUsageType;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.linesql.core.LineSql;
@@ -29,6 +32,34 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 public class MySqlDialectParserTest {
+
+    @Test
+    public void followsMySqlHandlerAliasesUntilClose() {
+        List<LineageResult> results = LineSql.parseScript(
+                "HANDLER app.orders OPEN AS `report.reader`; "
+                        + "HANDLER app.payments OPEN AS `report.reader`; USE reporting; "
+                        + "HANDLER `report.reader` READ FIRST WHERE id > 0; "
+                        + "HANDLER `report.reader` CLOSE; "
+                        + "HANDLER app.orders READ FIRST; HANDLER `report.reader` READ FIRST; "
+                        + "HANDLER app.payments OPEN AS `report.reader`; HANDLER `report.reader` READ FIRST;",
+                SqlDialect.MYSQL);
+        assertEquals(9, results.size());
+        assertEquals(StatementType.CONTROL, results.get(0).getStatementType());
+        assertTrue(results.get(1).getDiagnostics().stream().anyMatch(diagnostic ->
+                diagnostic.getSeverity() == DiagnosticSeverity.ERROR && "MYSQL_HANDLER_ALREADY_OPEN".equals(diagnostic.getCode())));
+        assertEquals(StatementType.SELECT, results.get(3).getStatementType());
+        TableRef source = new TableRef(null, "app", "orders");
+        assertEquals(java.util.Collections.singletonList(source), results.get(3).getInputTables());
+        assertTrue(results.get(3).getColumnUsages().stream().anyMatch(usage ->
+                usage.getType() == ColumnUsageType.WHERE && source.equals(usage.getColumn().getTable())
+                        && "id".equals(usage.getColumn().getName())));
+        assertEquals(java.util.Collections.singletonList(source), results.get(5).getInputTables());
+        assertTrue(results.get(6).getInputTables().isEmpty());
+        assertTrue(results.get(6).getDiagnostics().stream().anyMatch(diagnostic ->
+                diagnostic.getSeverity() == DiagnosticSeverity.ERROR && "MYSQL_HANDLER_CLOSED".equals(diagnostic.getCode())));
+        assertEquals(java.util.Collections.singletonList(new TableRef(null, "app", "payments")),
+                results.get(8).getInputTables());
+    }
 
     @Test
     public void preservesKnownMySqlUsagesInPartiallyResolvedPredicates() {

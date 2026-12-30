@@ -18,6 +18,13 @@ public class ParseContext {
 
     private final Map<SqlDialect, Map<String, String>> catalogDefaultSchemas = new EnumMap<>(SqlDialect.class);
 
+    private final Map<String, TableRef> mySqlOpenHandlers = new LinkedHashMap<>();
+
+    /** MySQL handler bindings for this session. A null value marks a handler closed in the script. */
+    public Map<String, TableRef> getMySqlOpenHandlers() {
+        return mySqlOpenHandlers;
+    }
+
     public String getDefaultCatalog() {
         return defaultCatalog;
     }
