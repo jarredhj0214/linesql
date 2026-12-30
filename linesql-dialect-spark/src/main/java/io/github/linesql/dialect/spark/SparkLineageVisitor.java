@@ -3961,7 +3961,8 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         }
         List<ColumnRef> refs = caseInsensitiveColumnRefs(columns, sourceColumn.name);
         if (refs != null) {
-            return refs;
+            return wildcardExposesColumn(columns, sourceColumn.name)
+                    ? ColumnSources.incomplete(Collections.emptyList()) : refs;
         }
         refs = nestedRootColumnRefs(columns, sourceColumn.name);
         if (refs != null) {
@@ -4017,6 +4018,12 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             matched = refs;
         }
         if (matched != null) {
+            for (VisibleRelation relation : visibleRelations) {
+                Map<String, List<ColumnRef>> columns = derivedColumnLineage.get(relation.derivedName);
+                if (wildcardExposesColumn(columns, sourceColumn.name)) {
+                    return ColumnSources.incomplete(Collections.emptyList());
+                }
+            }
             return matched;
         }
         for (VisibleRelation relation : visibleRelations) {
@@ -4037,6 +4044,29 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             matched = refs;
         }
         return matched;
+    }
+
+    private boolean wildcardExposesColumn(Map<String, List<ColumnRef>> columns, String name) {
+        if (columns == null || !columns.containsKey("*") || context == null || context.getTableColumns().isEmpty()) {
+            return false;
+        }
+        List<ColumnLineage> positions = derivedOutputPositions.get(columns);
+        if (positions == null) {
+            return false;
+        }
+        for (ColumnLineage position : positions) {
+            List<ColumnRef> sources = position.getSources();
+            String expression = position.getExpression();
+            if (!"*".equals(position.getTarget().getName()) || expression == null || !expression.trim().endsWith("*")
+                    || sources.size() != 1 || ColumnSources.isIncomplete(sources)) {
+                continue;
+            }
+            TableRef table = sources.get(0).getTable();
+            if (hasTableSchema(table) && tableHasColumn(table, name)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private boolean hasVisibleBaseTable() {
