@@ -29,6 +29,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 class PostgreSqlLineageVisitor extends PostgreSqlParserBaseVisitor<Void> {
     private static final String EXCLUDED_RELATION = "$on_conflict_excluded";
@@ -543,7 +544,7 @@ class PostgreSqlLineageVisitor extends PostgreSqlParserBaseVisitor<Void> {
             }
             if (notMatched != null && notMatched.INSERT() != null) {
                 hasNewRow = true;
-                if (notMatched.expressionList() != null) {
+                if (notMatched.mergeInsertValues() != null) {
                     lineages.addAll(readMergeInsertValues(notMatched, target));
                 }
             }
@@ -4051,29 +4052,24 @@ class PostgreSqlLineageVisitor extends PostgreSqlParserBaseVisitor<Void> {
 
     private List<ColumnLineage> readMergeInsertValues(PostgreSqlParser.MergeNotMatchedActionContext ctx,
                                                       TableRef target) {
+        List<PostgreSqlParser.MergeInsertValueContext> values = ctx.mergeInsertValues().mergeInsertValue();
+        if (values.stream().anyMatch(value -> value.STAR() != null)) {
+            return readMergeExpandedInsertValues(ctx, target, values);
+        }
         List<ColumnLineage> lineages = new ArrayList<>();
-        if (ctx.expressionList() == null) {
-            return lineages;
-        }
-        List<PostgreSqlParser.ExpressionContext> expressions = ctx.expressionList().expression();
+        List<PostgreSqlParser.ExpressionContext> expressions = values.stream()
+                .map(PostgreSqlParser.MergeInsertValueContext::expression).collect(Collectors.toList());
         boolean implicitColumns = ctx.identifierList() == null;
-        List<String> targetColumns;
-        if (implicitColumns) {
-            Set<String> schema = context == null ? null : context.getTableColumns().get(catalogTableKey(target));
-            boolean orderedValues = schema instanceof LinkedHashSet && schema.size() >= expressions.size();
-            targetColumns = orderedValues ? new ArrayList<>(schema) : Collections.emptyList();
-        } else {
-            targetColumns = identifierNames(ctx.identifierList());
-        }
+        List<String> targetColumns = mergeInsertTargetColumns(ctx, target, expressions.size());
         if (targetColumns.isEmpty()) {
             // RETURNING propagation requires named write columns.
-            if (returningSourcesForCte || containsSubquery(ctx.expressionList())) {
+            if (returningSourcesForCte || containsSubquery(ctx.mergeInsertValues())) {
                 return lineages;
             }
-            List<ColumnRef> sources = columnRefs(sourceColumns(ctx.expressionList()));
+            List<ColumnRef> sources = columnRefs(sourceColumns(ctx.mergeInsertValues()));
             if (sources != null) {
                 lineages.add(LineageModelUtils.columnLineage(target, "*",
-                        LineageModelUtils.mergeColumnRefs(Collections.emptyList(), sources), ctx.expressionList().getText()));
+                        LineageModelUtils.mergeColumnRefs(Collections.emptyList(), sources), ctx.mergeInsertValues().getText()));
             }
             return lineages;
         }
@@ -4089,6 +4085,85 @@ class PostgreSqlLineageVisitor extends PostgreSqlParserBaseVisitor<Void> {
                     sources == null ? Collections.emptyList() : sources, expression.getText()));
         }
         return lineages;
+    }
+
+    private List<String> mergeInsertTargetColumns(PostgreSqlParser.MergeNotMatchedActionContext ctx,
+                                                   TableRef target, int valueCount) {
+        if (ctx.identifierList() != null) {
+            return identifierNames(ctx.identifierList());
+        }
+        Set<String> schema = context == null ? null : context.getTableColumns().get(catalogTableKey(target));
+        return schema instanceof LinkedHashSet && schema.size() >= valueCount
+                ? new ArrayList<>(schema) : Collections.emptyList();
+    }
+
+    private List<ColumnLineage> readMergeExpandedInsertValues(PostgreSqlParser.MergeNotMatchedActionContext ctx,
+                                                              TableRef target,
+                                                              List<PostgreSqlParser.MergeInsertValueContext> values) {
+        List<ColumnLineage> positions = new ArrayList<>();
+        List<ColumnRef> symbolicSources = new ArrayList<>();
+        boolean knownWidth = true;
+        for (PostgreSqlParser.MergeInsertValueContext value : values) {
+            if (value.expression() != null) {
+                PostgreSqlParser.ExpressionContext expression = value.expression();
+                if (containsSubquery(expression)) {
+                    return Collections.emptyList();
+                }
+                positions.add(LineageModelUtils.columnLineage(null, expression.getText(),
+                        projectionSources(sourceColumns(expression), expression), expression.getText()));
+                continue;
+            }
+            List<ColumnLineage> expanded = mergeStarValues(starQualifier(value.qualifiedName()), value.getText(), symbolicSources);
+            if (expanded == null) {
+                knownWidth = false;
+            } else {
+                positions.addAll(expanded);
+            }
+        }
+        List<String> targetColumns = mergeInsertTargetColumns(ctx, target, positions.size());
+        if (knownWidth && !targetColumns.isEmpty() && (ctx.identifierList() == null
+                || positions.size() == targetColumns.size())) {
+            return LineageModelUtils.retargetColumnLineage(positions, target, targetColumns);
+        }
+        if (returningSourcesForCte) {
+            return Collections.emptyList();
+        }
+        for (ColumnLineage position : positions) {
+            symbolicSources.addAll(position.getSources());
+        }
+        return Collections.singletonList(LineageModelUtils.columnLineage(target, "*",
+                ColumnSources.incomplete(LineageModelUtils.mergeColumnRefs(Collections.emptyList(), symbolicSources)),
+                ctx.mergeInsertValues().getText()));
+    }
+
+    private List<ColumnLineage> mergeStarValues(String qualifier, String expression, List<ColumnRef> symbolicSources) {
+        String derived = derivedAliases.get(qualifier);
+        if (derived != null) {
+            if (!knownColumnRelations.contains(derived)) {
+                symbolicSources.addAll(derivedWildcardSources(derived));
+                return null;
+            }
+            List<ColumnLineage> fields = new ArrayList<>();
+            derivedColumnLineage.get(derived).forEach((name, sources) ->
+                    fields.add(LineageModelUtils.columnLineage(null, name, sources, expression)));
+            return fields;
+        }
+
+        TableRef source = tableForQualifier(qualifier);
+        if (source == null || visibleRelations.stream().noneMatch(relation -> relation.table == source)) {
+            return null;
+        }
+        Set<String> schema = context == null ? null : context.getTableColumns().get(catalogTableKey(source));
+        if (!(schema instanceof LinkedHashSet) || schema.isEmpty()) {
+            symbolicSources.add(new ColumnRef(source, "*"));
+            return null;
+        }
+        List<ColumnLineage> fields = new ArrayList<>();
+        for (String name : schema) {
+            fields.add(LineageModelUtils.columnLineage(null, name,
+                    ColumnSources.complete(Collections.singletonList(new ColumnRef(source, name))), expression));
+        }
+        return fields;
     }
 
     private List<ColumnLineage> readInsertValues(List<PostgreSqlParser.ValuesClauseContext> valueRows,
