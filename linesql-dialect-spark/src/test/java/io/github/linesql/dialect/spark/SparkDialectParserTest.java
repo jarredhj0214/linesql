@@ -10,6 +10,7 @@ import io.github.linesql.core.model.ColumnUsageType;
 import io.github.linesql.core.model.LineageResult;
 import io.github.linesql.core.model.ParseContext;
 import io.github.linesql.core.model.ParseOptions;
+import io.github.linesql.core.model.ParsedSql;
 import io.github.linesql.core.model.SqlDialect;
 import io.github.linesql.core.model.StatementType;
 import org.antlr.v4.runtime.CharStreams;
@@ -35,6 +36,15 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public class SparkDialectParserTest {
+    @Test
+    public void parsesBothTemplatePlaceholderStylesWithoutChangingTheOriginalSql() {
+        String sql = "SELECT ${custom_value}, {{other_value}} FROM sales.orders";
+        SparkDialectParser spark = new SparkDialectParser();
+        ParsedSql parsed = spark.parseSyntax(sql, ParseOptions.defaults());
+        assertTrue(parsed.getDiagnostics().toString(), parsed.isSuccess());
+        assertEquals(sql, parsed.getSql());
+    }
+
     @Test
     public void foldsLexerLookaheadByUnicodeCodePointAndPreservesSourceText() {
         int supplementaryLowercase = 0x10428;

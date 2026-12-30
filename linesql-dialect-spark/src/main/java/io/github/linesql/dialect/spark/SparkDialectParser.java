@@ -35,6 +35,8 @@ public class SparkDialectParser implements SplitDialectParser {
     private static final String VARIABLE_NAME_PART = "(?:[a-zA-Z_][\\w$]*|`(?:``|[^`])+`)";
     private static final Pattern SESSION_VARIABLE_NAME = Pattern.compile(
             VARIABLE_NAME_PART + "(?:\\." + VARIABLE_NAME_PART + "){0,2}");
+    private static final Pattern DOLLAR_PLACEHOLDER = Pattern.compile("\\$\\{[^}]+}");
+    private static final Pattern DOUBLE_BRACE_PLACEHOLDER = Pattern.compile("\\{\\{[^}]+}}");
 
     @Override
     public SqlDialect dialect() {
@@ -289,9 +291,13 @@ public class SparkDialectParser implements SplitDialectParser {
     }
 
     private static String normalizePlaceholders(String sql) {
-        return sql
-                .replaceAll("\\$\\{[^}]+}", "__linesql_placeholder")
-                .replaceAll("\\{\\{[^}]+}}", "__linesql_placeholder");
+        if (sql.contains("${")) {
+            sql = DOLLAR_PLACEHOLDER.matcher(sql).replaceAll("__linesql_placeholder");
+        }
+        if (sql.contains("{{")) {
+            sql = DOUBLE_BRACE_PLACEHOLDER.matcher(sql).replaceAll("__linesql_placeholder");
+        }
+        return sql;
     }
 
     private static final class PartialSyntax extends ParsedSql {
