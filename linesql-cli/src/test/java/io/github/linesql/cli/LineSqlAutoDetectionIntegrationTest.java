@@ -824,6 +824,30 @@ public class LineSqlAutoDetectionIntegrationTest {
     }
 
     @Test
+    public void keepsOracleAnonymousBlocksWithDistinctProceduralSyntaxIntact() {
+        String declare = "DECLARE threshold NUMBER := 1; BEGIN "
+                + "INSERT INTO mart.audit SELECT id FROM ods.orders WHERE score > threshold; END;";
+        for (String sql : java.util.Arrays.asList(declare,
+                "BEGIN NULL; END;",
+                "BEGIN DBMS_STATS.GATHER_TABLE_STATS(ownname => 'MART', tabname => 'USERS'); END;",
+                "BEGIN RAISE; EXCEPTION WHEN OTHERS THEN NULL; END;",
+                "BEGIN FOR item IN (SELECT id FROM ods.orders) LOOP NULL; END LOOP; END;",
+                "BEGIN EXECUTE IMMEDIATE 'DELETE FROM mart.audit'; END;")) {
+            List<LineageResult> results = LineSql.parseScript(sql);
+            assertEquals(sql, 1, results.size());
+            assertEquals(sql, SqlDialect.ORACLE, results.get(0).getDialect());
+            assertFalse(sql, results.get(0).getDiagnostics().stream()
+                    .anyMatch(diagnostic -> diagnostic.getSeverity() == DiagnosticSeverity.ERROR));
+        }
+        LineageResult block = LineSql.parseScript(declare).get(0);
+        assertEquals(Collections.singletonList(new TableRef(null, "ods", "orders")), block.getInputTables());
+        assertEquals(Collections.singletonList(new TableRef(null, "mart", "audit")), block.getOutputTables());
+        assertFalse(LineSql.parse("BEGIN TRANSACTION").getDialect() == SqlDialect.ORACLE);
+        assertFalse(LineSql.parse("BEGIN PRINT 'EXCEPTION WHEN OTHERS'; END;").getDialect() == SqlDialect.ORACLE);
+        assertFalse(LineSql.parse("DECLARE @n int; SET @n = 1;").getDialect() == SqlDialect.ORACLE);
+    }
+
+    @Test
     public void detectsOraclePackagesAndKeepsTheirBodiesTogether() {
         String specification = "CREATE OR REPLACE PACKAGE app.orders_pkg AS PROCEDURE refresh_orders; END orders_pkg;";
         String body = "CREATE OR REPLACE PACKAGE BODY app.orders_pkg AS PROCEDURE refresh_orders IS "

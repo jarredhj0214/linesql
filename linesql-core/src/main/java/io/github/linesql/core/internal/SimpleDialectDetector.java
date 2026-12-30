@@ -334,6 +334,14 @@ public class SimpleDialectDetector implements DialectDetector {
     private static final Pattern POSTGRES_XML_PASSING_OPTION = Pattern.compile(
             "\\bpassing\\s+by\\s+ref\\b|\\bby\\s+(?:ref|value)(?:\\s+columns\\b|\\s*\\))"
                     + "|::\\s*(?:pg_catalog\\s*\\.\\s*)?xml\\b");
+    private static final Pattern ORACLE_ANONYMOUS_BLOCK_START = Pattern.compile(
+            "^\\s*(?:begin\\b|declare\\s+(?!@)[\\p{L}_])");
+    private static final Pattern ORACLE_ANONYMOUS_BLOCK_SYNTAX = Pattern.compile(
+            ":=|\\bexception\\s+when\\b|\\bexecute\\s+immediate\\b"
+                    + "|\\bdbms_(?:output|stats|sql|scheduler)\\s*\\.\\s*[\\w$#]+\\s*\\("
+                    + "|\\bfor\\s+[\\p{L}_][\\w$#]*\\s+in\\s*\\([^;]+\\)\\s+loop\\b"
+                    + "|^\\s*begin\\s+null\\s*;\\s*end\\s*;?\\s*$");
+
     private static final Pattern ORACLE_PACKAGE_DDL = Pattern.compile(
             "^\\s*(?:create(?:\\s+or\\s+replace)?|alter|drop)\\s+package\\b");
 
@@ -1348,6 +1356,10 @@ public class SimpleDialectDetector implements DialectDetector {
             candidates.add(candidate(SqlDialect.ORACLE, 0.99, "Oracle multitable INSERT syntax"));
         } else if (ORACLE_PACKAGE_DDL.matcher(unquotedSyntax).find()) {
             candidates.add(candidate(SqlDialect.ORACLE, 0.99, "Oracle package DDL"));
+        } else if (ORACLE_ANONYMOUS_BLOCK_START.matcher(unquotedSyntax).find()
+                && ORACLE_ANONYMOUS_BLOCK_SYNTAX.matcher(unquotedSyntax).find()
+                && SimpleStatementSplitter.isOracleBlockScript(unquotedSyntax)) {
+            candidates.add(candidate(SqlDialect.ORACLE, 0.98, "Oracle-compatible anonymous PL/SQL block"));
         } else if (unquotedSyntax.contains("partition") && unquotedSyntax.contains("join")
                 && ORACLE_PARTITIONED_JOIN.matcher(
                 QUOTED_IDENTIFIER.matcher(relationSyntax).replaceAll("quoted_identifier")).find()) {
