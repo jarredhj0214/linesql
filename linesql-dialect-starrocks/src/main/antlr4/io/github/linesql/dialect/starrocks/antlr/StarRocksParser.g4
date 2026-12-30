@@ -140,7 +140,7 @@ excludeClause
     ;
 
 fromClause
-    : FROM (DUAL | relationList)
+    : FROM (DUAL | relationList pivotClause*)
     ;
 
 relationList
@@ -148,7 +148,7 @@ relationList
     ;
 
 relation
-    : relationPrimary pivotClause* joinRelation*
+    : relationPrimary (pivotClause+ joinRelation+ | joinRelation*)
     ;
 
 pivotClause
