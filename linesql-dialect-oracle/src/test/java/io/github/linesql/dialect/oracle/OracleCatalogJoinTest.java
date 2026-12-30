@@ -101,6 +101,32 @@ public class OracleCatalogJoinTest {
         assertColumn(result, "tag_code", ColumnSourceStatus.RESOLVED, "tags.CODE");
     }
 
+    @Test
+    public void resolvesMixedJoinColumnsWithOracleIdentifierSemantics() {
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("app.lookup_data", new HashSet<>(Arrays.asList("LOOKUP_ID", "fixed_cost")));
+        String sql = "WITH q AS (SELECT p.amount + absent AS partial_cost, absent AS unknown_cost, 7 AS fixed_cost "
+                + "FROM app.payments p JOIN app.fees f ON p.id = f.id) "
+                + "SELECT partial_cost, unknown_cost, FIXED_COST AS fixed_cost, \"fixed_cost\" AS quoted_cost, lookup_id, missing "
+                + "FROM q CROSS JOIN app.lookup_data m";
+        LineageResult result = parse(sql, context);
+        assertColumn(result, "partial_cost", ColumnSourceStatus.PARTIAL, "payments.amount");
+        assertColumn(result, "unknown_cost", ColumnSourceStatus.UNRESOLVED);
+        assertColumn(result, "fixed_cost", ColumnSourceStatus.SOURCE_FREE);
+        assertColumn(result, "quoted_cost", ColumnSourceStatus.RESOLVED, "lookup_data.fixed_cost");
+        assertColumn(result, "lookup_id", ColumnSourceStatus.RESOLVED, "lookup_data.LOOKUP_ID");
+        assertColumn(result, "missing", ColumnSourceStatus.UNRESOLVED);
+
+        context.getTableColumns().get("app.lookup_data").add("FIXED_COST");
+        assertColumn(parse(sql, context), "fixed_cost", ColumnSourceStatus.UNRESOLVED);
+
+        context.getTableColumns().get("app.lookup_data").add("CASE_COST");
+        LineageResult quoted = parse("WITH q AS (SELECT 7 AS \"Case_Cost\" FROM dual) "
+                + "SELECT \"Case_Cost\" AS quoted_value, case_cost AS bare_value FROM q CROSS JOIN app.lookup_data m", context);
+        assertColumn(quoted, "quoted_value", ColumnSourceStatus.SOURCE_FREE);
+        assertColumn(quoted, "bare_value", ColumnSourceStatus.RESOLVED, "lookup_data.CASE_COST");
+    }
+
     private static ParseContext schemas() {
         ParseContext context = new ParseContext();
         context.getTableColumns().put("app.orders", new HashSet<>(Arrays.asList("ID", "AMOUNT")));
