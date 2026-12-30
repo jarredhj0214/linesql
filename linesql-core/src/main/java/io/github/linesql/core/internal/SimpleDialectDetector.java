@@ -447,6 +447,7 @@ public class SimpleDialectDetector implements DialectDetector {
                     + "|alter\\s+database\\s+" + TSQL_DDL_NAME
                     + "\\s+set\\s+recovery\\s+(?:simple|full|bulk_logged)\\b)");
     private static final String SINGLE_QUOTED_STRING = "'(?:''|\\\\.|[^'\\\\])*+'";
+    private static final Pattern SINGLE_QUOTED = Pattern.compile(SINGLE_QUOTED_STRING);
     private static final String POSTGRES_COPY_IDENTIFIER = "(?:" + POSTGRES_NAME + "|" + DOUBLE_QUOTED_IDENTIFIER + ")";
     private static final String POSTGRES_PARTITION_RELATION = POSTGRES_COPY_IDENTIFIER
             + "(?:\\s*\\.\\s*" + POSTGRES_COPY_IDENTIFIER + ")*";
@@ -911,8 +912,11 @@ public class SimpleDialectDetector implements DialectDetector {
         String rawNormalized = unwrapped.toLowerCase(Locale.ROOT);
         String normalized = stripComments(unwrapped).toLowerCase(Locale.ROOT);
         List<DialectCandidate> candidates = new ArrayList<DialectCandidate>();
-        String relationSyntax = normalized.replaceAll(SINGLE_QUOTED_STRING, " ");
+        String relationSyntax = normalized.indexOf('\'') >= 0
+                ? SINGLE_QUOTED.matcher(normalized).replaceAll(" ") : normalized;
         String unquotedSyntax = QUOTED_IDENTIFIER.matcher(relationSyntax).replaceAll(" ");
+        String identifierPlaceholderSyntax = relationSyntax.equals(unquotedSyntax)
+                ? relationSyntax : QUOTED_IDENTIFIER.matcher(relationSyntax).replaceAll("quoted_identifier");
         boolean sparkJsonTableSignal = hasSparkJsonTableSignal(relationSyntax);
         boolean strongSparkSignal = normalized.contains("${") || normalized.contains("#day#")
                 || hasStrongSparkSignal(relationSyntax);
@@ -924,7 +928,7 @@ public class SimpleDialectDetector implements DialectDetector {
 
         boolean sparkAsofJoin = hasSparkAsofJoin(unquotedSyntax);
         boolean oracleJsonTableType = unquotedSyntax.contains("json_table") && hasTopLevelFunctionClause(
-                QUOTED_IDENTIFIER.matcher(relationSyntax).replaceAll("quoted_identifier"),
+                identifierPlaceholderSyntax,
                 JSON_TABLE_CALL, JSON_TABLE_STRUCTURE, ORACLE_JSON_TABLE_COLUMN_TYPE);
         boolean oracleJsonReturningType = hasTopLevelFunctionClause(
                 unquotedSyntax, JSON_SCALAR_CALL, ORACLE_JSON_RETURNING_STRUCTURE, null);
@@ -1020,8 +1024,7 @@ public class SimpleDialectDetector implements DialectDetector {
             candidates.add(candidate(SqlDialect.POSTGRESQL, 0.98, "PostgreSQL SQL-standard routine body"));
         } else if (POSTGRES_DROP_DOMAIN.matcher(unquotedSyntax).find()) {
             candidates.add(candidate(SqlDialect.POSTGRESQL, 0.95, "PostgreSQL-compatible DROP DOMAIN"));
-        } else if (unquotedSyntax.contains("like") && POSTGRES_TABLE_LIKE_OPTIONS.matcher(
-                QUOTED_IDENTIFIER.matcher(relationSyntax).replaceAll("quoted_identifier")).find()) {
+        } else if (unquotedSyntax.contains("like") && POSTGRES_TABLE_LIKE_OPTIONS.matcher(identifierPlaceholderSyntax).find()) {
             candidates.add(candidate(SqlDialect.POSTGRESQL, 0.98, "PostgreSQL parenthesized table LIKE options"));
         } else if (POSTGRES_KEY_CONSTRAINT.matcher(unquotedSyntax).find()) {
             candidates.add(candidate(SqlDialect.POSTGRESQL, 0.98, "PostgreSQL temporal or null-distinct key constraint"));
@@ -1035,18 +1038,16 @@ public class SimpleDialectDetector implements DialectDetector {
         } else if (SimpleStatementSplitter.containsPostgresClientCommand(sql)) {
             candidates.add(candidate(SqlDialect.POSTGRESQL, 0.99, "PostgreSQL psql client command"));
         } else if (unquotedSyntax.contains("copy") && SimpleStatementSplitter.containsPostgresCopyFromStdin(
-                QUOTED_IDENTIFIER.matcher(relationSyntax).replaceAll("quoted_identifier"))) {
+                identifierPlaceholderSyntax)) {
             candidates.add(candidate(SqlDialect.POSTGRESQL, 0.99, "PostgreSQL COPY FROM STDIN"));
         } else if (POSTGRES_COPY_COMMAND.matcher(normalized).find()) {
             candidates.add(candidate(SqlDialect.POSTGRESQL, 0.98, "PostgreSQL COPY table or query"));
         } else if (POSTGRES_DATA_MODIFYING_CTE.matcher(unquotedSyntax).find()) {
             candidates.add(candidate(SqlDialect.POSTGRESQL, 0.98, "PostgreSQL data-modifying common table expression"));
-        } else if (unquotedSyntax.contains("delete") && POSTGRES_ALIASED_DELETE_USING.matcher(
-                QUOTED_IDENTIFIER.matcher(relationSyntax).replaceAll("quoted_identifier")).find()) {
+        } else if (unquotedSyntax.contains("delete") && POSTGRES_ALIASED_DELETE_USING.matcher(identifierPlaceholderSyntax).find()) {
             candidates.add(candidate(SqlDialect.POSTGRESQL, 0.98, "PostgreSQL DELETE USING with a target alias"));
         } else if ((unquotedSyntax.contains("delete") || unquotedSyntax.contains("update"))
-                && POSTGRES_DML_TARGET.matcher(
-                        QUOTED_IDENTIFIER.matcher(relationSyntax).replaceAll("quoted_identifier")).find()) {
+                && POSTGRES_DML_TARGET.matcher(identifierPlaceholderSyntax).find()) {
             candidates.add(candidate(SqlDialect.POSTGRESQL, 0.98, "PostgreSQL inherited DML target"));
         } else if (POSTGRES_ROW_OVERLAPS.matcher(unquotedSyntax).find()) {
             candidates.add(candidate(SqlDialect.POSTGRESQL, 0.98, "PostgreSQL temporal row OVERLAPS expression"));
@@ -1054,12 +1055,10 @@ public class SimpleDialectDetector implements DialectDetector {
             candidates.add(candidate(SqlDialect.POSTGRESQL, 0.98, "PostgreSQL query row-lock strength"));
         } else if (POSTGRES_PARTITION_MAINTENANCE.matcher(relationSyntax).find()) {
             candidates.add(candidate(SqlDialect.POSTGRESQL, 0.99, "PostgreSQL partition attachment or detachment"));
-        } else if (unquotedSyntax.contains("table") && POSTGRES_TABLE_INHERITANCE.matcher(
-                QUOTED_IDENTIFIER.matcher(relationSyntax).replaceAll("quoted_identifier")).find()) {
+        } else if (unquotedSyntax.contains("table") && POSTGRES_TABLE_INHERITANCE.matcher(identifierPlaceholderSyntax).find()) {
             candidates.add(candidate(SqlDialect.POSTGRESQL, 0.98, "PostgreSQL TABLE inheritance syntax"));
         } else if (unquotedSyntax.contains("join") && unquotedSyntax.contains("using")
-                && POSTGRES_JOIN_USING_ALIAS.matcher(
-                        QUOTED_IDENTIFIER.matcher(relationSyntax).replaceAll("quoted_identifier")).find()) {
+                && POSTGRES_JOIN_USING_ALIAS.matcher(identifierPlaceholderSyntax).find()) {
             candidates.add(candidate(SqlDialect.POSTGRESQL, 0.98, "PostgreSQL alias for JOIN USING columns"));
         } else if ((unquotedSyntax.contains("search") || unquotedSyntax.contains("cycle"))
                 && POSTGRES_RECURSIVE_CTE_OPTIONS.matcher(unquotedSyntax).find()) {
@@ -1098,8 +1097,7 @@ public class SimpleDialectDetector implements DialectDetector {
                         && hasStatementInScript(unwrapped, SqlDialect.POSTGRESQL, POSTGRES_PREPARED_STATEMENT))) {
             candidates.add(candidate(SqlDialect.POSTGRESQL, 0.97, "PostgreSQL prepared statement control"));
         } else if (POSTGRES_DISTINCT_ON.matcher(unquotedSyntax).find()
-                || (unquotedSyntax.contains("materialized") && POSTGRES_CTE_MATERIALIZATION.matcher(
-                        QUOTED_IDENTIFIER.matcher(relationSyntax).replaceAll("quoted_identifier")).find())) {
+                || (unquotedSyntax.contains("materialized") && POSTGRES_CTE_MATERIALIZATION.matcher(identifierPlaceholderSyntax).find())) {
             candidates.add(candidate(SqlDialect.POSTGRESQL, 0.98, "PostgreSQL DISTINCT ON or CTE materialization"));
         } else if (POSTGRES_DATA_MATERIALIZATION.matcher(unquotedSyntax).find()
                 || (POSTGRES_DATA_OPTION_END.matcher(unquotedSyntax).find()
@@ -1282,8 +1280,7 @@ public class SimpleDialectDetector implements DialectDetector {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.99, "StarRocks recursive CTE settings"));
         } else if (unquotedSyntax.contains("array_agg") && unquotedSyntax.contains("interval")
                 && ORDERED_ARRAY_AGG.matcher(unquotedSyntax).find()
-                && MYSQL_STYLE_DATE_INTERVAL.matcher(
-                        QUOTED_IDENTIFIER.matcher(relationSyntax).replaceAll("quoted_identifier")).find()) {
+                && MYSQL_STYLE_DATE_INTERVAL.matcher(identifierPlaceholderSyntax).find()) {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.99,
                     "StarRocks ordered ARRAY_AGG with a MySQL-style date interval expression"));
         } else if (unquotedSyntax.contains("array_join")
@@ -1293,12 +1290,10 @@ public class SimpleDialectDetector implements DialectDetector {
                         AGGREGATE_ORDER_BY_CLAUSE, null)) {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.99, "StarRocks ordered array aggregation with STRING cast and percent-style DATE_FORMAT"));
         } else if (unquotedSyntax.contains("temporary") && unquotedSyntax.contains("partition")
-                && STARROCKS_TEMPORARY_PARTITION.matcher(
-                        QUOTED_IDENTIFIER.matcher(relationSyntax).replaceAll("quoted_identifier")).find()) {
+                && STARROCKS_TEMPORARY_PARTITION.matcher(identifierPlaceholderSyntax).find()) {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.99, "StarRocks temporary partition syntax"));
         } else if (unquotedSyntax.contains("partition")
-                && STARROCKS_RELATION_PARTITION_LIST.matcher(
-                        QUOTED_IDENTIFIER.matcher(relationSyntax).replaceAll("quoted_identifier")).find()) {
+                && STARROCKS_RELATION_PARTITION_LIST.matcher(identifierPlaceholderSyntax).find()) {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.96, "StarRocks relation with multiple named partitions"));
         } else if (STARROCKS_BLACKHOLE_INSERT.matcher(unquotedSyntax).find()
                 || STARROCKS_ASSERT_ROWS.matcher(unquotedSyntax).find()) {
@@ -1339,8 +1334,7 @@ public class SimpleDialectDetector implements DialectDetector {
         } else if (STARROCKS_SCHEMA_MAINTENANCE.matcher(relationSyntax).find()
                 || STARROCKS_UNTYPED_COMPACTION.matcher(normalized).find()
                 || STARROCKS_TABLE_PROPERTIES.matcher(normalized).find()
-                || (unquotedSyntax.contains("properties") && STARROCKS_ROLLUP_COLUMN_CHANGE.matcher(
-                        QUOTED_IDENTIFIER.matcher(relationSyntax).replaceAll("quoted_identifier")).find())) {
+                || (unquotedSyntax.contains("properties") && STARROCKS_ROLLUP_COLUMN_CHANGE.matcher(identifierPlaceholderSyntax).find())) {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.99, "StarRocks schema or storage maintenance syntax"));
         } else if (STARROCKS_TABLE_MAINTENANCE.matcher(relationSyntax).find()
                 || (containsStatementSeparator
@@ -1375,8 +1369,7 @@ public class SimpleDialectDetector implements DialectDetector {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.99, "StarRocks cluster administration syntax"));
         } else if (STARROCKS_PIPE_OR_STORAGE_VOLUME.matcher(unquotedSyntax).find()) {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.99, "StarRocks pipe or storage volume syntax"));
-        } else if ((unquotedSyntax.contains("index") && STARROCKS_NATIVE_INDEX.matcher(
-                QUOTED_IDENTIFIER.matcher(relationSyntax).replaceAll("quoted_identifier")).find())
+        } else if ((unquotedSyntax.contains("index") && STARROCKS_NATIVE_INDEX.matcher(identifierPlaceholderSyntax).find())
                 || (relationSyntax.indexOf('[') >= 0 && STARROCKS_BRACKET_JOIN_HINT.matcher(relationSyntax).find())) {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.99, "StarRocks index or bracketed join hint syntax"));
         } else if (unquotedSyntax.contains("convert_tz")
@@ -1434,8 +1427,7 @@ public class SimpleDialectDetector implements DialectDetector {
                 && SimpleStatementSplitter.isOracleBlockScript(unquotedSyntax)) {
             candidates.add(candidate(SqlDialect.ORACLE, 0.98, "Oracle-compatible anonymous PL/SQL block"));
         } else if (unquotedSyntax.contains("partition") && unquotedSyntax.contains("join")
-                && ORACLE_PARTITIONED_JOIN.matcher(
-                QUOTED_IDENTIFIER.matcher(relationSyntax).replaceAll("quoted_identifier")).find()) {
+                && ORACLE_PARTITIONED_JOIN.matcher(identifierPlaceholderSyntax).find()) {
             candidates.add(candidate(SqlDialect.ORACLE, 0.98, "Oracle partitioned join"));
         } else if ((unquotedSyntax.contains("search") || unquotedSyntax.contains("cycle"))
                 && ORACLE_RECURSIVE_CTE_OPTIONS.matcher(unquotedSyntax).find()) {
@@ -1454,13 +1446,12 @@ public class SimpleDialectDetector implements DialectDetector {
                 || ((SHARED_VECTOR_OPERATOR.matcher(unquotedSyntax).find() || unquotedSyntax.contains("<=>"))
                     && ORACLE_VECTOR_CONSTRUCTOR.matcher(unquotedSyntax).find())) {
             candidates.add(candidate(SqlDialect.ORACLE, 0.99, "Oracle vector search options or constructor"));
-        } else if (unquotedSyntax.contains("domain") && ORACLE_DOMAIN_DDL.matcher(
-                QUOTED_IDENTIFIER.matcher(relationSyntax).replaceAll("quoted_identifier")).find()) {
+        } else if (unquotedSyntax.contains("domain") && ORACLE_DOMAIN_DDL.matcher(identifierPlaceholderSyntax).find()) {
             candidates.add(candidate(SqlDialect.ORACLE, 0.98, "Oracle data use case domain DDL"));
         } else if (ORACLE_RETURNING_TARGET.matcher(unquotedSyntax).find()) {
             candidates.add(candidate(SqlDialect.ORACLE, 0.99, "Oracle RETURNING bind or bulk collection"));
         } else if (relationSyntax.indexOf('@') >= 0 && ORACLE_REMOTE_RELATION
-                .matcher(QUOTED_IDENTIFIER.matcher(relationSyntax).replaceAll("quoted_identifier")).find()) {
+                .matcher(identifierPlaceholderSyntax).find()) {
             candidates.add(candidate(SqlDialect.ORACLE, 0.98, "Oracle database link on a relation"));
         } else if (unquotedSyntax.matches("(?s).*[,\\s]xmltable\\s*\\(.*")) {
             candidates.add(candidate(SqlDialect.ORACLE, 0.97, "XMLTABLE relation syntax"));
@@ -1520,8 +1511,7 @@ public class SimpleDialectDetector implements DialectDetector {
             candidates.add(candidate(SqlDialect.SQLSERVER, 0.97, "SQL Server scoped permission or object transfer"));
         } else if (TSQL_TOP_DML.matcher(relationSyntax).find()) {
             candidates.add(candidate(SqlDialect.SQLSERVER, 0.98, "SQL Server TOP in a write statement"));
-        } else if ((unquotedSyntax.contains("with") && TSQL_TABLE_HINT.matcher(
-                    QUOTED_IDENTIFIER.matcher(relationSyntax).replaceAll("quoted_identifier")).find())
+        } else if ((unquotedSyntax.contains("with") && TSQL_TABLE_HINT.matcher(identifierPlaceholderSyntax).find())
                 || (unquotedSyntax.contains("option") && TSQL_QUERY_OPTION_START.matcher(unquotedSyntax).find()
                     && TSQL_QUERY_HINT.matcher(unquotedSyntax).find())) {
             candidates.add(candidate(SqlDialect.SQLSERVER, 0.98, "SQL Server table or query hint"));
@@ -1534,8 +1524,7 @@ public class SimpleDialectDetector implements DialectDetector {
         } else if (JSON_AGGREGATION.matcher(unquotedSyntax).find()
                 && TSQL_JSON_AGGREGATION_CONTEXT.matcher(relationSyntax).find()) {
             candidates.add(candidate(SqlDialect.SQLSERVER, 0.99, "SQL Server TOP or OPENJSON with JSON aggregation"));
-        } else if (unquotedSyntax.contains("exec") && TSQL_EXEC_ROUTINE.matcher(
-                QUOTED_IDENTIFIER.matcher(relationSyntax).replaceAll("quoted_identifier")).find()) {
+        } else if (unquotedSyntax.contains("exec") && TSQL_EXEC_ROUTINE.matcher(identifierPlaceholderSyntax).find()) {
             candidates.add(candidate(SqlDialect.SQLSERVER, 0.98, "SQL Server procedure execution or INSERT EXEC"));
         } else if ((unquotedSyntax.indexOf('#') >= 0 && TSQL_TEMP_RELATION.matcher(unquotedSyntax).find())
                 || ((unquotedSyntax.contains("index") || unquotedSyntax.contains("dbcc"))
@@ -1559,8 +1548,7 @@ public class SimpleDialectDetector implements DialectDetector {
         } else if (sparkAsofJoin) {
             candidates.add(candidate(SqlDialect.SPARK, 0.99, "Spark ASOF JOIN MATCH_CONDITION syntax"));
         } else if (unquotedSyntax.contains("stack")
-                && SPARK_STACK_WITH_COLUMN_ALIASES.matcher(
-                        QUOTED_IDENTIFIER.matcher(relationSyntax).replaceAll("quoted_identifier")).find()) {
+                && SPARK_STACK_WITH_COLUMN_ALIASES.matcher(identifierPlaceholderSyntax).find()) {
             candidates.add(candidate(SqlDialect.SPARK, 0.99, "Spark STACK with multiple output aliases"));
         } else if (sparkSignal) {
             candidates.add(candidate(
