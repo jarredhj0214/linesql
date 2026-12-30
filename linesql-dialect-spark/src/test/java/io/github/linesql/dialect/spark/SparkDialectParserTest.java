@@ -431,6 +431,27 @@ public class SparkDialectParserTest {
     }
 
     @Test
+    public void honorsSparkTopLevelStarExclusionsAfterDerivedScopes() {
+        String sql = "WITH sanitized AS (SELECT * EXCEPT (email) FROM app.users), "
+                + "wrapped AS (SELECT s.* FROM sanitized s) SELECT w.email, w.id FROM wrapped w";
+        LineageResult result = LineSql.parse(sql, SqlDialect.SPARK);
+        ColumnLineage email = java.util.stream.Stream.concat(result.getColumnLineage().stream(),
+                result.getUnresolvedColumns().stream()).filter(c -> c.getTarget().getName().equals("email"))
+                .findFirst().get();
+        assertEquals(ColumnSourceStatus.UNRESOLVED, email.getSourceStatus());
+        assertTrue(email.getSources().isEmpty());
+        ColumnLineage id = result.getColumnLineage().stream().filter(c -> c.getTarget().getName().equals("id"))
+                .findFirst().get();
+        assertEquals("app.users.id", columnName(id.getSources().get(0)));
+        assertTrue(result.getDiagnostics().stream().anyMatch(d -> d.getCode().equals("COLUMN_LINEAGE_PARTIAL")));
+
+        LineageResult explicit = LineSql.parse("SELECT q.email FROM "
+                + "(SELECT u.* EXCEPT (email), u.email FROM app.users u) q", SqlDialect.SPARK);
+        assertEquals(ColumnSourceStatus.RESOLVED, explicit.getColumnLineage().get(0).getSourceStatus());
+        assertEquals("app.users.email", columnName(explicit.getColumnLineage().get(0).getSources().get(0)));
+    }
+
+    @Test
     public void bindsWildcardToExplicitDerivedAliasesInSchemaOrder() {
         ParseContext context = new ParseContext();
         context.getTableColumns().put("app.orders", new LinkedHashSet<>(Arrays.asList("order_id", "amount")));
