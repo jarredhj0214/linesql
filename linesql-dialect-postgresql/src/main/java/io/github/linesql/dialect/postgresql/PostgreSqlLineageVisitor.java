@@ -4055,7 +4055,17 @@ class PostgreSqlLineageVisitor extends PostgreSqlParserBaseVisitor<Void> {
         if (ctx.expressionList() == null) {
             return lineages;
         }
-        if (ctx.identifierList() == null) {
+        List<PostgreSqlParser.ExpressionContext> expressions = ctx.expressionList().expression();
+        boolean implicitColumns = ctx.identifierList() == null;
+        List<String> targetColumns;
+        if (implicitColumns) {
+            Set<String> schema = context == null ? null : context.getTableColumns().get(catalogTableKey(target));
+            boolean orderedValues = schema instanceof LinkedHashSet && schema.size() >= expressions.size();
+            targetColumns = orderedValues ? new ArrayList<>(schema) : Collections.emptyList();
+        } else {
+            targetColumns = identifierNames(ctx.identifierList());
+        }
+        if (targetColumns.isEmpty()) {
             // RETURNING propagation requires named write columns.
             if (returningSourcesForCte || containsSubquery(ctx.expressionList())) {
                 return lineages;
@@ -4067,23 +4077,16 @@ class PostgreSqlLineageVisitor extends PostgreSqlParserBaseVisitor<Void> {
             }
             return lineages;
         }
-        List<String> targetColumns = identifierNames(ctx.identifierList());
-        List<PostgreSqlParser.ExpressionContext> expressions = ctx.expressionList().expression();
         int count = Math.min(targetColumns.size(), expressions.size());
         for (int i = 0; i < count; i++) {
             PostgreSqlParser.ExpressionContext expression = expressions.get(i);
             if (containsSubquery(expression)) {
                 continue;
             }
-            List<ColumnRef> sources = columnRefs(sourceColumns(expression));
-            if (sources == null) {
-                sources = new ArrayList<>();
-            }
-            ColumnLineage lineage = new ColumnLineage();
-            lineage.setTarget(new ColumnRef(target, targetColumns.get(i)));
-            lineage.setSources(sources);
-            lineage.setExpression(expression.getText());
-            lineages.add(lineage);
+            List<SourceColumn> value = sourceColumns(expression);
+            List<ColumnRef> sources = implicitColumns ? projectionSources(value, expression) : columnRefs(value);
+            lineages.add(LineageModelUtils.columnLineage(target, targetColumns.get(i),
+                    sources == null ? Collections.emptyList() : sources, expression.getText()));
         }
         return lineages;
     }
