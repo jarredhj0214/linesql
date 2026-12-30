@@ -1348,6 +1348,32 @@ public class SparkDialectParserTest {
     }
 
     @Test
+    public void preservesSparkScalarSubquerySourceStatus() {
+        for (String alias : Arrays.asList("", " AS subtotal")) {
+            String sql = "SELECT (SELECT MAX(l.amount + fee)" + alias
+                    + " FROM app.lines l JOIN app.adjustments a ON l.id = a.line_id) AS combined";
+            LineageResult partial = LineSql.parse(sql, SqlDialect.SPARK);
+            ColumnLineage output = partial.getColumnLineage().get(0);
+            assertEquals(ColumnSourceStatus.PARTIAL, output.getSourceStatus());
+            assertEquals("app.lines.amount", columnName(output.getSources().get(0)));
+            assertTrue(partial.getDiagnostics().stream().anyMatch(d -> d.getCode().equals("COLUMN_LINEAGE_PARTIAL")));
+
+            ParseContext context = new ParseContext();
+            context.getTableColumns().put("app.lines", new LinkedHashSet<>(Arrays.asList("id", "amount")));
+            context.getTableColumns().put("app.adjustments", new LinkedHashSet<>(Arrays.asList("line_id", "fee")));
+            LineageResult resolved = LineSql.parse(sql, SqlDialect.SPARK, context);
+            assertEquals(ColumnSourceStatus.RESOLVED, resolved.getColumnLineage().get(0).getSourceStatus());
+            assertEquals(Arrays.asList("app.lines.amount", "app.adjustments.fee"),
+                    resolved.getColumnLineage().get(0).getSources().stream()
+                            .map(SparkDialectParserTest::columnName).collect(Collectors.toList()));
+        }
+
+        LineageResult constant = LineSql.parse("SELECT (SELECT 7) AS scalar", SqlDialect.SPARK);
+        assertEquals(ColumnSourceStatus.SOURCE_FREE, constant.getColumnLineage().get(0).getSourceStatus());
+        assertTrue(constant.getDiagnostics().isEmpty());
+    }
+
+    @Test
     public void doesNotTreatCountStarAsWildcardProjection() {
         LineageResult result = LineSql.parse(
                 "select dt, count(*) as cnt from ods.events group by dt");
