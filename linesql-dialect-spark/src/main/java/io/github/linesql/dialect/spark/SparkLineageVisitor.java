@@ -44,6 +44,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     private final Set<String> derivedReferences = new LinkedHashSet<>();
     private final Map<SqlBaseParser.QueryContext, LineageResult> correlatedQueries = new IdentityHashMap<>();
     private final Map<String, List<SourceColumn>> generatedColumns = new LinkedHashMap<>();
+    private final List<LateralViewOutput> lateralViewOutputs = new ArrayList<>();
     private final Map<String, List<ColumnRef>> pipeAssignedColumns = new LinkedHashMap<>();
     private final Map<String, List<ColumnRef>> qualifiedColumnHints = new LinkedHashMap<>();
     private final List<Projection> projections = new ArrayList<>();
@@ -182,6 +183,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         branch.derivedAliases.putAll(derivedAliases);
         branch.derivedReferences.addAll(derivedReferences);
         branch.generatedColumns.putAll(generatedColumns);
+        branch.lateralViewOutputs.addAll(lateralViewOutputs);
         branch.pipeAssignedColumns.putAll(pipeAssignedColumns);
         branch.qualifiedColumnHints.putAll(qualifiedColumnHints);
         branch.visibleRelations.addAll(visibleRelations);
@@ -2355,6 +2357,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         derivedReferences.clear();
         qualifiedColumnHints.clear();
         generatedColumns.clear();
+        lateralViewOutputs.clear();
         pipeAssignedColumns.clear();
         usingJoinKeys = Collections.emptyMap();
         visibleRelations.clear();
@@ -2484,7 +2487,9 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             List<SourceColumn> outputSources = "stack".equals(functionName)
                     ? stackOutputSources(ctx.expression(), i, ctx.colName.size())
                     : sources;
-            addGeneratedColumn(relationAlias, cleanIdentifier(ctx.colName.get(i).getText()), outputSources);
+            String outputName = cleanIdentifier(ctx.colName.get(i).getText());
+            addGeneratedColumn(relationAlias, outputName, outputSources);
+            lateralViewOutputs.add(new LateralViewOutput(outputName, outputSources));
         }
         refreshColumnLineage();
         return visitChildren(ctx);
@@ -3181,11 +3186,26 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     private void addStarColumnLineage(List<ColumnLineage> columnLineage,
                                       TableRef targetTable,
                                       Projection projection) {
-        List<ColumnLineage> expanded = starColumnLineage(targetTable, projection);
-        if (expanded.isEmpty()) {
+        columnLineage.addAll(starColumnLineage(targetTable, projection));
+        if (projection.starQualifier != null) {
             return;
         }
-        columnLineage.addAll(expanded);
+        // LATERAL VIEW appends its outputs after the input columns, including across derived queries.
+        for (LateralViewOutput output : lateralViewOutputs) {
+            if (projection.excludedStarColumns.contains(output.name.toLowerCase(Locale.ROOT))) {
+                continue;
+            }
+            List<ColumnRef> refs = columnRefs(output.sources, new LinkedHashSet<>());
+            if (refs == null) {
+                refs = ColumnSources.incomplete(Collections.emptyList());
+            } else {
+                refs = ColumnSources.complete(refs);
+            }
+            if (ColumnSources.isIncomplete(refs)) {
+                recordUnresolvedProjection(output.name);
+            }
+            addDerivedStarColumn(columnLineage, targetTable, projection, output.name, refs);
+        }
     }
 
     private void recordUnresolvedProjection(String targetColumn) {
@@ -4559,6 +4579,16 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
 
         static VisibleRelation derived(String derivedName) {
             return new VisibleRelation(null, derivedName);
+        }
+    }
+
+    private static class LateralViewOutput {
+        private final String name;
+        private final List<SourceColumn> sources;
+
+        private LateralViewOutput(String name, List<SourceColumn> sources) {
+            this.name = name;
+            this.sources = sources;
         }
     }
 

@@ -30,6 +30,44 @@ import static org.junit.Assert.assertTrue;
 
 public class SparkDialectParserTest {
     @Test
+    public void carriesLateralViewOutputsThroughUnqualifiedStars() {
+        String seed = "WITH seed AS (SELECT events AS entries FROM app.events), expanded AS (";
+        String lateral = " FROM seed s LATERAL VIEW explode(s.entries) items AS item) ";
+        LineageResult result = LineSql.parse(seed + "SELECT *" + lateral
+                + "SELECT entries, item.label AS label FROM expanded", SqlDialect.SPARK);
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertEquals(2, result.getColumnLineage().size());
+        assertEquals("app.events.events", columnName(result.getColumnLineage().get(1).getSources().get(0)));
+
+        LineageResult qualified = LineSql.parse(
+                seed + "SELECT s.*" + lateral + "SELECT * FROM expanded", SqlDialect.SPARK);
+        assertEquals(Collections.singletonList("entries"), qualified.getColumnLineage().stream()
+                .map(column -> column.getTarget().getName()).collect(Collectors.toList()));
+    }
+
+    @Test
+    public void preservesDistinctSourcesForRepeatedLateralViewOutputNames() {
+        LineageResult result = LineSql.parse("SELECT * FROM (SELECT items, others FROM app.events) seed "
+                + "LATERAL VIEW explode(seed.items) one AS item "
+                + "LATERAL VIEW explode(seed.others) two AS item", SqlDialect.SPARK);
+        assertEquals(Arrays.asList("items", "others", "item", "item"), result.getColumnLineage().stream()
+                .map(column -> column.getTarget().getName()).collect(Collectors.toList()));
+        assertEquals("app.events.items", columnName(result.getColumnLineage().get(2).getSources().get(0)));
+        assertEquals("app.events.others", columnName(result.getColumnLineage().get(3).getSources().get(0)));
+    }
+
+    @Test
+    public void placesLateralViewOutputsAfterBaseColumnsInPositionalInsert() {
+        LineageResult result = LineSql.parse("INSERT INTO app.output (key_col, input_col, expanded_col) "
+                        + "SELECT * FROM (SELECT event_id, items FROM app.events) seed "
+                        + "LATERAL VIEW explode(seed.items) item_view AS item", SqlDialect.SPARK);
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertEquals(Arrays.asList("key_col", "input_col", "expanded_col"), result.getColumnLineage().stream()
+                .map(column -> column.getTarget().getName()).collect(Collectors.toList()));
+        assertEquals("app.events.items", columnName(result.getColumnLineage().get(2).getSources().get(0)));
+    }
+
+    @Test
     public void recognizesHiveGroupingIdWhenDerivedInputsCannotExposeIt() {
         LineageResult result = LineSql.parse("SELECT region, lpad(bin(grouping__id & 3), 2, '0') AS mask, "
                         + "COUNT(*) AS hits FROM (SELECT region FROM app.events) d "
