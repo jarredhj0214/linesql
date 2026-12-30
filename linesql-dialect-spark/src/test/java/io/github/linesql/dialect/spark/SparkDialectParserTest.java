@@ -727,6 +727,27 @@ public class SparkDialectParserTest {
     }
 
     @Test
+    public void partialTableLineageKeepsPhysicalInputsOutsideCteScope() {
+        String suffix = " WHERE id =";
+        LineageResult nested = LineSql.parse("WITH stage AS (SELECT id FROM app.orders), "
+                + "filtered AS (SELECT id FROM stage) SELECT id FROM filtered" + suffix, SqlDialect.SPARK);
+        assertEquals("SPARK_PARSE_ERROR", nested.getDiagnostics().get(0).getCode());
+        assertEquals(Collections.singletonList("app.orders"), tableNames(nested.getInputTables()));
+
+        LineageResult physical = LineSql.parse("WITH stage AS (SELECT id FROM stage) "
+                + "SELECT id FROM stage" + suffix, SqlDialect.SPARK);
+        assertEquals(Collections.singletonList("stage"), tableNames(physical.getInputTables()));
+
+        LineageResult qualified = LineSql.parse("WITH stage AS (SELECT id FROM app.orders) "
+                + "SELECT app.stage.id FROM app.stage JOIN stage ON app.stage.id = stage.id" + suffix, SqlDialect.SPARK);
+        assertEquals(Arrays.asList("app.orders", "app.stage"), tableNames(qualified.getInputTables()));
+
+        LineageResult separateScope = LineSql.parse("SELECT id FROM (WITH stage AS (SELECT id FROM app.orders) "
+                + "SELECT id FROM stage) q UNION ALL SELECT id FROM stage" + suffix, SqlDialect.SPARK);
+        assertEquals(Arrays.asList("app.orders", "stage"), tableNames(separateScope.getInputTables()));
+    }
+
+    @Test
     public void parsesMergeIntoTable() {
         LineageResult result = LineSql.parse(sqlCase("merge_into"));
 

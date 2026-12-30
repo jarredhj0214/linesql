@@ -6,12 +6,17 @@ import io.github.linesql.core.model.StatementType;
 import io.github.linesql.core.model.TableRef;
 import io.github.linesql.core.util.SqlTextNormalizer;
 import io.github.linesql.dialect.spark.antlr.SqlBaseLexer;
+import io.github.linesql.dialect.spark.antlr.SqlBaseParser;
 import org.antlr.v4.runtime.CharStreams;
 import org.antlr.v4.runtime.Token;
+import org.antlr.v4.runtime.tree.ParseTree;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
+import java.util.Collections;
+import java.util.Deque;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -30,12 +35,54 @@ final class SparkPartialLineageExtractor {
     private SparkPartialLineageExtractor() {
     }
 
-    static void extract(String sql, LineageResult result) {
+    static void extract(String sql, LineageResult result, List<CteScope> cteScopes) {
         String normalized = SqlTextNormalizer.normalize(sql, SqlDialect.SPARK);
         BitSet relationKeywords = relationKeywordPositions(normalized);
         result.setStatementType(detectStatementType(normalized));
-        result.setInputTables(new ArrayList<>(extractTables(normalized, SOURCE_PATTERN, relationKeywords)));
-        result.setOutputTables(new ArrayList<>(extractTables(normalized, TARGET_PATTERN, relationKeywords)));
+        result.setInputTables(new ArrayList<>(extractTables(normalized, SOURCE_PATTERN, relationKeywords, cteScopes)));
+        result.setOutputTables(new ArrayList<>(extractTables(normalized, TARGET_PATTERN, relationKeywords, Collections.emptyList())));
+    }
+
+    static List<CteScope> cteScopes(SqlBaseParser.SingleStatementContext statement) {
+        List<CteScope> scopes = new ArrayList<>();
+        Deque<ParseTree> pending = new ArrayDeque<>();
+        pending.push(statement);
+        while (!pending.isEmpty()) {
+            ParseTree next = pending.pop();
+            if (next instanceof SqlBaseParser.CtesContext) {
+                addCteScopes((SqlBaseParser.CtesContext) next, scopes);
+            }
+            for (int i = next.getChildCount() - 1; i >= 0; i--) {
+                ParseTree child = next.getChild(i);
+                if (child.getChildCount() > 0) {
+                    pending.push(child);
+                }
+            }
+        }
+        return scopes;
+    }
+
+    private static void addCteScopes(SqlBaseParser.CtesContext ctes, List<CteScope> scopes) {
+        Token end = ctes.getParent().getStop();
+        if (end == null) {
+            return;
+        }
+        for (SqlBaseParser.NamedQueryContext query : ctes.namedQuery()) {
+            if (query.name == null || query.name.getStart().getTokenIndex() < 0 || query.RIGHT_PAREN() == null
+                    || query.RIGHT_PAREN().getSymbol().getTokenIndex() < 0) {
+                continue;
+            }
+            Token opening = query.LEFT_PAREN() == null ? null : query.LEFT_PAREN().getSymbol();
+            if (opening == null || opening.getTokenIndex() < 0) {
+                continue;
+            }
+            int start = ctes.RECURSIVE() == null ? query.RIGHT_PAREN().getSymbol().getStopIndex() + 1
+                    : opening.getStopIndex() + 1;
+            TableRef name = tableRef(query.name.getText());
+            if (name != null && start <= end.getStopIndex()) {
+                scopes.add(new CteScope(name.getName(), start, end.getStopIndex()));
+            }
+        }
     }
 
     private static StatementType detectStatementType(String sql) {
@@ -76,7 +123,8 @@ final class SparkPartialLineageExtractor {
         return StatementType.UNKNOWN;
     }
 
-    private static Set<TableRef> extractTables(String sql, Pattern pattern, BitSet relationKeywords) {
+    private static Set<TableRef> extractTables(String sql, Pattern pattern, BitSet relationKeywords,
+                                               List<CteScope> cteScopes) {
         Set<TableRef> tables = new LinkedHashSet<>();
         Matcher matcher = pattern.matcher(sql);
         int charOffset = 0;
@@ -92,11 +140,24 @@ final class SparkPartialLineageExtractor {
                 continue;
             }
             TableRef table = tableRef(raw);
-            if (table != null && !NON_TABLE_RELATIONS.contains(table.getName().toLowerCase(Locale.ROOT))) {
+            if (table != null && !isCteReference(table, codePointOffset, cteScopes)
+                    && !NON_TABLE_RELATIONS.contains(table.getName().toLowerCase(Locale.ROOT))) {
                 tables.add(table);
             }
         }
         return tables;
+    }
+
+    private static boolean isCteReference(TableRef table, int offset, List<CteScope> cteScopes) {
+        if (table.getCatalog() != null || table.getSchema() != null) {
+            return false;
+        }
+        for (CteScope scope : cteScopes) {
+            if (offset >= scope.start && offset <= scope.end && scope.name.equalsIgnoreCase(table.getName())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static TableRef tableRef(String raw) {
@@ -158,5 +219,17 @@ final class SparkPartialLineageExtractor {
             }
         }
         return keywords;
+    }
+
+    static final class CteScope {
+        private final String name;
+        private final int start;
+        private final int end;
+
+        private CteScope(String name, int start, int end) {
+            this.name = name;
+            this.start = start;
+            this.end = end;
+        }
     }
 }
