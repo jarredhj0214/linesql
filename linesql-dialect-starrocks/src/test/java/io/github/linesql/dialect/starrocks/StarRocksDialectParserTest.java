@@ -1412,6 +1412,26 @@ public class StarRocksDialectParserTest {
     }
 
     @Test
+    public void starRocksJsonEachUsesDocumentedOutputNamesAndPositions() {
+        String from = " FROM sales.orders o, LATERAL json_each(o.payload) j";
+        LineageResult qualified = LineSql.parse("SELECT j.`key`, j.`value`" + from, SqlDialect.STARROCKS);
+        assertColumnLineage(list("key <- sales.orders.payload", "value <- sales.orders.payload"), qualified);
+
+        LineageResult wildcard = LineSql.parse(
+                "WITH expanded(k, v) AS (SELECT j.*" + from + ") SELECT k, v FROM expanded", SqlDialect.STARROCKS);
+        assertColumnLineage(list("k <- sales.orders.payload", "v <- sales.orders.payload"), wildcard);
+
+        LineageResult explicit = LineSql.parse(
+                "SELECT j.label, j.item FROM sales.orders o, LATERAL json_each(o.payload) j(label, item)",
+                SqlDialect.STARROCKS);
+        assertColumnLineage(list("label <- sales.orders.payload", "item <- sales.orders.payload"), explicit);
+        LineageResult constant = LineSql.parse(
+                "SELECT j.`value` FROM sales.orders o, LATERAL json_each(json_object('item', 1)) j",
+                SqlDialect.STARROCKS);
+        assertEquals(ColumnSourceStatus.SOURCE_FREE, constant.getColumnLineage().get(0).getSourceStatus());
+    }
+
+    @Test
     public void starRocksPivotAfterJoinUsesTheJoinedInput() {
         String projection = "SELECT o.id, p.discount, paid FROM sales.orders o ";
         String pivot = " PIVOT (SUM(o.amount) FOR status IN (1 AS paid))";
