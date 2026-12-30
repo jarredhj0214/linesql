@@ -3,8 +3,6 @@ package io.github.linesql.dialect.spark;
 import org.antlr.v4.runtime.CharStream;
 import org.antlr.v4.runtime.misc.Interval;
 
-import java.util.Locale;
-
 final class UpperCaseCharStream implements CharStream {
     private final CharStream delegate;
 
@@ -25,10 +23,7 @@ final class UpperCaseCharStream implements CharStream {
     @Override
     public int LA(int i) {
         int value = delegate.LA(i);
-        if (value <= 0) {
-            return value;
-        }
-        return String.valueOf((char) value).toUpperCase(Locale.ROOT).charAt(0);
+        return value <= 0 ? value : Character.toUpperCase(value);
     }
 
     @Override

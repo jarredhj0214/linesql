@@ -10,6 +10,9 @@ import io.github.linesql.core.model.LineageResult;
 import io.github.linesql.core.model.ParseContext;
 import io.github.linesql.core.model.SqlDialect;
 import io.github.linesql.core.model.StatementType;
+import org.antlr.v4.runtime.CharStreams;
+import org.antlr.v4.runtime.Token;
+import org.antlr.v4.runtime.misc.Interval;
 import org.junit.Test;
 
 import java.io.ByteArrayOutputStream;
@@ -30,6 +33,21 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public class SparkDialectParserTest {
+    @Test
+    public void foldsLexerLookaheadByUnicodeCodePointAndPreservesSourceText() {
+        int supplementaryLowercase = 0x10428;
+        int supplementaryUppercase = 0x10400;
+        String original = "s" + new String(Character.toChars(supplementaryLowercase)) + "🙂ß";
+        UpperCaseCharStream stream = new UpperCaseCharStream(CharStreams.fromString(original));
+
+        assertEquals('S', stream.LA(1));
+        assertEquals(supplementaryUppercase, stream.LA(2));
+        assertEquals(0x1F642, stream.LA(3));
+        assertEquals('ß', stream.LA(4));
+        assertEquals(Token.EOF, stream.LA(5));
+        assertEquals(original, stream.getText(Interval.of(0, 3)));
+    }
+
     @Test
     public void parsesUnquotedRefreshPathsWithoutInventingTableLineage() {
         for (String path : Arrays.asList("app.orders", "s3a://warehouse/订单", "/events", "/", "'with spaces'")) {
