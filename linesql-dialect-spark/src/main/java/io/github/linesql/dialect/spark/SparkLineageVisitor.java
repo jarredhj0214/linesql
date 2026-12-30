@@ -2,6 +2,7 @@ package io.github.linesql.dialect.spark;
 
 import io.github.linesql.core.model.ColumnLineage;
 import io.github.linesql.core.model.ColumnRef;
+import io.github.linesql.core.model.ColumnSourceStatus;
 import io.github.linesql.core.model.ColumnSources;
 import io.github.linesql.core.model.ColumnUsageType;
 import io.github.linesql.core.model.Diagnostic;
@@ -55,6 +56,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     private final Map<SqlBaseParser.RelationContext, Map<String, List<ColumnRef>>> relationJoinKeys =
             new IdentityHashMap<>();
     private Map<String, List<ColumnRef>> usingJoinKeys = Collections.emptyMap();
+    private List<String> directUsingStarKeys = Collections.emptyList();
     private TableRef firstVisibleInputTable;
     private int visibleRelationCount;
     private int selectExpressionCount;
@@ -188,6 +190,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         branch.qualifiedColumnHints.putAll(qualifiedColumnHints);
         branch.visibleRelations.addAll(visibleRelations);
         branch.usingJoinKeys = usingJoinKeys;
+        branch.directUsingStarKeys = directUsingStarKeys;
         branch.visibleRelationCount = visibleRelationCount;
         branch.firstVisibleInputTable = firstVisibleInputTable;
         return branch;
@@ -1848,7 +1851,25 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         usingJoinKeys = ctx.relation().size() == 1 && ctx.pivotClause() == null && ctx.unpivotClause() == null
                 ? relationJoinKeys.getOrDefault(ctx.relation(0), Collections.emptyMap())
                 : Collections.emptyMap();
+        directUsingStarKeys = usingJoinKeys.isEmpty() ? Collections.emptyList() : directUsingStarKeys(ctx.relation(0));
         return null;
+    }
+
+    private List<String> directUsingStarKeys(SqlBaseParser.RelationContext relation) {
+        // A flat two-input USING join establishes the merged key order without guessing nested wildcard widths.
+        if (visibleRelations.size() != 2 || relation.relationExtension().size() != 1) {
+            return Collections.emptyList();
+        }
+        SqlBaseParser.JoinRelationContext join = relation.relationExtension(0).joinRelation();
+        if (join == null || join.joinType() == null || join.joinPostfix() == null) {
+            return Collections.emptyList();
+        }
+        SqlBaseParser.JoinTypeContext type = join.joinType();
+        SqlBaseParser.JoinCriteriaContext criteria = join.joinPostfix().joinCriteria();
+        if (type.SEMI() != null || type.ANTI() != null || type.CROSS() != null || criteria == null) {
+            return Collections.emptyList();
+        }
+        return identifierNames(criteria.identifierList());
     }
 
     @Override
@@ -2360,6 +2381,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         lateralViewOutputs.clear();
         pipeAssignedColumns.clear();
         usingJoinKeys = Collections.emptyMap();
+        directUsingStarKeys = Collections.emptyList();
         visibleRelations.clear();
         visibleRelations.add(VisibleRelation.derived(relation));
         visibleRelationCount = 1;
@@ -3186,10 +3208,25 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     private void addStarColumnLineage(List<ColumnLineage> columnLineage,
                                       TableRef targetTable,
                                       Projection projection) {
-        columnLineage.addAll(starColumnLineage(targetTable, projection));
+        List<ColumnLineage> expanded = starColumnLineage(targetTable, projection);
         if (projection.starQualifier != null) {
+            columnLineage.addAll(expanded);
             return;
         }
+        if (!directUsingStarKeys.isEmpty()) {
+            Set<String> merged = new LinkedHashSet<>();
+            for (String name : directUsingStarKeys) {
+                String key = name.toLowerCase(Locale.ROOT);
+                List<ColumnRef> refs = usingJoinKeys.get(key);
+                merged.add(key);
+                if (refs.isEmpty() && ColumnSources.status(refs) == ColumnSourceStatus.UNKNOWN) {
+                    refs = ColumnSources.incomplete(refs);
+                }
+                addDerivedStarColumn(columnLineage, targetTable, projection, name, ColumnSources.complete(refs));
+            }
+            expanded.removeIf(column -> merged.contains(column.getTarget().getName().toLowerCase(Locale.ROOT)));
+        }
+        columnLineage.addAll(expanded);
         // LATERAL VIEW appends its outputs after the input columns, including across derived queries.
         for (LateralViewOutput output : lateralViewOutputs) {
             if (projection.excludedStarColumns.contains(output.name.toLowerCase(Locale.ROOT))) {

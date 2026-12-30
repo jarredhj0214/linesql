@@ -68,6 +68,29 @@ public class SparkDialectParserTest {
     }
 
     @Test
+    public void expandsSparkUsingKeysFirstWithTheJoinTypesSource() {
+        String left = "(SELECT event_id AS id, name FROM app.events) e ";
+        String right = " JOIN (SELECT event_key AS id, score FROM app.ratings) r USING (id)";
+        for (String type : Arrays.asList("INNER", "RIGHT", "FULL OUTER")) {
+            LineageResult result = LineSql.parse("WITH stage AS (SELECT * FROM " + left + type + right
+                    + ") SELECT * FROM stage", SqlDialect.SPARK);
+            assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+            assertEquals(Arrays.asList("id", "name", "score"), result.getColumnLineage().stream()
+                    .map(column -> column.getTarget().getName()).collect(Collectors.toList()));
+            List<String> keySources = result.getColumnLineage().get(0).getSources().stream()
+                    .map(SparkDialectParserTest::columnName).collect(Collectors.toList());
+            assertEquals("INNER".equals(type) ? Collections.singletonList("app.events.event_id")
+                    : "RIGHT".equals(type) ? Collections.singletonList("app.ratings.event_key")
+                    : Arrays.asList("app.events.event_id", "app.ratings.event_key"), keySources);
+        }
+
+        LineageResult qualified = LineSql.parse("SELECT e.*, r.* FROM " + left + "INNER" + right,
+                SqlDialect.SPARK);
+        assertEquals(Arrays.asList("id", "name", "id", "score"), qualified.getColumnLineage().stream()
+                .map(column -> column.getTarget().getName()).collect(Collectors.toList()));
+    }
+
+    @Test
     public void recognizesHiveGroupingIdWhenDerivedInputsCannotExposeIt() {
         LineageResult result = LineSql.parse("SELECT region, lpad(bin(grouping__id & 3), 2, '0') AS mask, "
                         + "COUNT(*) AS hits FROM (SELECT region FROM app.events) d "
