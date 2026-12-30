@@ -382,6 +382,24 @@ public class StarRocksDialectParserTest {
     }
 
     @Test
+    public void preservesResolvedStarRocksPredicateUsagesWhenOtherColumnsAreUnknown() {
+        String sql = "SELECT o.id FROM app.orders o JOIN app.tags t ON o.id = t.order_id AND active "
+                + "WHERE o.amount > 0 AND code IS NOT NULL";
+        LineageResult unknown = LineSql.parse(sql, SqlDialect.STARROCKS);
+        assertEquals(list("JOIN_ON:app.orders.id", "JOIN_ON:app.tags.order_id", "WHERE:app.orders.amount"),
+                unknown.getColumnUsages().stream().map(usage -> usage.getType() + ":" + columnName(usage.getColumn()))
+                        .collect(Collectors.toList()));
+
+        ParseContext schemas = physicalJoinContext();
+        schemas.getTableColumns().get("app.tags").add("active");
+        LineageResult resolved = LineSql.parse(sql, SqlDialect.STARROCKS, schemas);
+        assertEquals(list("JOIN_ON:app.orders.id", "JOIN_ON:app.tags.order_id", "JOIN_ON:app.tags.active",
+                        "WHERE:app.orders.amount", "WHERE:app.tags.code"),
+                resolved.getColumnUsages().stream().map(usage -> usage.getType() + ":" + columnName(usage.getColumn()))
+                        .collect(Collectors.toList()));
+    }
+
+    @Test
     public void doesNotExposeColumnsFromTheHiddenSideOfSemiAndAntiJoins() {
         for (String join : list("LEFT SEMI JOIN", "LEFT ANTI JOIN")) {
             LineageResult result = LineSql.parse("SELECT code AS hidden, o.amount AS visible_amount FROM app.orders o "

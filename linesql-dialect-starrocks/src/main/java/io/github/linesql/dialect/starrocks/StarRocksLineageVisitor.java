@@ -2587,10 +2587,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
     }
 
     private void addColumnUsages(ColumnUsageType type, List<SourceColumn> sourceColumns) {
-        List<ColumnRef> refs = columnUsageRefs(sourceColumns);
-        if (refs != null) {
-            LineageModelUtils.addColumnUsages(result, type, refs);
-        }
+        LineageModelUtils.addColumnUsages(result, type, columnUsageRefs(sourceColumns));
     }
 
     private void addExternalColumnUsages(ColumnUsageType type, List<SourceColumn> sourceColumns, String sourcePrefix) {
@@ -2815,10 +2812,9 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             List<SourceColumn> singleton = new ArrayList<>();
             singleton.add(sourceColumn);
             List<ColumnRef> resolved = columnRefs(singleton, new LinkedHashSet<String>());
-            if (resolved == null) {
-                return null;
+            if (resolved != null) {
+                refs.addAll(resolved);
             }
-            refs.addAll(resolved);
         }
         return refs;
     }
