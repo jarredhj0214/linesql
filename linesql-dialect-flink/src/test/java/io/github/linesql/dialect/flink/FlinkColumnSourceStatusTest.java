@@ -9,6 +9,7 @@ import io.github.linesql.core.model.TableRef;
 import org.junit.Test;
 
 import java.util.Arrays;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -76,6 +77,32 @@ public class FlinkColumnSourceStatusTest {
         assertColumn(result, "total", ColumnSourceStatus.PARTIAL, "amount");
         assertColumn(result, "marker", ColumnSourceStatus.SOURCE_FREE);
         assertTrue(hasPartialDiagnostic(result));
+    }
+
+    @Test
+    public void disambiguatesMixedJoinColumnsWithCompleteInputSchemas() {
+        String sql = CTE + "SELECT marker, unknown_col, total_amount, lookup_id, missing "
+                + "FROM stage CROSS JOIN app.lookups";
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("app.lookups", new LinkedHashSet<>(Arrays.asList("lookup_id")));
+        LineageResult result = new FlinkDialectParser().parse(sql, ParseOptions.defaults(), context);
+        assertColumn(result, "marker", ColumnSourceStatus.SOURCE_FREE);
+        assertColumn(result, "unknown_col", ColumnSourceStatus.UNRESOLVED);
+        assertColumn(result, "total_amount", ColumnSourceStatus.PARTIAL, "amount");
+        ColumnLineage lookup = result.getColumnLineage().stream()
+                .filter(column -> "lookup_id".equals(column.getTarget().getName())).findFirst()
+                .orElseThrow(() -> new AssertionError("Missing resolved lookup_id"));
+        assertEquals(ColumnSourceStatus.RESOLVED, lookup.getSourceStatus());
+        assertEquals(new TableRef(null, "app", "lookups"), lookup.getSources().get(0).getTable());
+        assertColumn(result, "missing", ColumnSourceStatus.UNRESOLVED);
+
+        context.getTableColumns().get("app.lookups").add("marker");
+        assertColumn(new FlinkDialectParser().parse(sql, ParseOptions.defaults(), context),
+                "marker", ColumnSourceStatus.UNRESOLVED);
+
+        context.getTableColumns().clear();
+        assertColumn(new FlinkDialectParser().parse(sql, ParseOptions.defaults(), context),
+                "marker", ColumnSourceStatus.UNRESOLVED);
     }
 
     private static LineageResult parse(String sql) {
