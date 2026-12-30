@@ -3750,11 +3750,13 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
                 refs.addAll(derivedRefs);
                 continue;
             }
-            List<SourceColumn> generatedSources = sourceColumn.qualifier == null
-                    ? caseInsensitiveSourceColumns(generatedColumns, sourceColumn.name)
-                    : null;
-            if (generatedSources != null && resolvingGeneratedColumns.add(sourceColumn.name)) {
-                List<ColumnRef> generatedRefs = columnRefs(generatedSources, resolvingGeneratedColumns);
+            String generatedKey = sourceColumn.qualifier == null ? generatedColumnKey(sourceColumn.name) : null;
+            if (generatedKey != null && resolvingGeneratedColumns.add(generatedKey)) {
+                if (isAmbiguousGeneratedRoot(generatedKey, sourceColumn.name)) {
+                    return null;
+                }
+                List<ColumnRef> generatedRefs = columnRefs(generatedColumns.get(generatedKey), resolvingGeneratedColumns);
+                resolvingGeneratedColumns.remove(generatedKey);
                 if (generatedRefs == null) {
                     return null;
                 }
@@ -4042,18 +4044,35 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         return null;
     }
 
-    private static List<SourceColumn> caseInsensitiveSourceColumns(Map<String, List<SourceColumn>> columns,
-                                                                  String columnName) {
-        List<SourceColumn> refs = columns.get(columnName);
-        if (refs != null) {
-            return refs;
+    private String generatedColumnKey(String name) {
+        if (generatedColumns.isEmpty()) {
+            return null;
         }
-        for (Map.Entry<String, List<SourceColumn>> entry : columns.entrySet()) {
-            if (entry.getKey().equalsIgnoreCase(columnName)) {
-                return entry.getValue();
+        String prefix = name;
+        while (true) {
+            if (generatedColumns.containsKey(prefix)) {
+                return prefix;
             }
+            for (String key : generatedColumns.keySet()) {
+                if (key.equalsIgnoreCase(prefix)) {
+                    return key;
+                }
+            }
+            int separator = prefix.lastIndexOf('.');
+            if (separator < 0) {
+                return null;
+            }
+            prefix = prefix.substring(0, separator);
         }
-        return null;
+    }
+
+    private boolean isAmbiguousGeneratedRoot(String key, String path) {
+        if (key.indexOf('.') >= 0 || key.equalsIgnoreCase(path)) {
+            return false;
+        }
+        String suffix = "." + key.toLowerCase(Locale.ROOT);
+        return generatedColumns.keySet().stream().filter(alias -> alias.toLowerCase(Locale.ROOT).endsWith(suffix))
+                .limit(2).count() > 1;
     }
 
     private boolean isCteReference(TableRef table) {
