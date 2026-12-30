@@ -26,9 +26,27 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public class SparkDialectParserTest {
+    @Test
+    public void parsesUnquotedRefreshPathsWithoutInventingTableLineage() {
+        for (String path : Arrays.asList("app.orders", "s3a://warehouse/订单", "/events", "/", "'with spaces'")) {
+            LineageResult result = LineSql.parse("REFRESH " + path, SqlDialect.SPARK);
+            assertEquals(StatementType.READ_METADATA, result.getStatementType());
+            assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+            assertTrue(result.getInputTables().isEmpty());
+            assertTrue(result.getColumnLineage().isEmpty());
+        }
+        for (String sql : Arrays.asList("REFRESH", "REFRESH app orders", "REFRESH app . orders")) {
+            assertFalse(LineSql.parseSyntax(sql, SqlDialect.SPARK).isSuccess());
+        }
+        LineageResult table = LineSql.parse("REFRESH TABLE app.orders", SqlDialect.SPARK);
+        assertEquals(StatementType.READ_METADATA, table.getStatementType());
+        assertEquals("orders", table.getInputTables().get(0).getName());
+    }
+
     @Test
     public void preservesDuplicateDerivedPositionsWithoutBindingAmbiguousNames() {
         String stage = "WITH stage AS (SELECT a AS value, b AS VALUE FROM app.events) ";

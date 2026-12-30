@@ -15,6 +15,7 @@ import org.antlr.v4.runtime.CommonTokenStream;
 import org.antlr.v4.runtime.RecognitionException;
 import org.antlr.v4.runtime.Recognizer;
 import org.antlr.v4.runtime.Token;
+import org.antlr.v4.runtime.misc.Interval;
 
 import java.util.Collections;
 import java.util.List;
@@ -53,7 +54,25 @@ public class SparkDialectParser implements SplitDialectParser {
             return new ParsedSql(dialect(), sql, null,
                     Collections.singletonList(Diagnostic.error("SPARK_PARSE_ERROR", errorListener.message())));
         }
+        if (statement.statement() instanceof SqlBaseParser.RefreshResourceContext) {
+            SqlBaseParser.RefreshResourceContext refresh = (SqlBaseParser.RefreshResourceContext) statement.statement();
+            if (refresh.stringLit() == null && !hasUnquotedRefreshPath(refresh)) {
+                return new ParsedSql(dialect(), sql, null, Collections.singletonList(Diagnostic.error(
+                        "SPARK_PARSE_ERROR", "REFRESH requires a non-empty resource path. Quote paths containing whitespace.")));
+            }
+        }
         return new ParsedSql(dialect(), sql, statement, Collections.emptyList());
+    }
+
+    private static boolean hasUnquotedRefreshPath(SqlBaseParser.RefreshResourceContext refresh) {
+        Token keyword = refresh.REFRESH().getSymbol();
+        int start = keyword.getStopIndex() + 1;
+        int end = refresh.getStop().getStopIndex();
+        if (end < start) {
+            return false;
+        }
+        String path = keyword.getInputStream().getText(Interval.of(start, end)).trim();
+        return !path.isEmpty() && path.chars().noneMatch(Character::isWhitespace);
     }
 
     private LineageResult parse(String sql, ParseContext context, boolean expandLiteralSql) {
