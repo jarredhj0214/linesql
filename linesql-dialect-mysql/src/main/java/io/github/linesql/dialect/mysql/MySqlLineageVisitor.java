@@ -134,14 +134,14 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
     public Void visitHandlerOpenStatement(MySqlParser.HandlerOpenStatementContext ctx) {
         result.setStatementType(StatementType.CONTROL);
         if (context != null) {
-            String name = ctx.strictIdentifier() == null ? handlerName(ctx.multipartIdentifier())
-                    : cleanIdentifier(ctx.strictIdentifier().getText());
+            TableRef table = tableRef(ctx.multipartIdentifier());
+            String name = ctx.strictIdentifier() == null ? table.getName() : cleanIdentifier(ctx.strictIdentifier().getText());
             Map<String, TableRef> handlers = context.getMySqlOpenHandlers();
             if (handlers.get(name) != null) {
                 result.getDiagnostics().add(Diagnostic.error("MYSQL_HANDLER_ALREADY_OPEN",
                         "The HANDLER name is already bound to an open table in this SQL session."));
             } else {
-                handlers.put(name, tableRef(ctx.multipartIdentifier()));
+                handlers.put(name, table);
             }
         }
         return null;
