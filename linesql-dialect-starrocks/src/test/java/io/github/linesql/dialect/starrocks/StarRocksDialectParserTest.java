@@ -805,6 +805,38 @@ public class StarRocksDialectParserTest {
     }
 
     @Test
+    public void resolvesUniqueUnqualifiedSourcesAcrossDerivedInputs() {
+        LineageResult constant = parser.parse(
+                "WITH seed AS (SELECT 'web' AS label, ['a', 'b'] AS tags), expanded AS ("
+                        + "SELECT label, COUNT(*) OVER (PARTITION BY tag) AS hits FROM seed "
+                        + "CROSS JOIN UNNEST(tags) AS u(tag)) SELECT label, hits FROM expanded",
+                ParseOptions.defaults(), new ParseContext());
+        assertTrue(constant.getDiagnostics().toString(), constant.getDiagnostics().isEmpty());
+        assertTrue(constant.getInputTables().isEmpty());
+        assertTrue(constant.getColumnLineage().stream()
+                .allMatch(column -> column.getSourceStatus() == ColumnSourceStatus.SOURCE_FREE));
+        assertColumnLineage(list("label <- ", "hits <- "), constant);
+
+        LineageResult physical = parser.parse("SELECT order_id, score "
+                        + "FROM (SELECT id AS order_id FROM sales.orders) o "
+                        + "CROSS JOIN (SELECT score FROM sales.ratings) r",
+                ParseOptions.defaults(), new ParseContext());
+        assertTrue(physical.getDiagnostics().toString(), physical.getDiagnostics().isEmpty());
+        assertColumnLineage(list("order_id <- sales.orders.id", "score <- sales.ratings.score"), physical);
+    }
+
+    @Test
+    public void preservesAmbiguityAcrossDerivedOutputsWithDuplicatesOrWildcards() {
+        for (String right : list("SELECT id AS key_col FROM sales.ratings", "SELECT * FROM sales.ratings")) {
+            LineageResult result = parser.parse("SELECT key_col "
+                            + "FROM (SELECT id AS key_col FROM sales.orders) o CROSS JOIN (" + right + ") r",
+                    ParseOptions.defaults(), new ParseContext());
+            assertTrue(result.getDiagnostics().stream()
+                    .anyMatch(diagnostic -> "COLUMN_LINEAGE_PARTIAL".equals(diagnostic.getCode())));
+        }
+    }
+
+    @Test
     public void treatsTypeAsANonReservedColumnIdentifier() {
         LineageResult result = parser.parse("SELECT type, "
                         + "COUNT(DISTINCT IF(label LIKE 'web%', order_id, NULL)) AS matched_count "
