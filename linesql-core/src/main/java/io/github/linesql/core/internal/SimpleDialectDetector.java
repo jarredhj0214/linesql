@@ -606,6 +606,10 @@ public class SimpleDialectDetector implements DialectDetector {
             "(?:^|;)\\s*insert\\s+into\\s+blackhole\\s*\\(\\s*\\)");
     private static final Pattern STARROCKS_ASSERT_ROWS = Pattern.compile(
             "\\b(?:from|join)\\s+assert_rows\\s*\\(\\s*(?:select|with)\\b");
+    private static final Pattern DIV_OR_MOD = Pattern.compile("\\b(?:div|mod)\\b");
+    private static final Pattern LEFT_SEMI_OR_ANTI_JOIN = Pattern.compile(
+            "\\bleft\\s+(?:semi|anti)\\s+join\\b");
+
     private static final Pattern COMMA_LIMIT = Pattern.compile("\\blimit\\s+\\d+\\s*,\\s*\\d+(?![\\w.])");
     private static final Pattern STARROCKS_VARCHAR_CAST = Pattern.compile(
             "\\bcast\\s*\\([^();]+\\bas\\s+varchar\\s*(?:\\(\\s*\\d+\\s*\\))?\\s*\\)");
@@ -814,9 +818,8 @@ public class SimpleDialectDetector implements DialectDetector {
         boolean sparkSignal = strongSparkSignal || hasGeneralSparkSignal(relationSyntax);
         boolean mysqlSystemVariable = MYSQL_SYSTEM_VARIABLE.matcher(unquotedSyntax).find();
         boolean commaLimit = COMMA_LIMIT.matcher(unquotedSyntax).find();
-        boolean weakMySqlExpressionSignal = unquotedSyntax.matches("(?s).*\\bdiv\\b.*")
-                || unquotedSyntax.matches("(?s).*\\bmod\\b.*")
-                || commaLimit;
+        boolean weakMySqlExpressionSignal = commaLimit || (DIV_OR_MOD.matcher(unquotedSyntax).find()
+                && !LEFT_SEMI_OR_ANTI_JOIN.matcher(unquotedSyntax).find());
 
         boolean sparkAsofJoin = hasSparkAsofJoin(unquotedSyntax);
         boolean oracleJsonTableType = unquotedSyntax.contains("json_table") && hasTopLevelFunctionClause(
