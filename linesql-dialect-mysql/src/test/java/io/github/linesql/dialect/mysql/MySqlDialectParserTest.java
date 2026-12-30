@@ -25,6 +25,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashSet;
+import java.util.Collections;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -32,6 +33,23 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 public class MySqlDialectParserTest {
+
+    @Test
+    public void usesUnqualifiedMySqlHandlerNameForQualifiedOpen() {
+        List<LineageResult> script = LineSql.parseScript(
+                "USE sales; HANDLER sales.orders OPEN; HANDLER orders READ FIRST; "
+                        + "USE archive; HANDLER orders OPEN; HANDLER orders READ FIRST; "
+                        + "HANDLER orders CLOSE; HANDLER orders READ FIRST; "
+                        + "HANDLER archive.orders OPEN; HANDLER orders READ FIRST;", SqlDialect.MYSQL);
+        assertEquals(Collections.singletonList(new TableRef(null, "sales", "orders")), script.get(2).getInputTables());
+        assertTrue(script.get(4).getDiagnostics().stream()
+                .anyMatch(diagnostic -> diagnostic.getCode().equals("MYSQL_HANDLER_ALREADY_OPEN")));
+        assertEquals(Collections.singletonList(new TableRef(null, "sales", "orders")), script.get(5).getInputTables());
+        assertTrue(script.get(7).getInputTables().isEmpty());
+        assertTrue(script.get(7).getDiagnostics().stream()
+                .anyMatch(diagnostic -> diagnostic.getCode().equals("MYSQL_HANDLER_CLOSED")));
+        assertEquals(Collections.singletonList(new TableRef(null, "archive", "orders")), script.get(9).getInputTables());
+    }
 
     @Test
     public void followsMySqlHandlerAliasesUntilClose() {
