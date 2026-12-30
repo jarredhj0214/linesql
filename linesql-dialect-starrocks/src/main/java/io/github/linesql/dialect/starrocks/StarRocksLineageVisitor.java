@@ -4087,7 +4087,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             } else {
                 sources = ColumnSources.complete(sources);
             }
-            return LineageModelUtils.columnLineage(new ColumnRef(table, columnName), sources, expression.getText());
+            return LineageModelUtils.columnLineage(new ColumnRef(table, columnName), sources, null);
         }
         List<ColumnRef> sources = resolveSources(sourceColumns);
         if (sources == null) {
