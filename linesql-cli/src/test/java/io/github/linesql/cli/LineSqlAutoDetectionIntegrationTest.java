@@ -790,6 +790,22 @@ public class LineSqlAutoDetectionIntegrationTest {
     }
 
     @Test
+    public void detectsOraclePackagesAndKeepsTheirBodiesTogether() {
+        String specification = "CREATE OR REPLACE PACKAGE app.orders_pkg AS PROCEDURE refresh_orders; END orders_pkg;";
+        String body = "CREATE OR REPLACE PACKAGE BODY app.orders_pkg AS PROCEDURE refresh_orders IS "
+                + "BEGIN NULL; END refresh_orders; END orders_pkg;";
+        for (String sql : new String[]{specification, body}) {
+            List<LineageResult> results = LineSql.parseScript(sql);
+            assertEquals(1, results.size());
+            assertEquals(SqlDialect.ORACLE, results.get(0).getDialect());
+            assertEquals(StatementType.CREATE_ROUTINE, results.get(0).getStatementType());
+            assertTrue(results.get(0).getDiagnostics().stream().noneMatch(d -> d.getSeverity() == DiagnosticSeverity.ERROR));
+        }
+        assertDialect(SqlDialect.ORACLE, "ALTER PACKAGE app.orders_pkg COMPILE BODY");
+        assertDialect(SqlDialect.ORACLE, "DROP PACKAGE BODY app.orders_pkg");
+    }
+
+    @Test
     public void distinguishesSqlServerAndOracleVectorSyntax() {
         assertDialect(SqlDialect.SQLSERVER, "CREATE VECTOR INDEX vec_idx ON dbo.docs (vec)"
                 + " WITH (METRIC = 'cosine', TYPE = 'DiskANN')");

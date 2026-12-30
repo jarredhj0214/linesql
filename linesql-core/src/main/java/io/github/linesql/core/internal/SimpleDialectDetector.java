@@ -334,6 +334,9 @@ public class SimpleDialectDetector implements DialectDetector {
     private static final Pattern POSTGRES_XML_PASSING_OPTION = Pattern.compile(
             "\\bpassing\\s+by\\s+ref\\b|\\bby\\s+(?:ref|value)(?:\\s+columns\\b|\\s*\\))"
                     + "|::\\s*(?:pg_catalog\\s*\\.\\s*)?xml\\b");
+    private static final Pattern ORACLE_PACKAGE_DDL = Pattern.compile(
+            "^\\s*(?:create(?:\\s+or\\s+replace)?|alter|drop)\\s+package\\b");
+
     private static final Pattern ORACLE_MULTI_TABLE_INSERT = Pattern.compile(
             "^\\s*insert\\s+(?:all|first)\\s+(?:into|when)\\b");
 
@@ -1327,6 +1330,8 @@ public class SimpleDialectDetector implements DialectDetector {
             candidates.add(candidate(SqlDialect.ORACLE, 0.98, "Oracle alternative-quoted string literal"));
         } else if (ORACLE_MULTI_TABLE_INSERT.matcher(unquotedSyntax).find()) {
             candidates.add(candidate(SqlDialect.ORACLE, 0.99, "Oracle multitable INSERT syntax"));
+        } else if (ORACLE_PACKAGE_DDL.matcher(unquotedSyntax).find()) {
+            candidates.add(candidate(SqlDialect.ORACLE, 0.99, "Oracle package DDL"));
         } else if (unquotedSyntax.contains("partition") && unquotedSyntax.contains("join")
                 && ORACLE_PARTITIONED_JOIN.matcher(
                 QUOTED_IDENTIFIER.matcher(relationSyntax).replaceAll("quoted_identifier")).find()) {
