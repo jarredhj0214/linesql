@@ -977,6 +977,26 @@ public class LineSqlAutoDetectionIntegrationTest {
     }
 
     @Test
+    public void recognizesOracleRoutineAndMaterializedViewCompilation() {
+        for (String sql : Arrays.asList("ALTER PROCEDURE mart.refresh_orders COMPILE",
+                "ALTER FUNCTION \"sales ops\".\"calc discount\" COMPILE DEBUG REUSE SETTINGS")) {
+            LineageResult result = LineSql.parse(sql);
+            assertEquals(SqlDialect.ORACLE, result.getDialect());
+            assertEquals(StatementType.ALTER_ROUTINE, result.getStatementType());
+            assertTrue(result.getInputTables().isEmpty());
+            assertTrue(result.getOutputTables().isEmpty());
+        }
+        LineageResult view = LineSql.parse("ALTER MATERIALIZED VIEW mart.orders_summary COMPILE");
+        assertEquals(SqlDialect.ORACLE, view.getDialect());
+        assertEquals(StatementType.ALTER_TABLE, view.getStatementType());
+        assertEquals(Collections.singletonList(new TableRef(null, "mart", "orders_summary")), view.getOutputTables());
+
+        assertDialect(SqlDialect.SPARK, "SELECT 'ALTER PROCEDURE mart.refresh_orders COMPILE' AS example");
+        assertDialect(SqlDialect.SQLSERVER,
+                "CREATE OR ALTER PROC dbo.refresh_orders AS BEGIN SELECT id FROM dbo.orders; END");
+    }
+
+    @Test
     public void detectsOraclePackagesAndKeepsTheirBodiesTogether() {
         String specification = "CREATE OR REPLACE PACKAGE app.orders_pkg AS PROCEDURE refresh_orders; END orders_pkg;";
         String body = "CREATE OR REPLACE PACKAGE BODY app.orders_pkg AS PROCEDURE refresh_orders IS "
