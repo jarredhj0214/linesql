@@ -2,6 +2,7 @@ package io.github.linesql.dialect.starrocks;
 
 import io.github.linesql.core.model.ColumnLineage;
 import io.github.linesql.core.model.ColumnRef;
+import io.github.linesql.core.model.ColumnSourceStatus;
 import io.github.linesql.core.model.ColumnSources;
 import io.github.linesql.core.model.ColumnUsage;
 import io.github.linesql.core.model.ColumnUsageType;
@@ -2212,7 +2213,8 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             if (item instanceof StarRocksParser.SelectExpressionContext) {
                 StarRocksParser.SelectExpressionContext selected = (StarRocksParser.SelectExpressionContext) item;
                 boolean positional = ctx == positionalTargetSelect && i < insertTargetColumns.size();
-                if (!containsSubquery(selected.expression())) {
+                boolean includesSubquery = containsSubquery(selected.expression());
+                if (!includesSubquery) {
                     referenceCandidates.addAll(sourceColumns(selected.expression()));
                 }
                 Projection projection = projection(selected, i, positional);
@@ -2223,8 +2225,8 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
                     projection = new Projection(sourceColumns(expression), expression.getText(), expression.getText(), i);
                 }
                 if (projection != null) {
-                    projection.incompleteExpression = containsSubquery(selected.expression())
-                            && projection.sourceColumns.isEmpty();
+                    projection.incompleteExpression = includesSubquery && incompleteSubqueryProjection(
+                            selected.expression(), projection.sourceColumns.isEmpty());
                     projections.add(projection);
                 }
             } else if (item instanceof StarRocksParser.SelectQualifiedStarContext) {
@@ -4284,6 +4286,33 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         return false;
     }
 
+    private boolean incompleteSubqueryProjection(ParseTree tree, boolean projectionHasNoSources) {
+        if (tree instanceof StarRocksParser.ScalarSubqueryContext) {
+            LineageResult result = lineageForQuery(((StarRocksParser.ScalarSubqueryContext) tree).query());
+            if (result.getColumnLineage().size() != 1 || !result.getUnresolvedColumns().isEmpty()) {
+                return true;
+            }
+            ColumnLineage output = result.getColumnLineage().get(0);
+            ColumnSourceStatus status = output.getSourceStatus();
+            if (status == ColumnSourceStatus.SOURCE_FREE) {
+                return !output.getSources().isEmpty();
+            }
+            return status != ColumnSourceStatus.RESOLVED || output.getSources().isEmpty()
+                    || output.getSources().stream().anyMatch(source -> source.getTable() == null || "*".equals(source.getName()));
+        }
+        if (tree instanceof StarRocksParser.ExistsExprContext
+                || (tree instanceof StarRocksParser.PredicateContext
+                    && ((StarRocksParser.PredicateContext) tree).query() != null)) {
+            return projectionHasNoSources;
+        }
+        for (int i = 0; i < tree.getChildCount(); i++) {
+            if (incompleteSubqueryProjection(tree.getChild(i), projectionHasNoSources)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private LineageResult lineageForQuery(StarRocksParser.QueryContext query) {
         return subqueryVisitor(query).result;
     }
@@ -4322,10 +4351,14 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         for (int i = 0; i < items.size(); i++) {
             StarRocksParser.SelectItemContext item = items.get(i);
             if (item instanceof StarRocksParser.SelectExpressionContext) {
-                Projection projection = projection((StarRocksParser.SelectExpressionContext) item, i, false);
-                if (projection != null) {
-                    projections.add(projection);
+                StarRocksParser.SelectExpressionContext selected = (StarRocksParser.SelectExpressionContext) item;
+                StarRocksParser.ExpressionContext expression = selected.expression();
+                Projection projection = projection(selected, i, false);
+                if (projection == null) {
+                    projection = new Projection(sourceColumns(expression), expression.getText(), expression.getText(), i);
                 }
+                projection.incompleteExpression = incompleteSubqueryProjection(expression, projection.sourceColumns.isEmpty());
+                projections.add(projection);
             } else if (item instanceof StarRocksParser.SelectQualifiedStarContext) {
                 StarRocksParser.SelectQualifiedStarContext star = (StarRocksParser.SelectQualifiedStarContext) item;
                 projections.add(wildcardProjection(

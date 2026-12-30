@@ -771,6 +771,29 @@ public class StarRocksDialectParserTest {
     }
 
     @Test
+    public void preservesSourcesAndUncertaintyAcrossStarRocksScalarSubqueries() {
+        for (String alias : list("", " AS subtotal")) {
+            String sql = "SELECT (SELECT MAX(l.amount + fee)" + alias
+                    + " FROM app.lines l JOIN app.adjustments a ON l.id = a.line_id) AS combined";
+            LineageResult partial = LineSql.parse(sql, SqlDialect.STARROCKS);
+            assertColumnLineage(list("combined <- app.lines.amount"), partial);
+            assertEquals(ColumnSourceStatus.PARTIAL, partial.getColumnLineage().get(0).getSourceStatus());
+            assertTrue(partial.getDiagnostics().stream().anyMatch(d -> d.getCode().equals("COLUMN_LINEAGE_PARTIAL")));
+
+            ParseContext context = new ParseContext();
+            context.getTableColumns().put("app.lines", new LinkedHashSet<>(list("id", "amount")));
+            context.getTableColumns().put("app.adjustments", new LinkedHashSet<>(list("line_id", "fee")));
+            LineageResult resolved = parser.parse(sql, ParseOptions.defaults(), context);
+            assertColumnLineage(list("combined <- app.lines.amount, app.adjustments.fee"), resolved);
+            assertEquals(ColumnSourceStatus.RESOLVED, resolved.getColumnLineage().get(0).getSourceStatus());
+        }
+
+        LineageResult constant = LineSql.parse("SELECT (SELECT 7) AS scalar", SqlDialect.STARROCKS);
+        assertEquals(ColumnSourceStatus.SOURCE_FREE, constant.getColumnLineage().get(0).getSourceStatus());
+        assertTrue(constant.getDiagnostics().isEmpty());
+    }
+
+    @Test
     public void scriptKeepsKnownRelationsAfterCreateIfNotExists() {
         List<LineageResult> results = LineSql.parseScript(
                 "CREATE TABLE sales.t (id INT, price INT) DUPLICATE KEY(id);"
