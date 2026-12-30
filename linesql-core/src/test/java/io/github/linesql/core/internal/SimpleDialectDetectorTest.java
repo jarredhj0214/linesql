@@ -392,6 +392,17 @@ public class SimpleDialectDetectorTest {
     }
 
     @Test
+    public void distinguishesMysqlScheduledEventsFromPostgresqlEventTriggers() {
+        assertFirst(SqlDialect.MYSQL, "CREATE EVENT app.daily_job ON SCHEDULE EVERY 1 DAY DO SELECT 1");
+        assertFirst(SqlDialect.MYSQL, "ALTER EVENT app.daily_job DISABLE");
+        assertFirst(SqlDialect.MYSQL, "DROP EVENT IF EXISTS app.daily_job");
+        assertFirst(SqlDialect.MYSQL, "SHOW CREATE EVENT app.daily_job");
+        assertFirst(SqlDialect.MYSQL, "SHOW EVENTS");
+        assertFirst(SqlDialect.POSTGRESQL, "CREATE EVENT TRIGGER audit_ddl ON ddl_command_end EXECUTE FUNCTION log_ddl()");
+        assertFalse(detector.detect("DROP EVENT TRIGGER audit_ddl").contains(SqlDialect.MYSQL));
+    }
+
+    @Test
     public void doesNotMisclassifyMySqlOnDuplicateKeyAsStarRocks() {
         List<SqlDialect> candidates = detector.detect(
                 "insert into mart.t(c1) select a from app.s on duplicate key update c1 = values(c1)");

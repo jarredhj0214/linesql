@@ -478,6 +478,10 @@ public class SimpleDialectDetector implements DialectDetector {
 
     private static final String MYSQL_INSERT_TARGET = "^\\s*insert\\s+(?:into\\s+)?" + SQL_IDENTIFIER
             + "(?:\\s*\\.\\s*" + SQL_IDENTIFIER + ")?";
+    private static final Pattern MYSQL_SCHEDULED_EVENT = Pattern.compile(
+            "^\\s*(?:(?:create|alter|drop)\\s+event\\b(?!\\s+trigger\\b)"
+                    + "|show\\s+(?:create\\s+event|events)\\b)");
+
     private static final Pattern MYSQL_INSERT_FORMS = Pattern.compile(
             "^\\s*insert\\s+(?:low_priority|high_priority|delayed|ignore)\\b"
                     + "|" + MYSQL_INSERT_TARGET + "(?:\\s+set\\s+" + SQL_IDENTIFIER + "\\s*="
@@ -871,6 +875,7 @@ public class SimpleDialectDetector implements DialectDetector {
                 || (!sparkJsonTableSignal && !oracleJsonTableType && JSON_TABLE_CALL.matcher(unquotedSyntax).find())
                 || MYSQL_DUPLICATE_KEY_UPDATE.matcher(unquotedSyntax).find()
                 || MYSQL_INSERT_FORMS.matcher(relationSyntax).find()
+                || MYSQL_SCHEDULED_EVENT.matcher(relationSyntax).find()
                 || (unquotedSyntax.contains("->") && containsSignatureOutsideQuotes(MYSQL_JSON_ARROW_OR_QUOTE, normalized))
                 || (!sparkSignal && weakMySqlExpressionSignal)) {
             candidates.add(candidate(SqlDialect.MYSQL, 0.97, "MySQL-specific write, DML, LOAD, JSON, or LIMIT syntax"));
