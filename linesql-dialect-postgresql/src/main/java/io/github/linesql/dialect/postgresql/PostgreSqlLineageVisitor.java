@@ -63,6 +63,7 @@ class PostgreSqlLineageVisitor extends PostgreSqlParserBaseVisitor<Void> {
     private int setColumnCount = -1;
     private int selectedColumnCount = -1;
     private int firstUnknownStarOrdinal = Integer.MAX_VALUE;
+    private boolean expandAliasedPhysicalStars;
     private final List<ColumnRef> unresolvedStarSources = new ArrayList<>();
     private boolean suppressColumnLineage;
     private PostgreSqlParser.SelectClauseContext positionalSelect;
@@ -2620,9 +2621,13 @@ class PostgreSqlLineageVisitor extends PostgreSqlParserBaseVisitor<Void> {
             PostgreSqlParser.SelectQualifiedStarContext star = (PostgreSqlParser.SelectQualifiedStarContext) item;
             String qualifier = starQualifier(star.qualifiedName());
             String relation = derivedAliases.get(qualifier);
-            return knownColumnRelations.contains(relation)
-                    ? addKnownRelationProjections(relation, qualifier, item.getText(), ordinal, Collections.emptySet())
-                    : 0;
+            if (knownColumnRelations.contains(relation)) {
+                return addKnownRelationProjections(relation, qualifier, item.getText(), ordinal, Collections.emptySet());
+            }
+            return relation == null ? addOrderedPhysicalStarProjections(tableForQualifier(qualifier), item, ordinal) : 0;
+        }
+        if (visibleRelations.size() == 1 && visibleRelations.get(0).table != null) {
+            return addOrderedPhysicalStarProjections(visibleRelations.get(0).table, item, ordinal);
         }
         if (visibleRelations.stream().anyMatch(relation -> !knownColumnRelations.contains(relation.derivedName))) {
             return 0;
@@ -2642,6 +2647,23 @@ class PostgreSqlLineageVisitor extends PostgreSqlParserBaseVisitor<Void> {
                     ordinal + width, mergedKeys);
         }
         return width;
+    }
+
+    private int addOrderedPhysicalStarProjections(
+            TableRef table, PostgreSqlParser.SelectItemContext item, int ordinal) {
+        if (!expandAliasedPhysicalStars || context == null || table == null) {
+            return 0;
+        }
+        Set<String> schema = context.getTableColumns().get(catalogTableKey(table));
+        if (!(schema instanceof LinkedHashSet)) {
+            return 0;
+        }
+        int position = ordinal;
+        for (String column : schema) {
+            projections.add(new Projection(Collections.singletonList(SourceColumn.resolved(new ColumnRef(table, column))),
+                    column, item.getText(), position++));
+        }
+        return position - ordinal;
     }
 
     private int addKnownRelationProjections(String relation, String qualifier, String expression, int ordinal,
@@ -3267,7 +3289,10 @@ class PostgreSqlLineageVisitor extends PostgreSqlParserBaseVisitor<Void> {
         relationVisitor.derivedAliases.putAll(derivedAliases);
         relationVisitor.derivedReferences.addAll(derivedReferences);
         if (!columnAliases.isEmpty()) {
-            relationVisitor.positionalSelect = fullyExplicitSelect(query.queryTerm());
+            PostgreSqlParser.QuerySpecificationContext specification = topLevelQuerySpecification(query);
+            relationVisitor.positionalSelect = specification == null
+                    ? fullyExplicitSelect(query.queryTerm()) : specification.selectClause();
+            relationVisitor.expandAliasedPhysicalStars = specification != null;
         }
         relationVisitor.preserveDerivedPositions = true;
         relationVisitor.visit(query);
@@ -3275,12 +3300,19 @@ class PostgreSqlLineageVisitor extends PostgreSqlParserBaseVisitor<Void> {
 
         Map<String, List<ColumnRef>> columns = new LinkedHashMap<>();
         List<ColumnLineage> lineages = relationResult.getColumnLineage();
-        for (int i = 0; i < lineages.size(); i++) {
+        int knownAliasPrefix = relationVisitor.firstUnknownStarOrdinal;
+        boolean aliasesCrossWildcard = knownAliasPrefix < columnAliases.size();
+        for (int i = 0; i < lineages.size() && (!aliasesCrossWildcard || i < knownAliasPrefix); i++) {
             ColumnLineage lineage = lineages.get(i);
             boolean unknownWildcard = "*".equals(lineage.getTarget().getName()) && lineage.getExpression() == null;
             String columnName = !unknownWildcard && i < columnAliases.size()
                     ? columnAliases.get(i) : lineage.getTarget().getName();
             columns.put(columnName, lineage.getSources());
+        }
+        if (aliasesCrossWildcard) {
+            for (int i = knownAliasPrefix; i < columnAliases.size(); i++) {
+                columns.put(columnAliases.get(i), ColumnSources.incomplete(Collections.emptyList()));
+            }
         }
         if (!relationVisitor.unresolvedStarSources.isEmpty()) {
             List<ColumnRef> existing = columns.getOrDefault("*", Collections.emptyList());

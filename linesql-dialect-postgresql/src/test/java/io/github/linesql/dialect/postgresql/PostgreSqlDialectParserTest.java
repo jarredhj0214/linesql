@@ -3,6 +3,8 @@ package io.github.linesql.dialect.postgresql;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.linesql.core.LineSql;
+import io.github.linesql.core.model.ColumnSourceStatus;
+import io.github.linesql.core.model.ColumnLineage;
 import io.github.linesql.core.model.LineageResult;
 import io.github.linesql.core.model.ParseContext;
 import io.github.linesql.core.model.ParseOptions;
@@ -29,6 +31,31 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 public class PostgreSqlDialectParserTest {
+
+    @Test
+    public void bindsPostgresWildcardAliasesOnlyWithOrderedInputColumns() {
+        String[] queries = {
+            "WITH stage(order_id, total) AS (SELECT * FROM app.orders) SELECT total FROM stage",
+            "SELECT stage.total FROM (SELECT * FROM app.orders) AS stage(order_id, total)"
+        };
+        for (String sql : queries) {
+            ParseContext context = new ParseContext();
+            context.getTableColumns().put("app.orders",
+                    new java.util.LinkedHashSet<>(java.util.Arrays.asList("id", "amount")));
+            LineageResult resolved = LineSql.parse(sql, SqlDialect.POSTGRESQL, context);
+            assertEquals(sql, "amount", resolved.getColumnLineage().get(0).getSources().get(0).getName());
+            assertEquals(sql, new TableRef(null, "app", "orders"),
+                    resolved.getColumnLineage().get(0).getSources().get(0).getTable());
+
+            LineageResult unknown = LineSql.parse(sql, SqlDialect.POSTGRESQL);
+            ColumnLineage output = java.util.stream.Stream.concat(unknown.getColumnLineage().stream(),
+                    unknown.getUnresolvedColumns().stream()).filter(c -> c.getTarget().getName().equals("total"))
+                    .findFirst().get();
+            assertEquals(sql, ColumnSourceStatus.UNRESOLVED, output.getSourceStatus());
+            assertTrue(sql, output.getSources().isEmpty());
+        }
+    }
+
     private final PostgreSqlDialectParser parser = new PostgreSqlDialectParser();
 
     @Test
