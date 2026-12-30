@@ -746,6 +746,8 @@ public class SimpleDialectDetector implements DialectDetector {
                     // An unqualified relation needs its own alias to distinguish it from a T-SQL bracketed table.
                     + "|(?!as\\b)" + SQL_IDENTIFIER + "\\s+(?:as\\s+)?" + SQL_IDENTIFIER
                     + "\\s+(?=(?:on|using)\\b))");
+    private static final Pattern STARROCKS_EXTERNAL_TABLE_REFRESH =
+            Pattern.compile("^\\s*refresh\\s+external\\s+table\\b");
     private static final Pattern STARROCKS_MATERIALIZED_VIEW_OPTIONS = Pattern.compile(
             "^\\s*alter\\s+materialized\\s+view\\s+" + SQL_IDENTIFIER + "(?:\\s*\\.\\s*" + SQL_IDENTIFIER + ")*\\s+"
                     + "(?:(?:active|inactive)(?=\\s*(?:;|$))|set\\s*\\("
@@ -1321,6 +1323,8 @@ public class SimpleDialectDetector implements DialectDetector {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.99, "StarRocks view or database-wide privileges syntax"));
         } else if (STARROCKS_VIEW_DEFINITION.matcher(normalized).find()) {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.99, "StarRocks view dialect, column comments, or security syntax"));
+        } else if (STARROCKS_EXTERNAL_TABLE_REFRESH.matcher(unquotedSyntax).find()) {
+            candidates.add(candidate(SqlDialect.STARROCKS, 0.99, "StarRocks REFRESH EXTERNAL TABLE"));
         } else if (STARROCKS_MATERIALIZED_VIEW_OPTIONS.matcher(relationSyntax).find()
                 || (containsStatementSeparator && unquotedSyntax.contains("materialized")
                         && hasStatementInScript(unwrapped, SqlDialect.STARROCKS, STARROCKS_MATERIALIZED_VIEW_OPTIONS))) {
