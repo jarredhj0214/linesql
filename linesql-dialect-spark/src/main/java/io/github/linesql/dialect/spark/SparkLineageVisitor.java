@@ -1449,8 +1449,10 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     @Override
     public Void visitDeleteFromTable(SqlBaseParser.DeleteFromTableContext ctx) {
         result.setStatementType(StatementType.DELETE);
-        addOutput(ctx.identifierReference());
-        return visitChildren(ctx);
+        addOutput(ctx.identifierReference(), ctx.tableAlias());
+        TableRef target = outputTables.isEmpty() ? null : outputTables.iterator().next();
+        collectWritePredicateUsages(ctx.whereClause(), target);
+        return null;
     }
 
     @Override
@@ -1459,11 +1461,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         addOutput(ctx.identifierReference(), ctx.tableAlias());
         TableRef target = outputTables.isEmpty() ? null : outputTables.iterator().next();
         collectSubqueryInputs(ctx.setClause());
-        if (ctx.whereClause() != null) {
-            collectSubqueryInputs(ctx.whereClause());
-            addUpdateColumnUsages(ColumnUsageType.WHERE, sourceColumnsExcludingSubqueries(ctx.whereClause()), target);
-            addColumnUsages(ColumnUsageType.WHERE, queryProjectionSourceColumns(ctx.whereClause()));
-        }
+        collectWritePredicateUsages(ctx.whereClause(), target);
         result.setColumnLineage(readAssignments(ctx.setClause().assignmentList(), target));
         result.setInputTables(new ArrayList<>(inputTables));
         result.setOutputTables(new ArrayList<>(outputTables));
@@ -3559,11 +3557,14 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         return refs;
     }
 
-    private void addUpdateColumnUsages(ColumnUsageType type, List<SourceColumn> sourceColumns, TableRef defaultTarget) {
-        List<ColumnRef> refs = assignmentColumnRefs(sourceColumns, defaultTarget);
-        if (refs != null) {
-            LineageModelUtils.addColumnUsages(result, type, refs);
+    private void collectWritePredicateUsages(SqlBaseParser.WhereClauseContext predicate, TableRef target) {
+        if (predicate == null) {
+            return;
         }
+        collectSubqueryInputs(predicate);
+        List<ColumnRef> targetRefs = assignmentColumnRefs(sourceColumnsExcludingSubqueries(predicate), target);
+        LineageModelUtils.addColumnUsages(result, ColumnUsageType.WHERE, targetRefs);
+        addColumnUsages(ColumnUsageType.WHERE, queryProjectionSourceColumns(predicate));
     }
 
     private void collectSubqueryInputs(ParseTree tree) {

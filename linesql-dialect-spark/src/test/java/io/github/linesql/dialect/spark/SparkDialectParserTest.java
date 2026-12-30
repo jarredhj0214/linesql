@@ -545,6 +545,25 @@ public class SparkDialectParserTest {
     }
 
     @Test
+    public void resolvesSparkDeleteWhereColumnsAgainstTheTargetAndSubqueries() {
+        LineageResult aliased = LineSql.parse("DELETE FROM app.orders AS o WHERE o.expired = true", SqlDialect.SPARK);
+        assertEquals(Collections.singletonList("WHERE:app.orders.expired"), whereUsages(aliased));
+        assertEquals(Collections.singletonList("app.orders"), aliased.getOutputTables().stream()
+                .map(SparkDialectParserTest::tableName).collect(Collectors.toList()));
+        assertTrue(aliased.getInputTables().isEmpty());
+
+        LineageResult unqualified = LineSql.parse("DELETE FROM app.orders WHERE expired = true", SqlDialect.SPARK);
+        assertEquals(Collections.singletonList("WHERE:app.orders.expired"), whereUsages(unqualified));
+
+        LineageResult nested = LineSql.parse("DELETE FROM app.orders o WHERE o.order_id IN "
+                + "(SELECT d.id FROM app.discarded d WHERE d.expired)", SqlDialect.SPARK);
+        assertEquals(new LinkedHashSet<>(Arrays.asList("WHERE:app.orders.order_id", "WHERE:app.discarded.id",
+                "WHERE:app.discarded.expired")), new LinkedHashSet<>(whereUsages(nested)));
+        assertEquals(Collections.singletonList("app.discarded"), nested.getInputTables().stream()
+                .map(SparkDialectParserTest::tableName).collect(Collectors.toList()));
+    }
+
+    @Test
     public void attributesUnqualifiedJoinPredicateColumnsOnlyWhenTheirOwnerCanBeResolved() {
         String sql = "SELECT l.id FROM app.left_events l JOIN app.right_events r ON l.id = r.id "
                 + "WHERE amount > 0 AND r.active";
