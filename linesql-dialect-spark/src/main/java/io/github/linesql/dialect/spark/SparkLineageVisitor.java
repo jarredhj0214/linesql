@@ -3918,6 +3918,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
                 if (schemaRefs == null) {
                     return null;
                 }
+                incomplete |= ColumnSources.isIncomplete(schemaRefs);
                 refs.addAll(schemaRefs);
                 continue;
             } else if (table == null) {

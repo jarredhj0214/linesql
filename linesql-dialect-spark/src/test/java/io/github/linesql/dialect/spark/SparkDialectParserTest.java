@@ -423,6 +423,26 @@ public class SparkDialectParserTest {
     }
 
     @Test
+    public void preservesDerivedSourceStatusAfterSchemaDisambiguation() {
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("app.metadata", new LinkedHashSet<>(Collections.singletonList("key")));
+        String sql = "WITH q AS (SELECT %s AS total FROM app.payments p JOIN app.fees f ON p.id = f.id) "
+                + "SELECT total FROM q CROSS JOIN app.metadata m";
+        LineageResult partial = LineSql.parse(String.format(sql, "p.amount + absent"), SqlDialect.SPARK, context);
+        assertEquals(ColumnSourceStatus.PARTIAL, partial.getColumnLineage().get(0).getSourceStatus());
+        assertEquals("app.payments.amount", columnName(partial.getColumnLineage().get(0).getSources().get(0)));
+        assertTrue(partial.getDiagnostics().stream().anyMatch(d -> "COLUMN_LINEAGE_PARTIAL".equals(d.getCode())));
+
+        LineageResult unresolved = LineSql.parse(String.format(sql, "absent"), SqlDialect.SPARK, context);
+        assertEquals(ColumnSourceStatus.UNRESOLVED, unresolved.getColumnLineage().get(0).getSourceStatus());
+        assertTrue(unresolved.getColumnLineage().get(0).getSources().isEmpty());
+
+        LineageResult literal = LineSql.parse(String.format(sql, "7"), SqlDialect.SPARK, context);
+        assertEquals(ColumnSourceStatus.SOURCE_FREE, literal.getColumnLineage().get(0).getSourceStatus());
+        assertTrue(literal.getDiagnostics().toString(), literal.getDiagnostics().isEmpty());
+    }
+
+    @Test
     public void namesColumnsMissingFromAnUpstreamCteProjection() {
         String ctes = "WITH base AS (SELECT id%s FROM app.events), "
                 + "ranked AS (SELECT *, ROW_NUMBER() OVER (ORDER BY id) AS rn FROM base) ";
