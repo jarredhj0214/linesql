@@ -887,6 +887,22 @@ public class LineSqlAutoDetectionIntegrationTest {
     }
 
     @Test
+    public void detectsStarRocksVarcharCastWithCommaLimit() {
+        LineageResult result = LineSql.parse("SELECT CAST(o.name AS VARCHAR) AS name, "
+                + "date_format(o.created_at, '%Y-%m-%d') AS day FROM app.orders o LIMIT 0, 20");
+        assertEquals(SqlDialect.STARROCKS, result.getDialect());
+        assertEquals(StatementType.SELECT, result.getStatementType());
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertEquals("orders", result.getInputTables().get(0).getName());
+        assertEquals("name", result.getColumnLineage().get(0).getSources().get(0).getName());
+
+        assertDialect(SqlDialect.MYSQL, "SELECT CAST(name AS CHAR) FROM app.orders LIMIT 0, 20");
+        assertDialect(SqlDialect.MYSQL, "SELECT 'CAST(x AS VARCHAR)', name FROM app.orders LIMIT 0, 20");
+        assertTrue(LineSql.parse("SELECT CAST(name AS VARCHAR) FROM app.orders LIMIT 20 OFFSET 0").getDialect()
+                != SqlDialect.STARROCKS);
+    }
+
+    @Test
     public void detectsStarRocksBareArraysWithUnnestAndSharedJsonFunctions() {
         LineageResult result = LineSql.parse("WITH dimensions AS (SELECT ['a', 'b'] AS tags) "
                 + "SELECT u.tag, JSON_QUERY(e.payload, '$.data') AS detail FROM app.events e "

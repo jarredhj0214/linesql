@@ -604,6 +604,9 @@ public class SimpleDialectDetector implements DialectDetector {
             "(?:^|;)\\s*insert\\s+into\\s+blackhole\\s*\\(\\s*\\)");
     private static final Pattern STARROCKS_ASSERT_ROWS = Pattern.compile(
             "\\b(?:from|join)\\s+assert_rows\\s*\\(\\s*(?:select|with)\\b");
+    private static final Pattern COMMA_LIMIT = Pattern.compile("\\blimit\\s+\\d+\\s*,\\s*\\d+(?![\\w.])");
+    private static final Pattern STARROCKS_VARCHAR_CAST = Pattern.compile(
+            "\\bcast\\s*\\([^();]+\\bas\\s+varchar\\s*(?:\\(\\s*\\d+\\s*\\))?\\s*\\)");
     private static final String STARROCKS_ARRAY_ELEMENT =
             "(?:" + SINGLE_QUOTED_STRING + "|[+-]?\\d+(?:\\.\\d+)?|true|false|null)";
     private static final Pattern STARROCKS_BARE_ARRAY_LITERAL_OR_QUOTE = Pattern.compile(
@@ -785,9 +788,10 @@ public class SimpleDialectDetector implements DialectDetector {
                 || hasStrongSparkSignal(relationSyntax);
         boolean sparkSignal = strongSparkSignal || hasGeneralSparkSignal(relationSyntax);
         boolean mysqlSystemVariable = MYSQL_SYSTEM_VARIABLE.matcher(unquotedSyntax).find();
+        boolean commaLimit = COMMA_LIMIT.matcher(unquotedSyntax).find();
         boolean weakMySqlExpressionSignal = unquotedSyntax.matches("(?s).*\\bdiv\\b.*")
                 || unquotedSyntax.matches("(?s).*\\bmod\\b.*")
-                || unquotedSyntax.matches("(?s).*\\blimit\\s+\\d+\\s*,\\s*\\d+.*");
+                || commaLimit;
 
         boolean sparkAsofJoin = hasSparkAsofJoin(unquotedSyntax);
         boolean oracleJsonTableType = unquotedSyntax.contains("json_table") && hasOracleJsonType(
@@ -1225,6 +1229,8 @@ public class SimpleDialectDetector implements DialectDetector {
                 QUOTED_IDENTIFIER.matcher(relationSyntax).replaceAll("quoted_identifier")).find())
                 || (relationSyntax.indexOf('[') >= 0 && STARROCKS_BRACKET_JOIN_HINT.matcher(relationSyntax).find())) {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.99, "StarRocks index or bracketed join hint syntax"));
+        } else if (commaLimit && STARROCKS_VARCHAR_CAST.matcher(unquotedSyntax).find()) {
+            candidates.add(candidate(SqlDialect.STARROCKS, 0.98, "StarRocks VARCHAR cast and comma LIMIT"));
         } else if (relationSyntax.indexOf('[') >= 0 && STARROCKS_UNNEST_JOIN.matcher(unquotedSyntax).find()
                 && containsSignatureOutsideQuotes(STARROCKS_BARE_ARRAY_LITERAL_OR_QUOTE, normalized)) {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.99, "StarRocks bare array literal with UNNEST"));
