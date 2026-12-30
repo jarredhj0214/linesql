@@ -130,7 +130,7 @@ selectItemList
     ;
 
 selectItem
-    : expression (AS? alias=identifier)?                             #selectExpression
+    : expression (AS? (alias=identifier | quotedAlias=string))?      #selectExpression
     | qualifiedName DOT STAR excludeClause?                          #selectQualifiedStar
     | STAR excludeClause?                                            #selectStar
     ;
