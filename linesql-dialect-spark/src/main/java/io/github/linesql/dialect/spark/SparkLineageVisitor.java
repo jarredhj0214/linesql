@@ -2,6 +2,7 @@ package io.github.linesql.dialect.spark;
 
 import io.github.linesql.core.model.ColumnLineage;
 import io.github.linesql.core.model.ColumnRef;
+import io.github.linesql.core.model.ColumnSourceStatus;
 import io.github.linesql.core.model.ColumnSources;
 import io.github.linesql.core.model.ColumnUsageType;
 import io.github.linesql.core.model.Diagnostic;
@@ -58,6 +59,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     private final Map<SqlBaseParser.RelationContext, Map<String, List<ColumnRef>>> relationJoinKeys =
             new IdentityHashMap<>();
     private Map<String, List<ColumnRef>> usingJoinKeys = Collections.emptyMap();
+    private List<String> directUsingStarKeys = Collections.emptyList();
     private TableRef firstVisibleInputTable;
     private int visibleRelationCount;
     private int selectExpressionCount;
@@ -191,6 +193,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         branch.qualifiedColumnHints.putAll(qualifiedColumnHints);
         branch.visibleRelations.addAll(visibleRelations);
         branch.usingJoinKeys = usingJoinKeys;
+        branch.directUsingStarKeys = directUsingStarKeys;
         branch.visibleRelationCount = visibleRelationCount;
         branch.firstVisibleInputTable = firstVisibleInputTable;
         return branch;
@@ -1851,7 +1854,38 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         usingJoinKeys = ctx.relation().size() == 1 && ctx.pivotClause() == null && ctx.unpivotClause() == null
                 ? relationJoinKeys.getOrDefault(ctx.relation(0), Collections.emptyMap())
                 : Collections.emptyMap();
+        directUsingStarKeys = usingJoinKeys.isEmpty() ? Collections.emptyList() : directUsingStarKeys(ctx.relation(0));
         return null;
+    }
+
+    private List<String> directUsingStarKeys(SqlBaseParser.RelationContext relation) {
+        // A flat two-input USING join establishes the merged key order without guessing nested wildcard widths.
+        if (visibleRelations.size() != 2 || relation.relationExtension().size() != 1) {
+            return Collections.emptyList();
+        }
+        SqlBaseParser.JoinRelationContext join = relation.relationExtension(0).joinRelation();
+        if (join == null || join.joinType() == null || join.joinPostfix() == null) {
+            return Collections.emptyList();
+        }
+        SqlBaseParser.JoinTypeContext type = join.joinType();
+        SqlBaseParser.JoinCriteriaContext criteria = join.joinPostfix().joinCriteria();
+        if (type.SEMI() != null || type.ANTI() != null || type.CROSS() != null || criteria == null) {
+            return Collections.emptyList();
+        }
+        List<String> names = identifierNames(criteria.identifierList());
+        for (VisibleRelation input : visibleRelations) {
+            Map<String, List<ColumnRef>> columns = derivedColumnLineage.get(input.derivedName);
+            List<ColumnLineage> positions = derivedOutputPositions.get(columns);
+            if (positions == null || positions.stream().anyMatch(column -> "*".equals(column.getTarget().getName()))) {
+                return Collections.emptyList();
+            }
+            for (String name : names) {
+                if (positions.stream().filter(column -> name.equalsIgnoreCase(column.getTarget().getName())).count() != 1) {
+                    return Collections.emptyList();
+                }
+            }
+        }
+        return names;
     }
 
     @Override
@@ -1944,6 +1978,9 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         List<ColumnRef> refs = keys.get(key);
         if (refs != null) {
             return refs;
+        }
+        if (end - start == 1) {
+            return usingColumnRefs(visibleRelations.get(start), column);
         }
         refs = new ArrayList<>();
         for (int i = start; i < end; i++) {
@@ -2363,6 +2400,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         lateralViewOutputs.clear();
         pipeAssignedColumns.clear();
         usingJoinKeys = Collections.emptyMap();
+        directUsingStarKeys = Collections.emptyList();
         visibleRelations.clear();
         visibleRelations.add(VisibleRelation.derived(relation));
         visibleRelationCount = 1;
@@ -3198,10 +3236,28 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     private void addStarColumnLineage(List<ColumnLineage> columnLineage,
                                       TableRef targetTable,
                                       Projection projection) {
-        columnLineage.addAll(starColumnLineage(targetTable, projection));
+        List<ColumnLineage> expanded = starColumnLineage(targetTable, projection);
         if (projection.starQualifier != null) {
+            columnLineage.addAll(expanded);
             return;
         }
+        if (!directUsingStarKeys.isEmpty()) {
+            Set<String> merged = new LinkedHashSet<>();
+            for (String name : directUsingStarKeys) {
+                String key = name.toLowerCase(Locale.ROOT);
+                List<ColumnRef> refs = usingJoinKeys.get(key);
+                merged.add(key);
+                if (refs.isEmpty() && ColumnSources.status(refs) == ColumnSourceStatus.UNKNOWN) {
+                    refs = ColumnSources.incomplete(refs);
+                }
+                if (ColumnSources.isIncomplete(refs) && !projection.excludedStarColumns.contains(key)) {
+                    recordUnresolvedProjection(name);
+                }
+                addDerivedStarColumn(columnLineage, targetTable, projection, name, ColumnSources.complete(refs));
+            }
+            expanded.removeIf(column -> merged.contains(column.getTarget().getName().toLowerCase(Locale.ROOT)));
+        }
+        columnLineage.addAll(expanded);
         // LATERAL VIEW appends its outputs after the input columns, including across derived queries.
         for (LateralViewOutput output : lateralViewOutputs) {
             if (projection.excludedStarColumns.contains(output.name.toLowerCase(Locale.ROOT))) {
@@ -3632,7 +3688,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         if (columns == null) {
             return new ArrayList<>();
         }
-        List<ColumnRef> refs = columns.get(columnName);
+        List<ColumnRef> refs = columns.get(columnName.toLowerCase(Locale.ROOT));
         if (refs != null) {
             return refs;
         }
