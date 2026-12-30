@@ -68,6 +68,25 @@ public class LineSqlAutoDetectionIntegrationTest {
     }
 
     @Test
+    public void recognizesPostgresViewSchemaMoves() {
+        for (String kind : Arrays.asList("VIEW", "MATERIALIZED VIEW")) {
+            String sql = "ALTER " + kind + " IF EXISTS mart.\"Daily Orders\" SET SCHEMA \"Archive Region\"";
+            LineageResult explicit = LineSql.parse(sql, SqlDialect.POSTGRESQL);
+            LineageResult automatic = LineSql.parse(sql);
+            assertEquals(SqlDialect.POSTGRESQL, automatic.getDialect());
+            assertEquals(StatementType.ALTER_VIEW, automatic.getStatementType());
+            assertEquals(Collections.singletonList(new TableRef(null, "mart", "Daily Orders")),
+                    automatic.getInputTables());
+            assertEquals(Collections.singletonList(new TableRef(null, "Archive Region", "Daily Orders")),
+                    automatic.getOutputTables());
+            assertEquals(explicit.getInputTables(), automatic.getInputTables());
+            assertEquals(explicit.getOutputTables(), automatic.getOutputTables());
+        }
+        assertDialect(SqlDialect.SPARK, "ALTER VIEW mart.daily_orders AS SELECT id FROM sales.orders");
+        assertDialect(SqlDialect.SPARK, "SELECT 'ALTER VIEW mart.daily_orders SET SCHEMA archive' AS example");
+    }
+
+    @Test
     public void recognizesPostgresPartitionAttachmentAndDetachment() {
         String[] queries = {
             "ALTER TABLE IF EXISTS app.events ATTACH PARTITION app.events_default DEFAULT",
