@@ -595,6 +595,9 @@ public class SimpleDialectDetector implements DialectDetector {
             "^\\s*show\\s+create\\s+view\\s+" + SQL_IDENTIFIER
                     + "(?:\\s*\\.\\s*" + SQL_IDENTIFIER + ")?\\s*;?\\s*$", Pattern.CASE_INSENSITIVE);
     private static final String ORACLE_RELATION_IDENTIFIER = "(?:" + ORACLE_NAME + "|" + DOUBLE_QUOTED_IDENTIFIER + ")";
+    private static final Pattern ORACLE_COMPILE_DDL = Pattern.compile(
+            "^\\s*alter\\s+(?:procedure|function|materialized\\s+view)\\s+" + ORACLE_RELATION_IDENTIFIER
+                    + "(?:\\s*\\.\\s*" + ORACLE_RELATION_IDENTIFIER + ")?\\s+compile\\b");
     private static final Pattern ORACLE_CURRENT_SCHEMA = Pattern.compile(
             "^\\s*alter\\s+session\\s+set\\s+current_schema\\s*=\\s*" + ORACLE_RELATION_IDENTIFIER
                     + "(?=\\s*(?:;|$))");
@@ -1433,6 +1436,8 @@ public class SimpleDialectDetector implements DialectDetector {
             candidates.add(candidate(SqlDialect.ORACLE, 0.99, "Oracle multitable INSERT syntax"));
         } else if (ORACLE_VIEW_DDL_OPTIONS.matcher(relationSyntax).find()) {
             candidates.add(candidate(SqlDialect.ORACLE, 0.98, "Oracle view or materialized view options"));
+        } else if (unquotedSyntax.contains("compile") && ORACLE_COMPILE_DDL.matcher(relationSyntax).find()) {
+            candidates.add(candidate(SqlDialect.ORACLE, 0.99, "Oracle object compilation"));
         } else if (ORACLE_PACKAGE_DDL.matcher(unquotedSyntax).find()) {
             candidates.add(candidate(SqlDialect.ORACLE, 0.99, "Oracle package DDL"));
         } else if (ORACLE_ANONYMOUS_BLOCK_START.matcher(unquotedSyntax).find()
