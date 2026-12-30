@@ -876,6 +876,28 @@ public class LineSqlAutoDetectionIntegrationTest {
     }
 
     @Test
+    public void detectsSqlServerFullTextTableRelation() {
+        String freetext = "SELECT hits.rank FROM FREETEXTTABLE(dbo.documents, body, 'data governance') AS hits";
+        String contains = "SELECT hits.rank FROM dbo.documents AS doc "
+                + "INNER JOIN CONTAINSTABLE([dbo].[documents], title, 'lineage') AS hits ON hits.[key] = doc.id";
+        for (String sql : Arrays.asList(freetext, contains)) {
+            LineageResult result = LineSql.parse(sql);
+            assertEquals(SqlDialect.SQLSERVER, result.getDialect());
+            assertEquals(StatementType.SELECT, result.getStatementType());
+            TableRef documents = new TableRef(null, "dbo", "documents");
+            assertEquals(Collections.singletonList(documents), result.getInputTables());
+            assertTrue(result.getColumnUsages().stream().anyMatch(usage -> usage.getType() == ColumnUsageType.WHERE
+                    && documents.equals(usage.getColumn().getTable())
+                    && Arrays.asList("body", "title").contains(usage.getColumn().getName())));
+            assertTrue(result.getDiagnostics().stream().noneMatch(diagnostic ->
+                    diagnostic.getSeverity() == DiagnosticSeverity.ERROR));
+        }
+        assertDialect(SqlDialect.SPARK,
+                "SELECT 'FROM FREETEXTTABLE(dbo.documents, body, search_term)' AS example");
+        assertDialect(SqlDialect.SPARK, "SELECT 1 /* JOIN CONTAINSTABLE(dbo.documents, body, search_term) */");
+    }
+
+    @Test
     public void detectsSqlServerExternalModelsAndEmbeddingSyntax() {
         assertDialect(SqlDialect.SQLSERVER, "SELECT AI_GENERATE_EMBEDDINGS(body USE MODEL encode_text"
                 + " PARAMETERS @settings) AS embedding FROM dbo.documents");
