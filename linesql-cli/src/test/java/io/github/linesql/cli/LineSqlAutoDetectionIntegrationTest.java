@@ -3291,6 +3291,27 @@ public class LineSqlAutoDetectionIntegrationTest {
         }
     }
 
+    @Test
+    public void recognizesSqlServerTableTypesAndScopedPrincipalDdl() {
+        String[] queries = {
+            "CREATE TYPE dbo.OrderList AS TABLE (id bigint NOT NULL, note nvarchar(64))",
+            "CREATE USER [app_reader] FOR LOGIN [app_login]",
+            "ALTER ROLE db_datareader ADD MEMBER app_reader",
+            "ALTER ROLE [report readers] DROP MEMBER [app_reader]",
+            "CREATE DATABASE SCOPED CREDENTIAL file_cred WITH IDENTITY = 'local'",
+            "ALTER DATABASE SCOPED CREDENTIAL file_cred WITH IDENTITY = 'local' SECRET = 'test'",
+            "DROP DATABASE SCOPED CREDENTIAL file_cred"
+        };
+        for (String query : queries) {
+            LineageResult result = LineSql.parse(query);
+            assertEquals(query, SqlDialect.SQLSERVER, result.getDialect());
+            assertTrue(query, result.getDiagnostics().stream()
+                    .noneMatch(diagnostic -> diagnostic.getSeverity().name().equals("ERROR")));
+        }
+        assertDialect(SqlDialect.SPARK, "SELECT 'ALTER ROLE reports ADD MEMBER app_reader' AS literal");
+        assertDialect(SqlDialect.POSTGRESQL, "CREATE TYPE app.priority AS ENUM ('low', 'high')");
+    }
+
     private static void assertDialect(SqlDialect expected, String sql) {
         LineageResult result = LineSql.parse(sql);
 

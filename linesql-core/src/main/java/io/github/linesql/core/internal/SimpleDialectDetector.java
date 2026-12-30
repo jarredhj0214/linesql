@@ -424,6 +424,17 @@ public class SimpleDialectDetector implements DialectDetector {
             "\\bjson_(?:value|query|exists|object|array|objectagg|arrayagg)\\s*\\(");
     private static final Pattern QUOTED_IDENTIFIER = Pattern.compile(
             BACKTICK_IDENTIFIER + "|" + DOUBLE_QUOTED_IDENTIFIER + "|\\[(?:\\]\\]|[^\\]])*+\\]");
+    private static final String TSQL_DDL_NAME = "(?:" + TSQL_NAME + "|" + DOUBLE_QUOTED_IDENTIFIER
+            + "|\\[(?:\\]\\]|[^\\]])*+\\])";
+    private static final Pattern TSQL_TABLE_TYPE_OR_PRINCIPAL_DDL = Pattern.compile(
+            "^\\s*(?:create\\s+type\\s+" + TSQL_DDL_NAME + "(?:\\s*\\.\\s*" + TSQL_DDL_NAME + ")?"
+                    + "\\s+as\\s+table\\s*\\("
+                    + "|create\\s+user\\s+" + TSQL_DDL_NAME + "\\s+(?:for|from)\\s+login\\s+" + TSQL_DDL_NAME
+                    + "(?=\\s|;|$)"
+                    + "|alter\\s+role\\s+" + TSQL_DDL_NAME + "\\s+(?:add|drop)\\s+member\\s+" + TSQL_DDL_NAME
+                    + "(?=\\s|;|$)"
+                    + "|(?:create|alter|drop)\\s+database\\s+scoped\\s+credential\\b)");
+
     private static final String SINGLE_QUOTED_STRING = "'(?:''|\\\\.|[^'\\\\])*+'";
     private static final String POSTGRES_COPY_IDENTIFIER = "(?:" + POSTGRES_NAME + "|" + DOUBLE_QUOTED_IDENTIFIER + ")";
     private static final Pattern POSTGRES_COPY_COMMAND = Pattern.compile(
@@ -1421,6 +1432,8 @@ public class SimpleDialectDetector implements DialectDetector {
                 || (CREATE_VECTOR_INDEX.matcher(unquotedSyntax).find()
                     && !ORACLE_VECTOR_SCHEMA.matcher(unquotedSyntax).find())) {
             candidates.add(candidate(SqlDialect.SQLSERVER, 0.99, "SQL Server vector search or index syntax"));
+        } else if (TSQL_TABLE_TYPE_OR_PRINCIPAL_DDL.matcher(relationSyntax).find()) {
+            candidates.add(candidate(SqlDialect.SQLSERVER, 0.99, "SQL Server table type, principal, or credential definition"));
         } else if (SimpleStatementSplitter.startsDistinctSqlServerRoutine(relationSyntax)) {
             candidates.add(candidate(SqlDialect.SQLSERVER, 0.99, "SQL Server routine definition header"));
         } else if (sqlServerGo && TSQL_BATCH_ROUTINE.matcher(unquotedSyntax).find()) {
