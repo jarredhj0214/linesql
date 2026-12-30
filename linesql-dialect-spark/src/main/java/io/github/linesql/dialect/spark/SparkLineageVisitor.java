@@ -2956,16 +2956,28 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     }
 
     private static List<ColumnLineage> mergeSetColumnLineage(LineageResult left, LineageResult right) {
-        int size = Math.min(left.getColumnLineage().size(), right.getColumnLineage().size());
-        List<ColumnLineage> merged = new ArrayList<>();
+        List<ColumnLineage> leftColumns = left.getColumnLineage();
+        List<ColumnLineage> rightColumns = right.getColumnLineage();
+        int knownRightPrefix = rightColumns.size();
+        if (leftColumns.stream().noneMatch(column -> "*".equals(column.getTarget().getName()))) {
+            for (int i = 0; i < rightColumns.size(); i++) {
+                if ("*".equals(rightColumns.get(i).getTarget().getName())) {
+                    knownRightPrefix = i;
+                    break;
+                }
+            }
+        }
+        // The left branch supplies the output names. A right-side wildcard can occupy
+        // several positions, so only columns before it can be paired confidently.
+        boolean unknownRightWidth = knownRightPrefix < rightColumns.size();
+        int size = unknownRightWidth ? leftColumns.size() : Math.min(leftColumns.size(), rightColumns.size());
+        List<ColumnLineage> merged = new ArrayList<>(size);
         for (int i = 0; i < size; i++) {
-            ColumnLineage leftColumn = left.getColumnLineage().get(i);
-            ColumnLineage rightColumn = right.getColumnLineage().get(i);
-            ColumnLineage lineage = new ColumnLineage();
-            lineage.setTarget(leftColumn.getTarget());
-            lineage.setSources(LineageModelUtils.mergeColumnRefs(leftColumn.getSources(), rightColumn.getSources()));
-            lineage.setExpression(leftColumn.getExpression());
-            merged.add(lineage);
+            ColumnLineage leftColumn = leftColumns.get(i);
+            List<ColumnRef> sources = i < knownRightPrefix
+                    ? LineageModelUtils.mergeColumnRefs(leftColumn.getSources(), rightColumns.get(i).getSources())
+                    : ColumnSources.incomplete(leftColumn.getSources());
+            merged.add(LineageModelUtils.columnLineage(leftColumn.getTarget(), sources, leftColumn.getExpression()));
         }
         return merged;
     }

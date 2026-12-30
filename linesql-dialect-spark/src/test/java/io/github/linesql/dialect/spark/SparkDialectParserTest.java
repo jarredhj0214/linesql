@@ -919,6 +919,36 @@ public class SparkDialectParserTest {
     }
 
     @Test
+    public void preservesKnownUnionColumnsWhenTheRightWildcardWidthIsUnknown() {
+        LineageResult result = LineSql.parse("WITH stage AS (SELECT id, amount FROM app.current_sales "
+                + "UNION ALL SELECT * FROM app.history) SELECT id, amount FROM stage", SqlDialect.SPARK);
+        assertEquals(Arrays.asList("id", "amount"), result.getColumnLineage().stream()
+                .map(column -> column.getTarget().getName()).collect(Collectors.toList()));
+        for (ColumnLineage column : result.getColumnLineage()) {
+            assertEquals(ColumnSourceStatus.PARTIAL, column.getSourceStatus());
+            assertEquals(1, column.getSources().size());
+            assertEquals("app.current_sales." + column.getTarget().getName(), columnName(column.getSources().get(0)));
+        }
+        assertTrue(result.getDiagnostics().stream().anyMatch(d -> "COLUMN_LINEAGE_PARTIAL".equals(d.getCode())));
+    }
+
+    @Test
+    public void preservesUnionPrefixAndLaterBranchWithoutBindingColumnsAfterWildcard() {
+        LineageResult result = LineSql.parse("SELECT id, amount, currency FROM app.current_sales "
+                + "UNION ALL SELECT batch_id, *, last_field FROM app.history "
+                + "UNION ALL SELECT external_id, price, unit FROM app.external_sales", SqlDialect.SPARK);
+        assertEquals(3, result.getColumnLineage().size());
+        assertEquals(ColumnSourceStatus.RESOLVED, result.getColumnLineage().get(0).getSourceStatus());
+        assertEquals(Arrays.asList("app.current_sales.id", "app.history.batch_id", "app.external_sales.external_id"),
+                result.getColumnLineage().get(0).getSources().stream()
+                        .map(SparkDialectParserTest::columnName).collect(Collectors.toList()));
+        assertEquals(ColumnSourceStatus.PARTIAL, result.getColumnLineage().get(2).getSourceStatus());
+        assertEquals(Arrays.asList("app.current_sales.currency", "app.external_sales.unit"),
+                result.getColumnLineage().get(2).getSources().stream()
+                        .map(SparkDialectParserTest::columnName).collect(Collectors.toList()));
+    }
+
+    @Test
     public void preservesWildcardSourcesAcrossUnionStar() {
         LineageResult result = LineSql.parse("select * from ods.users union all select * from dwd.users");
 
