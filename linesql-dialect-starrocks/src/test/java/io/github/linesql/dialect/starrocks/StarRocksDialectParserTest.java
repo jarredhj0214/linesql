@@ -7,6 +7,7 @@ import io.github.linesql.core.internal.SimpleDialectDetector;
 import io.github.linesql.core.model.ColumnLineage;
 import io.github.linesql.core.model.ColumnSourceStatus;
 import io.github.linesql.core.model.ColumnUsage;
+import io.github.linesql.core.model.ColumnUsageType;
 import io.github.linesql.core.model.DiagnosticSeverity;
 import io.github.linesql.core.model.LineageResult;
 import io.github.linesql.core.model.ParseContext;
@@ -1357,6 +1358,37 @@ public class StarRocksDialectParserTest {
             assertTrue(result.getDiagnostics().stream().anyMatch(diagnostic ->
                     "COLUMN_LINEAGE_PARTIAL".equals(diagnostic.getCode())));
         }
+    }
+
+    @Test
+    public void pivotWildcardBindsGroupingColumnsBeforeGeneratedMeasures() {
+        String sql = "WITH p(id, total) AS (SELECT * FROM sales.orders "
+                + "PIVOT (SUM(amount) FOR status IN (1 AS paid))) SELECT id, total FROM p";
+        LineageResult unknown = LineSql.parse(sql, SqlDialect.STARROCKS);
+        List<ColumnLineage> outputs = new ArrayList<>(unknown.getColumnLineage());
+        outputs.addAll(unknown.getUnresolvedColumns());
+        assertEquals(2, outputs.size());
+        assertTrue(outputs.stream().allMatch(column -> column.getSourceStatus() == ColumnSourceStatus.UNRESOLVED));
+
+        ParseContext schemas = new ParseContext();
+        schemas.getTableColumns().put("sales.orders", new LinkedHashSet<>(
+                list("order_id", "status", "amount")));
+        LineageResult resolved = LineSql.parse(sql, SqlDialect.STARROCKS, schemas);
+        assertColumnLineage(list("id <- sales.orders.order_id", "total <- sales.orders.amount"), resolved);
+
+        String pivot = "SELECT * FROM sales.orders PIVOT (SUM(amount) FOR status IN (1 AS paid))";
+        LineageResult ordered = LineSql.parse(pivot + " ORDER BY 1,2", SqlDialect.STARROCKS, schemas);
+        assertEquals(list("ORDER_BY:sales.orders.order_id", "ORDER_BY:sales.orders.amount"),
+                ordered.getColumnUsages().stream().filter(usage -> usage.getType() == ColumnUsageType.ORDER_BY)
+                        .map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList()));
+        LineageResult unresolvedOrder = LineSql.parse(pivot + " ORDER BY 2", SqlDialect.STARROCKS);
+        assertTrue(unresolvedOrder.getColumnUsages().stream()
+                .noneMatch(usage -> usage.getType() == ColumnUsageType.ORDER_BY));
+
+        LineageResult written = LineSql.parse("INSERT INTO reports.paid_orders (id, total) " + pivot,
+                SqlDialect.STARROCKS, schemas);
+        assertColumnLineage(list("reports.paid_orders.id <- sales.orders.order_id",
+                "reports.paid_orders.total <- sales.orders.amount"), written);
     }
 
     @Test
