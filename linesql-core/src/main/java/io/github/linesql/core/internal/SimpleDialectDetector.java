@@ -28,6 +28,9 @@ public class SimpleDialectDetector implements DialectDetector {
     private static final Pattern TSQL_TOP_DML = Pattern.compile(
             "\\b(?:insert|update|delete|merge)\\s+top\\s*" + TOP_COUNT + "\\s*[\\p{L}_@#\\[\"]");
 
+    private static final Pattern TSQL_FULL_TEXT_RELATION = Pattern.compile(
+            "\\b(?:from|join|(?:cross|outer)\\s+apply)\\s+(?:containstable|freetexttable)\\s*\\(");
+
     private static final Pattern TSQL_OBJECT_SCOPE = Pattern.compile(
             "(?:^|;)\\s*(?:(?:grant|revoke)\\b[^;]*\\bon\\s+(?:object|schema)\\s*::"
                     + "|deny\\b[^;]*\\bon\\b"
@@ -1507,6 +1510,9 @@ public class SimpleDialectDetector implements DialectDetector {
             candidates.add(candidate(SqlDialect.SQLSERVER, 0.97, "SQL Server XML namespaces or nodes() method"));
         } else if (!mysqlPrepare && unquotedSyntax.indexOf('@') >= 0 && TSQL_TABLE_VARIABLE.matcher(unquotedSyntax).find()) {
             candidates.add(candidate(SqlDialect.SQLSERVER, 0.98, "SQL Server table variable"));
+        } else if ((unquotedSyntax.contains("containstable") || unquotedSyntax.contains("freetexttable"))
+                && TSQL_FULL_TEXT_RELATION.matcher(unquotedSyntax).find()) {
+            candidates.add(candidate(SqlDialect.SQLSERVER, 0.98, "SQL Server full-text table function"));
         } else if (unquotedSyntax.contains("output") && (TSQL_DML_OUTPUT.matcher(unquotedSyntax).find()
                 || (containsStatementSeparator && hasSqlServerOutputAfterUse(relationSyntax)))) {
             candidates.add(candidate(SqlDialect.SQLSERVER, 0.98, "SQL Server DML OUTPUT row images"));
