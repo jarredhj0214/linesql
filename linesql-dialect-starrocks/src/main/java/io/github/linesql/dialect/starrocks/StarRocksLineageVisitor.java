@@ -2547,7 +2547,8 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         LineageResult queryResult = new LineageResult();
         StarRocksLineageVisitor queryVisitor = new StarRocksLineageVisitor(queryResult);
         queryVisitor.setContext(context);
-        queryVisitor.preserveDerivedPositions = preserveExclusionPositions;
+        // Derived set branches need output ordinals even when a wildcard obscures the syntactic width.
+        queryVisitor.preserveDerivedPositions = preserveDerivedPositions || preserveExclusionPositions;
         queryVisitor.preserveSetExclusionPositions = preserveExclusionPositions;
         queryVisitor.cteNames.addAll(cteNames);
         queryVisitor.tableAliases.putAll(tableAliases);

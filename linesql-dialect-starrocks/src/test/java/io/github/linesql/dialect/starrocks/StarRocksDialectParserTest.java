@@ -49,6 +49,23 @@ public class StarRocksDialectParserTest {
     }
 
     @Test
+    public void retainsUnnamedSetPositionsWhenTheOtherDerivedBranchExpandsAWildcard() {
+        String sql = "WITH recent AS (SELECT id, group_id FROM app.recent), "
+                + "stage AS (SELECT a.*, b.raw_value AS value FROM recent a LEFT JOIN app.history b ON a.id = b.id "
+                + "UNION ALL SELECT id, %s, archived_value FROM app.archive) SELECT id, group_id, value FROM stage";
+        LineageResult computed = LineSql.parse(String.format(sql, "IF(group_id > 0, priority, 0)"), SqlDialect.STARROCKS);
+        assertColumnLineage(list("id <- app.recent.id, app.archive.id",
+                "group_id <- app.recent.group_id, app.archive.group_id, app.archive.priority",
+                "value <- app.history.raw_value, app.archive.archived_value"), computed);
+        assertTrue(computed.getDiagnostics().toString(), computed.getDiagnostics().isEmpty());
+
+        LineageResult literal = LineSql.parse(String.format(sql, "0"), SqlDialect.STARROCKS);
+        assertColumnLineage(list("id <- app.recent.id, app.archive.id", "group_id <- app.recent.group_id",
+                "value <- app.history.raw_value, app.archive.archived_value"), literal);
+        assertTrue(literal.getDiagnostics().toString(), literal.getDiagnostics().isEmpty());
+    }
+
+    @Test
     public void keepsAmbiguousDerivedNamesUnresolvedInJoinsAndSetOperations() {
         ParseContext context = new ParseContext();
         context.getTableColumns().put("app.orders", new LinkedHashSet<>(Arrays.asList("id", "amount", "status")));
