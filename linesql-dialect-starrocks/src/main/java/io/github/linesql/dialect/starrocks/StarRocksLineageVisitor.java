@@ -1860,6 +1860,10 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
     private void addTableFunction(List<String> name, List<StarRocksParser.ExpressionContext> arguments,
                                   StarRocksParser.TableAliasContext aliasCtx) {
         String functionName = name.get(name.size() - 1).toLowerCase(Locale.ROOT);
+        if (name.size() == 1 && "json_each".equals(functionName) && arguments.size() == 1) {
+            addJsonEachColumns(arguments.get(0), aliasCtx);
+            return;
+        }
         boolean builtinUnnest = name.size() == 1 && "unnest".equals(functionName);
         Set<SourceColumn> argumentColumns = new LinkedHashSet<>();
         for (StarRocksParser.ExpressionContext argument : arguments) {
@@ -1901,6 +1905,30 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         }
         derivedColumnLineage.put(derivedName, columns);
         addDerivedReference(derivedName, aliasCtx);
+    }
+
+    private void addJsonEachColumns(StarRocksParser.ExpressionContext argument, StarRocksParser.TableAliasContext aliasCtx) {
+        List<String> aliases = tableAliasColumns(aliasCtx);
+        if (!aliases.isEmpty() && aliases.size() != 2) {
+            addOpaqueTableFunction("json_each", aliasCtx);
+            return;
+        }
+        String alias = tableAlias(aliasCtx);
+        String name = alias == null ? "json_each" : alias.toLowerCase(Locale.ROOT);
+        List<SourceColumn> input = sourceColumns(argument);
+        List<ColumnRef> refs = columnRefs(input, new LinkedHashSet<>());
+        List<ColumnRef> sources = refs == null ? resolveProjectionSources(input) : ColumnSources.complete(refs);
+        List<String> outputs = aliases.isEmpty() ? Arrays.asList("key", "value") : aliases;
+        Map<String, List<ColumnRef>> columns = new LinkedHashMap<>();
+        List<ColumnLineage> positions = new ArrayList<>();
+        for (String output : outputs) {
+            String key = output.toLowerCase(Locale.ROOT);
+            columns.merge(key, sources, (first, duplicate) -> ColumnSources.incomplete(Collections.emptyList()));
+            positions.add(LineageModelUtils.columnLineage(null, key, sources, null));
+        }
+        derivedOutputPositions.put(columns, positions);
+        derivedColumnLineage.put(name, columns);
+        addDerivedReference(name, aliasCtx);
     }
 
     private void addOpaqueTableFunction(String functionName, StarRocksParser.TableAliasContext aliasCtx) {
