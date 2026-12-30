@@ -645,6 +645,15 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
     @Override
     public Void visitAlterSessionStmt(OracleParser.AlterSessionStmtContext ctx) {
         result.setStatementType(StatementType.CONTROL);
+        OracleParser.AlterSessionStatementContext statement = ctx.alterSessionStatement();
+        if (context != null && "current_schema".equalsIgnoreCase(cleanIdentifier(statement.identifier()))) {
+            OracleParser.ExpressionContext expression = statement.expression();
+            String name = expression.getText();
+            if (expression.getStart() == expression.getStop()
+                    && (name.matches("[\\p{L}_][\\p{L}\\p{N}_$#]*") || name.startsWith("\""))) {
+                context.setDefaultSchema(cleanIdentifier(name));
+            }
+        }
         return null;
     }
 
@@ -673,7 +682,7 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
         List<OracleParser.MultipartIdentifierContext> ids = ctx.multipartIdentifier();
         result.setStatementType(StatementType.RENAME_TABLE);
         TableRef source = tableRef(ids.get(0));
-        TableRef target = tableRef(ids.get(1));
+        TableRef target = rawTableRef(ids.get(1));
         if (target.getCatalog() == null && target.getSchema() == null) {
             target = new TableRef(source.getCatalog(), source.getSchema(), target.getName());
         }
@@ -886,8 +895,11 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
 
     private static boolean referencesRelation(ParseTree tree, String name) {
         if (tree instanceof OracleParser.TableNameContext) {
-            TableRef table = tableRef(((OracleParser.TableNameContext) tree).multipartIdentifier());
-            return table.getCatalog() == null && table.getSchema() == null && name.equalsIgnoreCase(table.getName());
+            OracleParser.MultipartIdentifierContext identifier =
+                    ((OracleParser.TableNameContext) tree).multipartIdentifier();
+            TableRef table = rawTableRef(identifier);
+            return identifier.dbLinkSuffix() == null && table.getCatalog() == null && table.getSchema() == null
+                    && name.equalsIgnoreCase(table.getName());
         }
         for (int index = 0; index < tree.getChildCount(); index++) {
             if (referencesRelation(tree.getChild(index), name)) {
@@ -924,14 +936,17 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
 
     @Override
     public Void visitTableName(OracleParser.TableNameContext ctx) {
-        TableRef table = tableRef(ctx.multipartIdentifier());
-        // Filter DUAL pseudo table
+        OracleParser.MultipartIdentifierContext identifier = ctx.multipartIdentifier();
+        TableRef table = rawTableRef(identifier);
         if (isDualTable(table)) {
             return null;
         }
-        if (isCteReference(table)) {
-            addDerivedReference(table.getName(), ctx.tableAlias());
-            return null;
+        if (identifier.dbLinkSuffix() == null) {
+            if (isCteReference(table)) {
+                addDerivedReference(table.getName(), ctx.tableAlias());
+                return null;
+            }
+            table = withCurrentSchema(table);
         }
         addInputTable(table, ctx.tableAlias(), true);
         return null;
@@ -3030,9 +3045,21 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
 
     // ============ Utility ============
 
-    private static TableRef tableRef(OracleParser.MultipartIdentifierContext ctx) {
-        List<String> parts = identifierParts(ctx);
-        return LineageModelUtils.tableRefFromParts(parts);
+    private TableRef tableRef(OracleParser.MultipartIdentifierContext ctx) {
+        TableRef table = rawTableRef(ctx);
+        return ctx.dbLinkSuffix() == null ? withCurrentSchema(table) : table;
+    }
+
+    private static TableRef rawTableRef(OracleParser.MultipartIdentifierContext ctx) {
+        return LineageModelUtils.tableRefFromParts(identifierParts(ctx));
+    }
+
+    private TableRef withCurrentSchema(TableRef table) {
+        if (context == null || context.getDefaultSchema() == null
+                || table.getCatalog() != null || table.getSchema() != null) {
+            return table;
+        }
+        return new TableRef(null, context.getDefaultSchema(), table.getName());
     }
 
     private boolean collectStaticAnonymousBlockLineage(String text) {

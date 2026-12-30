@@ -595,6 +595,9 @@ public class SimpleDialectDetector implements DialectDetector {
             "^\\s*show\\s+create\\s+view\\s+" + SQL_IDENTIFIER
                     + "(?:\\s*\\.\\s*" + SQL_IDENTIFIER + ")?\\s*;?\\s*$", Pattern.CASE_INSENSITIVE);
     private static final String ORACLE_RELATION_IDENTIFIER = "(?:" + ORACLE_NAME + "|" + DOUBLE_QUOTED_IDENTIFIER + ")";
+    private static final Pattern ORACLE_CURRENT_SCHEMA = Pattern.compile(
+            "^\\s*alter\\s+session\\s+set\\s+current_schema\\s*=\\s*" + ORACLE_RELATION_IDENTIFIER
+                    + "(?=\\s*(?:;|$))");
     private static final String ORACLE_QUALIFIED_RELATION = ORACLE_RELATION_IDENTIFIER
             + "(?:\\s*\\.\\s*" + ORACLE_RELATION_IDENTIFIER + ")?";
     private static final Pattern ORACLE_VIEW_DDL_OPTIONS = Pattern.compile(
@@ -1458,6 +1461,8 @@ public class SimpleDialectDetector implements DialectDetector {
             candidates.add(candidate(SqlDialect.ORACLE, 0.99, "Oracle vector search options or constructor"));
         } else if (unquotedSyntax.contains("domain") && ORACLE_DOMAIN_DDL.matcher(identifierPlaceholderSyntax).find()) {
             candidates.add(candidate(SqlDialect.ORACLE, 0.98, "Oracle data use case domain DDL"));
+        } else if (unquotedSyntax.contains("current_schema") && ORACLE_CURRENT_SCHEMA.matcher(relationSyntax).find()) {
+            candidates.add(candidate(SqlDialect.ORACLE, 0.99, "Oracle current schema session setting"));
         } else if (ORACLE_RETURNING_TARGET.matcher(unquotedSyntax).find()) {
             candidates.add(candidate(SqlDialect.ORACLE, 0.99, "Oracle RETURNING bind or bulk collection"));
         } else if (relationSyntax.indexOf('@') >= 0 && ORACLE_REMOTE_RELATION
