@@ -3,6 +3,7 @@ package io.github.linesql.dialect.spark;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.linesql.core.LineSql;
+import io.github.linesql.core.model.ColumnLineage;
 import io.github.linesql.core.model.ColumnSourceStatus;
 import io.github.linesql.core.model.ColumnUsage;
 import io.github.linesql.core.model.LineageResult;
@@ -28,6 +29,38 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 public class SparkDialectParserTest {
+    @Test
+    public void tracesNestedFieldsOfGeneratedLateralViewColumns() {
+        String sql = "SELECT item.id AS id, items.item.details.label AS label, "
+                + "concat(item.id, item.details.label) AS combined FROM app.events e "
+                + "LATERAL VIEW explode(from_json(e.payload, "
+                + "'array<struct<id:string,details:struct<label:string>>>')) items AS item";
+        LineageResult result = LineSql.parse(sql, SqlDialect.SPARK);
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertEquals(3, result.getColumnLineage().size());
+        for (ColumnLineage column : result.getColumnLineage()) {
+            assertEquals(ColumnSourceStatus.RESOLVED, column.getSourceStatus());
+            assertTrue(column.getSources().stream()
+                    .allMatch(source -> "app.events.payload".equals(columnName(source))));
+        }
+
+        LineageResult literal = LineSql.parse("SELECT item.label AS label FROM (SELECT 1) seed "
+                + "LATERAL VIEW explode(array(named_struct('label', 'web'))) items AS item", SqlDialect.SPARK);
+        assertTrue(literal.getDiagnostics().toString(), literal.getDiagnostics().isEmpty());
+        assertEquals(ColumnSourceStatus.SOURCE_FREE, literal.getColumnLineage().get(0).getSourceStatus());
+    }
+
+    @Test
+    public void leavesSharedUnqualifiedGeneratorRootsUnresolved() {
+        LineageResult result = LineSql.parse("SELECT item.id AS ambiguous_id, one.item.id AS first_id, "
+                        + "two.item.id AS second_id FROM app.events e "
+                        + "LATERAL VIEW explode(e.items) one AS item LATERAL VIEW explode(e.others) two AS item",
+                SqlDialect.SPARK);
+        assertEquals(ColumnSourceStatus.UNRESOLVED, result.getUnresolvedColumns().get(0).getSourceStatus());
+        assertEquals("app.events.items", columnName(result.getColumnLineage().get(0).getSources().get(0)));
+        assertEquals("app.events.others", columnName(result.getColumnLineage().get(1).getSources().get(0)));
+    }
+
     @Test
     public void tracesStructFieldsOfSubscriptExpressions() {
         String sql = "WITH stage AS (SELECT e.entries AS values_map, e.event_key AS lookup_key FROM app.events e) "
