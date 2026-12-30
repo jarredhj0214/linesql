@@ -7,6 +7,23 @@ import java.util.*;
 import static org.junit.Assert.*;
 
 public class SqlManagementIntegrationTest {
+
+    @Test
+    public void recoversAllTargetsForSharedMultiObjectDrops() {
+        String[] commands = {"DROP TABLE", "DROP VIEW", "DROP TEMPORARY TABLE"};
+        for (String command : commands) {
+            LineageResult result = LineSql.parse(command + " IF EXISTS app.old_orders, app.old_items");
+            assertEquals(command, SqlDialect.UNKNOWN, result.getDialect());
+            assertEquals(command,
+                    command.equals("DROP VIEW") ? StatementType.DROP_VIEW : StatementType.DROP_TABLE,
+                    result.getStatementType());
+            assertEquals(command, java.util.Arrays.asList(new TableRef(null, "app", "old_orders"),
+                    new TableRef(null, "app", "old_items")), result.getOutputTables());
+            assertTrue(command, result.getInputTables().isEmpty());
+            assertTrue(command, result.getDiagnostics().stream().noneMatch(d -> d.getSeverity() == DiagnosticSeverity.ERROR));
+        }
+    }
+
     private void noErrors(LineageResult result) {
         assertTrue(result.getDialect() + ": " + result.getDiagnostics(), result.getDiagnostics().stream().noneMatch(d -> d.getSeverity() == DiagnosticSeverity.ERROR));
     }

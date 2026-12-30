@@ -376,8 +376,15 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
                 break;
             case ALTER_TABLE:
             case CREATE_TABLE_LIKE:
-            case DROP_TABLE:
                 if (common.getOutputTables().size() != 1 || !common.getColumnLineage().isEmpty()) {
+                    return null;
+                }
+                break;
+            case DROP_TABLE:
+            case DROP_VIEW:
+                int minimumTargets = type == StatementType.DROP_VIEW ? 2 : 1;
+                if (common.getOutputTables().size() < minimumTargets || !common.getInputTables().isEmpty()
+                        || !common.getColumnLineage().isEmpty() || !common.getColumnUsages().isEmpty()) {
                     return null;
                 }
                 break;
