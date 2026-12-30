@@ -928,8 +928,8 @@ public class SimpleDialectDetector implements DialectDetector {
         LexicalRewrite literals = maskQuotedLiterals(sql);
         String unwrapped = MySqlExecutableComments.unwrap(literals.text);
         boolean mysqlExecutableComment = !unwrapped.equals(literals.text);
-        String rawNormalized = unwrapped.toLowerCase(Locale.ROOT);
         String normalized = stripComments(unwrapped).toLowerCase(Locale.ROOT);
+        String hintSyntax = unwrapped.contains("/*+") ? unwrapped.toLowerCase(Locale.ROOT) : "";
         List<DialectCandidate> candidates = new ArrayList<DialectCandidate>();
         String relationSyntax = normalized.indexOf('\'') >= 0
                 ? SINGLE_QUOTED.matcher(normalized).replaceAll(" ") : normalized;
@@ -1024,7 +1024,7 @@ public class SimpleDialectDetector implements DialectDetector {
                 || normalized.matches("(?s)^\\s*flashback\\s+tenant\\b.+\\bto\\s+before\\s+drop\\b.*")
                 || normalized.matches("(?s)^\\s*rename\\s+tenant\\b.*")
                 || normalized.matches("(?s).*\\bas\\s+of\\s+snapshot\\b.*")
-                || rawNormalized.matches("(?s).*?/\\*\\+\\s*.*\\b(read_consistency|query_timeout)\\s*\\(.*")) {
+                || hintSyntax.matches("(?s).*?/\\*\\+\\s*.*\\b(read_consistency|query_timeout)\\s*\\(.*")) {
             candidates.add(candidate(SqlDialect.OCEANBASE, 0.94, "OceanBase-specific hint, option, or identifier anchor"));
         }
         if (normalized.contains("_ob_")) {
@@ -1261,7 +1261,7 @@ public class SimpleDialectDetector implements DialectDetector {
         } else if (FLINK_MODULE_OR_SYSTEM_FUNCTION.matcher(unquotedSyntax).find()) {
             candidates.add(candidate(SqlDialect.FLINK, 0.98, "Flink module or temporary system function syntax"));
         } else if (SimpleStatementSplitter.containsFlinkStatementSet(unquotedSyntax)
-                || hasFlinkOptionsHint(rawNormalized)
+                || hasFlinkOptionsHint(hintSyntax)
                 || hasFlinkConnectorOptions(normalized)
                 || FLINK_ALTER_STRING_OPTIONS.matcher(normalized).find()
                 || normalized.matches("(?s)^\\s*set\\s+table\\..*")
@@ -1295,7 +1295,7 @@ public class SimpleDialectDetector implements DialectDetector {
                 || (containsStatementSeparator && unquotedSyntax.contains("prepare")
                         && hasStatementInScript(unwrapped, SqlDialect.STARROCKS, STARROCKS_PREPARED_QUERY))) {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.99, "StarRocks direct PREPARE query"));
-        } else if (hasStarRocksVariableHint(rawNormalized)) {
+        } else if (hasStarRocksVariableHint(hintSyntax)) {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.99, "StarRocks statement variable hint"));
         } else if (STARROCKS_RECURSION_SETTINGS.matcher(unquotedSyntax).find()) {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.99, "StarRocks recursive CTE settings"));
@@ -1864,7 +1864,7 @@ public class SimpleDialectDetector implements DialectDetector {
     }
 
     private static String stripComments(String sql) {
-        return rewriteLexicalText(sql, false).text;
+        return sql.contains("--") || sql.contains("/*") ? rewriteLexicalText(sql, false).text : sql;
     }
 
     private static boolean hasSqlServerOutputAfterUse(String relationSyntax) {
@@ -1966,7 +1966,7 @@ public class SimpleDialectDetector implements DialectDetector {
     }
 
     private static LexicalRewrite maskQuotedLiterals(String sql) {
-        return sql.indexOf('$') < 0 && sql.indexOf('\'') < 0
+        return sql.indexOf('$') < 0 && !sql.contains("q'") && !sql.contains("Q'")
                 ? new LexicalRewrite(sql, false, false) : rewriteLexicalText(sql, true);
     }
 
