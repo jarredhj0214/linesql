@@ -3,6 +3,8 @@ package io.github.linesql.dialect.oracle;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.linesql.core.LineSql;
+import io.github.linesql.core.model.ColumnLineage;
+import io.github.linesql.core.model.ColumnSourceStatus;
 import io.github.linesql.core.model.ColumnUsage;
 import io.github.linesql.core.model.LineageResult;
 import io.github.linesql.core.model.ParseContext;
@@ -23,6 +25,37 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 public class OracleDialectParserTest {
+    @Test
+    public void bindsOracleCteWildcardAliasesWithOrderedSources() {
+        String[] queries = {
+            "WITH stage(order_id, total) AS (SELECT * FROM app.orders) SELECT total FROM stage",
+            "WITH stage(marker, order_id, total) AS (SELECT 1, o.* FROM app.orders o) SELECT total FROM stage"
+        };
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("app.orders",
+                new java.util.LinkedHashSet<>(java.util.Arrays.asList("id", "amount")));
+        for (String sql : queries) {
+            ColumnLineage resolved = outputColumn(LineSql.parse(sql, SqlDialect.ORACLE, context), "total");
+            assertEquals(sql, ColumnSourceStatus.RESOLVED, resolved.getSourceStatus());
+            assertEquals(sql, "amount", resolved.getSources().get(0).getName());
+
+            ColumnLineage unknown = outputColumn(LineSql.parse(sql, SqlDialect.ORACLE), "total");
+            assertEquals(sql, ColumnSourceStatus.UNRESOLVED, unknown.getSourceStatus());
+        }
+
+        String derived = "WITH stage(marker, order_id, total) AS "
+                + "(SELECT q.* FROM (SELECT 1 AS marker, o.* FROM app.orders o) q) SELECT marker, total FROM stage";
+        LineageResult nested = LineSql.parse(derived, SqlDialect.ORACLE, context);
+        assertEquals(ColumnSourceStatus.UNRESOLVED, outputColumn(nested, "marker").getSourceStatus());
+        assertEquals(ColumnSourceStatus.UNRESOLVED, outputColumn(nested, "total").getSourceStatus());
+    }
+
+    private static ColumnLineage outputColumn(LineageResult result, String name) {
+        return java.util.stream.Stream.concat(result.getColumnLineage().stream(), result.getUnresolvedColumns().stream())
+                .filter(column -> name.equalsIgnoreCase(column.getTarget().getName())).findFirst()
+                .orElseThrow(() -> new AssertionError("Missing output column " + name));
+    }
+
     private final OracleDialectParser parser = new OracleDialectParser();
 
     @Test
