@@ -627,6 +627,9 @@ public class SimpleDialectDetector implements DialectDetector {
             "(?<![\\w.$])array_join\\s*\\(\\s*array_agg\\s*\\(");
     private static final Pattern STRING_CAST = Pattern.compile(
             "\\bcast\\s*\\([^();]+\\bas\\s+string\\s*\\)");
+    private static final Pattern PERCENT_DATE_FORMAT_OR_QUOTE = Pattern.compile(
+            "((?<![\\w.$])date_format\\s*\\([^,();]+,\\s*'[^']*%[ymdhisf][^']*'\\s*\\))|"
+                    + SINGLE_QUOTED_STRING + "|" + QUOTED_IDENTIFIER.pattern());
     private static final Pattern STARROCKS_JSON_QUERY_FROM_PARSE_JSON = Pattern.compile(
             "(?<![\\w.$])json_query\\s*\\(\\s*parse_json\\s*\\(");
     private static final Pattern STARROCKS_EMPTY_ARRAY_CAST_OR_QUOTE = Pattern.compile(
@@ -1168,9 +1171,10 @@ public class SimpleDialectDetector implements DialectDetector {
                     "StarRocks ordered ARRAY_AGG with a MySQL-style date interval expression"));
         } else if (unquotedSyntax.contains("array_join")
                 && STRING_CAST.matcher(unquotedSyntax).find()
+                && containsSignatureOutsideQuotes(PERCENT_DATE_FORMAT_OR_QUOTE, normalized)
                 && hasTopLevelFunctionClause(unquotedSyntax, STARROCKS_ARRAY_JOIN_AGGREGATE,
                         AGGREGATE_ORDER_BY_CLAUSE, null)) {
-            candidates.add(candidate(SqlDialect.STARROCKS, 0.99, "StarRocks ARRAY_JOIN with ordered ARRAY_AGG and STRING cast"));
+            candidates.add(candidate(SqlDialect.STARROCKS, 0.99, "StarRocks ordered array aggregation with STRING cast and percent-style DATE_FORMAT"));
         } else if (unquotedSyntax.contains("temporary") && unquotedSyntax.contains("partition")
                 && STARROCKS_TEMPORARY_PARTITION.matcher(
                         QUOTED_IDENTIFIER.matcher(relationSyntax).replaceAll("quoted_identifier")).find()) {

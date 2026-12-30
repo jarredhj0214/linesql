@@ -963,7 +963,8 @@ public class LineSqlAutoDetectionIntegrationTest {
     @Test
     public void detectsStarRocksOrderedArrayAggregateInsideArrayJoin() {
         String projection = "ARRAY_JOIN(ARRAY_AGG(COALESCE(CAST(e.label AS STRING), '') ORDER BY e.rank), ',') AS labels";
-        LineageResult result = LineSql.parse("SELECT " + projection + " FROM app.events e");
+        String day = ", DATE_FORMAT(e.created_at, '%Y-%m-%d') AS day";
+        LineageResult result = LineSql.parse("SELECT " + projection + day + " FROM app.events e");
         assertEquals(SqlDialect.STARROCKS, result.getDialect());
         assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
         assertEquals("label", result.getColumnLineage().get(0).getSources().get(0).getName());
@@ -971,7 +972,7 @@ public class LineSqlAutoDetectionIntegrationTest {
                 usage.getType() == ColumnUsageType.ORDER_BY && "rank".equals(usage.getColumn().getName())));
 
         assertDialect(SqlDialect.SPARK, "SELECT ARRAY_JOIN(ARRAY_AGG(CAST(label AS STRING)), ',') FROM app.events");
-        assertTrue(LineSql.parse("SELECT custom." + projection + " FROM app.events e").getDialect()
+        assertTrue(LineSql.parse("SELECT custom." + projection + day + " FROM app.events e").getDialect()
                 != SqlDialect.STARROCKS);
         assertDialect(SqlDialect.SPARK, "SELECT 'ARRAY_JOIN(ARRAY_AGG(CAST(label AS STRING) ORDER BY rank), x)' AS note");
     }
