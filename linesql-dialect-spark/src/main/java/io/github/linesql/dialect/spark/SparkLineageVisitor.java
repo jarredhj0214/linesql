@@ -547,7 +547,11 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     @Override
     public Void visitDropView(SqlBaseParser.DropViewContext ctx) {
         result.setStatementType(StatementType.DROP_VIEW);
-        unregisterTemporaryRelation(ctx.identifierReference());
+        SqlBaseParser.IdentifierReferenceContext view = ctx.identifierReference();
+        if (registeredTemporaryRelation(rawTableRef(view.getText())) == null) {
+            addOutput(view);
+        }
+        unregisterTemporaryRelation(view);
         return null;
     }
 

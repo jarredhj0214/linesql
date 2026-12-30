@@ -13,6 +13,7 @@ import io.github.linesql.core.model.ParseOptions;
 import io.github.linesql.core.model.ParsedSql;
 import io.github.linesql.core.model.SqlDialect;
 import io.github.linesql.core.model.StatementType;
+import io.github.linesql.core.model.TableRef;
 import org.antlr.v4.runtime.CharStreams;
 import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.misc.Interval;
@@ -36,6 +37,20 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public class SparkDialectParserTest {
+    @Test
+    public void reportsAffectedPersistentViewAndKeepsTemporaryDropScopedToTheSession() {
+        LineageResult persistent = LineSql.parse("DROP VIEW IF EXISTS sales.active_orders", SqlDialect.SPARK);
+        assertEquals(StatementType.DROP_VIEW, persistent.getStatementType());
+        assertEquals(Collections.singletonList(new TableRef(null, "sales", "active_orders")), persistent.getOutputTables());
+        assertTrue(persistent.getInputTables().isEmpty());
+
+        List<LineageResult> script = LineSql.parseScript(
+                "CREATE TEMPORARY VIEW staging AS SELECT id FROM sales.orders; DROP VIEW staging; SELECT * FROM staging",
+                SqlDialect.SPARK);
+        assertTrue(script.get(1).getOutputTables().isEmpty());
+        assertEquals(Collections.singletonList(new TableRef(null, null, "staging")), script.get(2).getInputTables());
+    }
+
     @Test
     public void parsesBothTemplatePlaceholderStylesWithoutChangingTheOriginalSql() {
         String sql = "SELECT ${custom_value}, {{other_value}} FROM sales.orders";
