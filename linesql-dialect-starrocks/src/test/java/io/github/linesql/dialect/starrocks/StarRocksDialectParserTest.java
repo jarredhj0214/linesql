@@ -805,6 +805,21 @@ public class StarRocksDialectParserTest {
     }
 
     @Test
+    public void treatsTypeAsANonReservedColumnIdentifier() {
+        LineageResult result = parser.parse("SELECT type, "
+                        + "COUNT(DISTINCT IF(label LIKE 'web%', order_id, NULL)) AS matched_count "
+                        + "FROM sales.orders WHERE type = 'web' AND status IN ('ready', 'complete') GROUP BY type",
+                ParseOptions.defaults(), new ParseContext());
+
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertEquals(list("sales.orders"), tableNames(result.getInputTables()));
+        assertColumnLineage(list("type <- sales.orders.type",
+                "matched_count <- sales.orders.label, sales.orders.order_id"), result);
+        assertTrue(result.getColumnUsages().stream().map(StarRocksDialectParserTest::columnUsageName)
+                .anyMatch("WHERE:sales.orders.type"::equals));
+    }
+
+    @Test
     public void preservesSourceFreeUnnestColumnsFromDerivedArrays() {
         LineageResult result = parser.parse(
                 "WITH expanded AS (SELECT u.unnest AS item FROM (SELECT [1, 2] AS items) d "
