@@ -529,6 +529,21 @@ public class SparkDialectParserTest {
     }
 
     @Test
+    public void preservesSourceFreeSparkPosexplodeOutputsThroughDerivedReads() {
+        for (String generator : Arrays.asList("posexplode", "posexplode_outer")) {
+            LineageResult result = LineSql.parse("SELECT pos, day_offset, date_add(DATE '2026-01-01', day_offset) AS day "
+                    + "FROM (SELECT " + generator + "(sequence(1, 3)) AS (pos, day_offset)) dates", SqlDialect.SPARK);
+
+            assertTrue(result.getInputTables().isEmpty());
+            assertEquals(Arrays.asList("pos", "day_offset", "day"), result.getColumnLineage().stream()
+                    .map(column -> column.getTarget().getName()).collect(Collectors.toList()));
+            assertTrue(result.getColumnLineage().stream()
+                    .allMatch(column -> column.getSourceStatus() == ColumnSourceStatus.SOURCE_FREE));
+            assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        }
+    }
+
+    @Test
     public void attributesUnqualifiedJoinPredicateColumnsOnlyWhenTheirOwnerCanBeResolved() {
         String sql = "SELECT l.id FROM app.left_events l JOIN app.right_events r ON l.id = r.id "
                 + "WHERE amount > 0 AND r.active";

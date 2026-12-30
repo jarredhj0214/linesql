@@ -4409,9 +4409,9 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         List<Projection> projections = new ArrayList<>();
         List<String> aliases = identifierNames(ctx.identifierList());
         SqlBaseParser.FunctionCallContext function = directFunctionCall(ctx.expression());
-        if (function != null
-                && "stack".equals(cleanIdentifier(function.functionName().getText()).toLowerCase(Locale.ROOT))) {
-            String expression = ctx.expression().getText();
+        String expression = ctx.expression().getText();
+        String functionName = function == null ? "" : function.functionName().getText().toLowerCase(Locale.ROOT);
+        if ("stack".equals(cleanIdentifier(functionName))) {
             for (int i = 0; i < aliases.size(); i++) {
                 List<SourceColumn> sources = new ArrayList<>();
                 for (int argumentIndex = 1 + i;
@@ -4424,10 +4424,12 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             return projections;
         }
         List<SourceColumn> sourceColumns = sourceColumns(ctx.expression());
-        if (aliases.isEmpty() || sourceColumns.isEmpty()) {
+        boolean constantPosexplode = ("posexplode".equals(functionName) || "posexplode_outer".equals(functionName))
+                && expression.equals(function.getText()) && function.argument.size() == 1
+                && !containsSubquery(ctx.expression()) && (aliases.size() == 2 || aliases.size() == 3);
+        if (aliases.isEmpty() || (sourceColumns.isEmpty() && !constantPosexplode)) {
             return projections;
         }
-        String expression = ctx.expression().getText();
         for (String alias : aliases) {
             projections.add(new Projection(sourceColumns, alias, expression, ordinal));
         }
