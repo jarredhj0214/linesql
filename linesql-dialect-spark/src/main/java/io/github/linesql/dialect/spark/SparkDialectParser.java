@@ -9,13 +9,17 @@ import io.github.linesql.core.model.ParsedSql;
 import io.github.linesql.core.spi.SplitDialectParser;
 import io.github.linesql.dialect.spark.antlr.SqlBaseLexer;
 import io.github.linesql.dialect.spark.antlr.SqlBaseParser;
+import org.antlr.v4.runtime.BailErrorStrategy;
 import org.antlr.v4.runtime.BaseErrorListener;
 import org.antlr.v4.runtime.CharStreams;
 import org.antlr.v4.runtime.CommonTokenStream;
+import org.antlr.v4.runtime.DefaultErrorStrategy;
 import org.antlr.v4.runtime.RecognitionException;
 import org.antlr.v4.runtime.Recognizer;
 import org.antlr.v4.runtime.Token;
+import org.antlr.v4.runtime.atn.PredictionMode;
 import org.antlr.v4.runtime.misc.Interval;
+import org.antlr.v4.runtime.misc.ParseCancellationException;
 
 import java.util.Collections;
 import java.util.List;
@@ -47,9 +51,19 @@ public class SparkDialectParser implements SplitDialectParser {
 
         SqlBaseParser parser = new SqlBaseParser(new CommonTokenStream(lexer));
         parser.removeErrorListeners();
-        parser.addErrorListener(errorListener);
+        parser.getInterpreter().setPredictionMode(PredictionMode.SLL);
+        parser.setErrorHandler(new BailErrorStrategy());
 
-        SqlBaseParser.SingleStatementContext statement = parser.singleStatement();
+        SqlBaseParser.SingleStatementContext statement;
+        try {
+            statement = parser.singleStatement();
+        } catch (ParseCancellationException failure) {
+            parser.reset();
+            parser.getInterpreter().setPredictionMode(PredictionMode.LL);
+            parser.setErrorHandler(new DefaultErrorStrategy());
+            parser.addErrorListener(errorListener);
+            statement = parser.singleStatement();
+        }
         if (errorListener.hasErrors() || parser.getNumberOfSyntaxErrors() > 0) {
             return new PartialSyntax(sql, Diagnostic.error("SPARK_PARSE_ERROR", errorListener.message()), statement);
         }
