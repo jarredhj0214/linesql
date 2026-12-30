@@ -1,6 +1,7 @@
 package io.github.linesql.core.internal;
 
 import io.github.linesql.core.model.LineageResult;
+import io.github.linesql.core.model.DialectCandidate;
 import io.github.linesql.core.model.TableRef;
 import io.github.linesql.core.model.ColumnRef;
 import io.github.linesql.core.model.ColumnLineage;
@@ -14,6 +15,7 @@ import io.github.linesql.core.model.StatementType;
 import io.github.linesql.core.spi.DialectParser;
 import org.junit.Test;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -22,6 +24,31 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 public class DefaultSqlLineageParserTest {
+    @Test
+    public void reusesScriptDetectionOnlyForAnIdenticalStatement() {
+        List<String> inspected = new ArrayList<>();
+        SimpleDialectDetector detector = new SimpleDialectDetector() {
+            @Override
+            public List<DialectCandidate> detectCandidates(String sql) {
+                inspected.add(sql);
+                return super.detectCandidates(sql);
+            }
+        };
+        String statement = "SELECT id FROM sales.orders";
+        DefaultSqlLineageParser unchanged = new DefaultSqlLineageParser(
+                Collections.singletonList(new FakeParser(SqlDialect.SPARK)), detector, Collections::singletonList);
+        assertEquals(SqlDialect.SPARK, unchanged.parseScript(statement).get(0).getDialect());
+        assertEquals(Collections.singletonList(statement), inspected);
+
+        inspected.clear();
+        DefaultSqlLineageParser trimmed = new DefaultSqlLineageParser(
+                Collections.singletonList(new FakeParser(SqlDialect.SPARK)), detector,
+                script -> Collections.singletonList(statement));
+        String script = " " + statement + ";";
+        assertEquals(SqlDialect.SPARK, trimmed.parseScript(script).get(0).getDialect());
+        assertEquals(Arrays.asList(script, statement), inspected);
+    }
+
     @Test
     public void explainNamespaceDefaultsCopyReferencesAndPreserveExplicitNamespaces() {
         TableRef unqualified = new TableRef(null, null, "orders");

@@ -78,7 +78,8 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
         SimpleStatementSplitter.ScriptStatements split = splitScript(script, options, scriptCandidate);
         List<String> statements = split.statements;
         for (String statement : statements) {
-            DialectCandidate statementCandidate = selectStatementDialect(statement, options);
+            DialectCandidate statementCandidate = scriptCandidate != null && statements.size() == 1 && script.equals(statement)
+                    ? scriptCandidate : selectStatementDialect(statement, options);
             DialectCandidate candidate = statementCandidate;
             if (shouldUseScriptDialect(scriptCandidate, statementCandidate, statement)) {
                 candidate = new DialectCandidate(
