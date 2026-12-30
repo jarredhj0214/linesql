@@ -3489,6 +3489,22 @@ public class LineSqlAutoDetectionIntegrationTest {
                 "CREATE MATERIALIZED VIEW app.v BUILD IMMEDIATE REFRESH ASYNC AS SELECT id FROM app.t");
     }
 
+    @Test
+    public void recognizesSqlServerIdentityInsertControlAndItsTable() {
+        for (String sql : Arrays.asList("SET IDENTITY_INSERT dbo.orders ON",
+                "SET IDENTITY_INSERT [billing].[dbo].[manual orders] OFF")) {
+            LineageResult explicit = LineSql.parse(sql, SqlDialect.SQLSERVER);
+            LineageResult automatic = LineSql.parse(sql);
+            assertEquals(sql, SqlDialect.SQLSERVER, automatic.getDialect());
+            assertEquals(sql, StatementType.CONTROL, automatic.getStatementType());
+            assertEquals(sql, explicit.getOutputTables(), automatic.getOutputTables());
+            assertEquals(sql, 1, automatic.getOutputTables().size());
+            assertTrue(sql, automatic.getDiagnostics().stream()
+                    .noneMatch(diagnostic -> diagnostic.getSeverity().name().equals("ERROR")));
+        }
+        assertDialect(SqlDialect.SPARK, "SELECT 'SET IDENTITY_INSERT dbo.orders ON'");
+    }
+
     private static void assertDialect(SqlDialect expected, String sql) {
         LineageResult result = LineSql.parse(sql);
 
