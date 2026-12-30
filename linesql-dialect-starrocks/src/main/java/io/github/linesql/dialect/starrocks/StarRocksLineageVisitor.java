@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
     private final LineageResult result;
@@ -41,6 +42,10 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
     private final Map<Map<String, List<ColumnRef>>, List<ColumnLineage>> derivedOutputPositions =
             new IdentityHashMap<>();
     private final Map<Map<String, List<ColumnRef>>, Set<String>> derivedWildcardExclusions =
+            new IdentityHashMap<>();
+    private final Map<Map<String, List<ColumnRef>>, List<ColumnRef>> derivedSetWildcardSources =
+            new IdentityHashMap<>();
+    private final Map<StarRocksParser.QueryTermContext, List<ColumnRef>> setWildcardSources =
             new IdentityHashMap<>();
     private final Map<String, String> derivedAliases = new LinkedHashMap<>();
     private final Map<StarRocksParser.RelationContext, Map<String, List<ColumnRef>>> usingKeysByRelation =
@@ -1707,9 +1712,23 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             appendColumnSources(unassigned, left, prefix);
             appendColumnSources(unassigned, right, prefix);
             merged.add(symbolicColumn(null, unassigned));
+            if (leftWildcard >= 0) {
+                setWildcardSources.put(ctx, knownLeftWildcardSource(left, leftWildcard));
+            }
         }
         result.setColumnLineage(merged);
         return null;
+    }
+
+    private static List<ColumnRef> knownLeftWildcardSource(List<ColumnLineage> columns, int wildcardIndex) {
+        List<ColumnRef> sources = columns.get(wildcardIndex).getSources();
+        if (sources.size() != 1 || ColumnSources.isIncomplete(sources)
+                || sources.get(0).getTable() == null || !"*".equals(sources.get(0).getName())
+                || columns.subList(wildcardIndex + 1, columns.size()).stream()
+                    .anyMatch(column -> "*".equals(column.getTarget().getName()))) {
+            return Collections.emptyList();
+        }
+        return sources;
     }
 
     private boolean hasSetWildcardExclusion(StarRocksParser.QueryTermContext term) {
@@ -2516,6 +2535,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         relationVisitor.derivedColumnLineage.putAll(derivedColumnLineage);
         relationVisitor.derivedOutputPositions.putAll(derivedOutputPositions);
         relationVisitor.derivedWildcardExclusions.putAll(derivedWildcardExclusions);
+        relationVisitor.derivedSetWildcardSources.putAll(derivedSetWildcardSources);
         relationVisitor.derivedAliases.putAll(derivedAliases);
         relationVisitor.visit(query);
         relationVisitor.refreshColumnLineage();
@@ -2563,6 +2583,13 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             if (!excluded.isEmpty()) {
                 derivedWildcardExclusions.put(columns, excluded);
             }
+            List<ColumnRef> setSources = relationVisitor.setWildcardSources.get(unwrapQueryTerm(query.queryTerm()));
+            if (setSources == null) {
+                setSources = relationVisitor.inheritedSetWildcardSources();
+            }
+            if (setSources != null) {
+                derivedSetWildcardSources.put(columns, setSources);
+            }
         }
         derivedColumnLineage.put(name, columns);
         for (TableRef table : relationResult.getInputTables()) {
@@ -2584,6 +2611,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         queryVisitor.derivedColumnLineage.putAll(derivedColumnLineage);
         queryVisitor.derivedOutputPositions.putAll(derivedOutputPositions);
         queryVisitor.derivedWildcardExclusions.putAll(derivedWildcardExclusions);
+        queryVisitor.derivedSetWildcardSources.putAll(derivedSetWildcardSources);
         queryVisitor.derivedAliases.putAll(derivedAliases);
         queryVisitor.derivedReferences.addAll(derivedReferences);
         queryVisitor.setBranchSelect = selectClause(unwrapQueryTerm(queryTerm));
@@ -2915,6 +2943,10 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         if (derivedWildcardExcludes(columns, columnName)) {
             return ColumnSources.incomplete(Collections.emptyList());
         }
+        List<ColumnRef> positional = derivedSetWildcardColumn(columns, columnName);
+        if (positional != null) {
+            return positional;
+        }
         List<ColumnRef> wildcard = columns.get("*");
         if (wildcard != null && wildcard.size() == 1 && wildcard.get(0).getTable() != null) {
             List<ColumnRef> fallback = new ArrayList<>();
@@ -3133,6 +3165,25 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             }
         }
         return common == null ? Collections.emptySet() : common;
+    }
+
+    private List<ColumnRef> inheritedSetWildcardSources() {
+        List<Projection> wildcards = projections.stream().filter(projection -> projection.wildcard)
+                .collect(Collectors.toList());
+        if (wildcards.size() != 1) {
+            return null;
+        }
+        String name = wildcardDerivedName(wildcards.get(0).sourceColumns.get(0));
+        return derivedSetWildcardSources.get(derivedColumnLineage.get(name));
+    }
+
+    private List<ColumnRef> derivedSetWildcardColumn(Map<String, List<ColumnRef>> columns, String name) {
+        List<ColumnRef> wildcard = derivedSetWildcardSources.get(columns);
+        if (wildcard == null) {
+            return null;
+        }
+        List<ColumnRef> known = wildcardDerivedColumnRefs(wildcard, name);
+        return ColumnSources.incomplete(known == null ? Collections.emptyList() : known);
     }
 
     private String wildcardDerivedName(SourceColumn wildcard) {
@@ -3607,7 +3658,8 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         if (derivedWildcardExcludes(columns, sourceColumn.name)) {
             return ColumnSources.incomplete(Collections.emptyList());
         }
-        return wildcardDerivedColumnRefs(columns.get("*"), sourceColumn.name);
+        List<ColumnRef> positional = derivedSetWildcardColumn(columns, sourceColumn.name);
+        return positional == null ? wildcardDerivedColumnRefs(columns.get("*"), sourceColumn.name) : positional;
     }
 
     private List<ColumnRef> knownJoinedColumnRefs(String name) {
@@ -4249,6 +4301,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         queryVisitor.derivedColumnLineage.putAll(derivedColumnLineage);
         queryVisitor.derivedOutputPositions.putAll(derivedOutputPositions);
         queryVisitor.derivedWildcardExclusions.putAll(derivedWildcardExclusions);
+        queryVisitor.derivedSetWildcardSources.putAll(derivedSetWildcardSources);
         queryVisitor.derivedAliases.putAll(derivedAliases);
         queryVisitor.derivedReferences.addAll(derivedReferences);
         queryVisitor.visit(query);

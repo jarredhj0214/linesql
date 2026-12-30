@@ -665,6 +665,22 @@ public class StarRocksDialectParserTest {
     }
 
     @Test
+    public void keepsStarRocksSetWildcardSourcesPartialUntilOffsetsAreKnown() {
+        String sql = "WITH rolled AS (SELECT * FROM ods.users "
+                + "UNION ALL SELECT amount, old_total FROM ods.history) SELECT r.amount FROM rolled r";
+        LineageResult unknown = LineSql.parse(sql, SqlDialect.STARROCKS);
+        assertColumnLineage(list("amount <- ods.users.amount"), unknown);
+        assertEquals(ColumnSourceStatus.PARTIAL, unknown.getColumnLineage().get(0).getSourceStatus());
+        assertTrue(unknown.getDiagnostics().stream().anyMatch(d -> d.getCode().equals("COLUMN_LINEAGE_PARTIAL")));
+
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("ods.users", new LinkedHashSet<>(list("user_id", "amount")));
+        LineageResult known = parser.parse(sql, ParseOptions.defaults(), context);
+        assertColumnLineage(list("amount <- ods.users.amount, ods.history.old_total"), known);
+        assertEquals(ColumnSourceStatus.RESOLVED, known.getColumnLineage().get(0).getSourceStatus());
+    }
+
+    @Test
     public void preservesStarExclusionsThroughCtesAndDerivedTablesWithoutSchemas() {
         String[] queries = {
             "WITH sanitized AS (SELECT * EXCLUDE (email) FROM ods.users) "
