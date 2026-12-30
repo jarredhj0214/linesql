@@ -1183,6 +1183,26 @@ public class StarRocksDialectParserTest {
     }
 
     @Test
+    public void preservesDuplicateDefaultUnnestNamesInOutputPositions() {
+        String from = " FROM sales.orders o, TABLE(UNNEST(o.skus, o.quantities)) AS u";
+        LineageResult ordered = LineSql.parse("SELECT u.*" + from + " ORDER BY 2", SqlDialect.STARROCKS);
+        assertColumnLineage(list("unnest <- sales.orders.skus", "unnest <- sales.orders.quantities"), ordered);
+        assertEquals(list("ORDER_BY:sales.orders.quantities"), ordered.getColumnUsages().stream()
+                .map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList()));
+
+        LineageResult renamed = LineSql.parse("WITH expanded(sku, qty) AS (SELECT u.*" + from
+                + ") SELECT sku, qty FROM expanded", SqlDialect.STARROCKS);
+        assertColumnLineage(list("sku <- sales.orders.skus", "qty <- sales.orders.quantities"), renamed);
+
+        LineageResult ambiguous = LineSql.parse("SELECT u.unnest" + from, SqlDialect.STARROCKS);
+        List<ColumnLineage> outputs = new ArrayList<>(ambiguous.getColumnLineage());
+        outputs.addAll(ambiguous.getUnresolvedColumns());
+        assertEquals(1, outputs.size());
+        assertEquals(ColumnSourceStatus.UNRESOLVED, outputs.get(0).getSourceStatus());
+        assertTrue(outputs.get(0).getSources().isEmpty());
+    }
+
+    @Test
     public void constantUnnestDoesNotCreateExternalColumnDependencies() {
         LineageResult result = parser.parse(
                 "SELECT u.* FROM TABLE(UNNEST([1,2], [3,4])) AS u(x,y) ORDER BY ALL",

@@ -1874,24 +1874,29 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         String derivedName = alias == null ? functionName : alias.toLowerCase(Locale.ROOT);
         Map<String, List<ColumnRef>> columns = new LinkedHashMap<>();
         List<String> aliasColumns = tableAliasColumns(aliasCtx);
-        if (!builtinUnnest || aliasColumns.isEmpty()) {
-            columns.put("unnest", sources);
-            columns.put(functionName, sources);
-        }
-        boolean positional = builtinUnnest && aliasColumns.size() == arguments.size();
-        for (int i = 0; i < aliasColumns.size(); i++) {
-            List<ColumnRef> columnSources = positional
-                    ? columnRefs(sourceColumns(arguments.get(i)), new LinkedHashSet<>())
-                    : sources;
-            columns.put(aliasColumns.get(i).toLowerCase(Locale.ROOT),
-                    columnSources == null ? Collections.emptyList() : columnSources);
-        }
-        if (builtinUnnest && (positional || (arguments.size() == 1 && aliasColumns.isEmpty()))) {
+        boolean positional = builtinUnnest && (aliasColumns.isEmpty() || aliasColumns.size() == arguments.size());
+        if (positional) {
             List<ColumnLineage> positions = new ArrayList<>();
-            for (Map.Entry<String, List<ColumnRef>> column : columns.entrySet()) {
-                positions.add(LineageModelUtils.columnLineage(null, column.getKey(), column.getValue(), null));
+            for (int i = 0; i < arguments.size(); i++) {
+                String output = aliasColumns.isEmpty() ? functionName : aliasColumns.get(i).toLowerCase(Locale.ROOT);
+                List<SourceColumn> argument = sourceColumns(arguments.get(i));
+                List<ColumnRef> columnSources = columnRefs(argument, new LinkedHashSet<>());
+                if (columnSources == null) {
+                    columnSources = resolveProjectionSources(argument);
+                }
+                columns.merge(output, columnSources,
+                        (first, duplicate) -> ColumnSources.incomplete(Collections.emptyList()));
+                positions.add(LineageModelUtils.columnLineage(null, output, columnSources, null));
             }
             derivedOutputPositions.put(columns, positions);
+        } else {
+            if (!builtinUnnest || aliasColumns.isEmpty()) {
+                columns.put("unnest", sources);
+                columns.put(functionName, sources);
+            }
+            for (String column : aliasColumns) {
+                columns.put(column.toLowerCase(Locale.ROOT), sources);
+            }
         }
         derivedColumnLineage.put(derivedName, columns);
         addDerivedReference(derivedName, aliasCtx);
