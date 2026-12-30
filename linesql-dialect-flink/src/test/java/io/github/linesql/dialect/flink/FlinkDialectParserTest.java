@@ -6,6 +6,7 @@ import io.github.linesql.core.LineSql;
 import io.github.linesql.core.model.TableRef;
 import io.github.linesql.core.model.ColumnSourceStatus;
 import io.github.linesql.core.model.ColumnLineage;
+import io.github.linesql.core.model.ColumnRef;
 import io.github.linesql.core.model.ColumnUsage;
 import io.github.linesql.core.model.LineageResult;
 import io.github.linesql.core.model.ParseContext;
@@ -24,6 +25,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -70,6 +72,34 @@ public class FlinkDialectParserTest {
                         "WHERE:app.orders.amount", "WHERE:app.tags.code"),
                 resolved.getColumnUsages().stream().map(FlinkDialectParserTest::columnUsageName)
                         .collect(Collectors.toList()));
+    }
+
+    @Test
+    public void bindsFlinkMergeInsertValuesToOrderedTargetColumns() {
+        String sql = "MERGE INTO mart.orders t USING stage.orders s ON t.order_key = s.id "
+                + "WHEN NOT MATCHED THEN INSERT VALUES (s.id, s.base_amount + s.tax_amount)";
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("mart.orders", new LinkedHashSet<>(Arrays.asList("order_key", "total_amount")));
+
+        List<ColumnLineage> columns = LineSql.parse(sql, SqlDialect.FLINK, context).getColumnLineage();
+        assertEquals(Arrays.asList("order_key", "total_amount"), columns.stream()
+                .map(lineage -> lineage.getTarget().getName()).collect(Collectors.toList()));
+        assertEquals("id", columns.get(0).getSources().get(0).getName());
+        assertEquals(Arrays.asList("base_amount", "tax_amount"), columns.get(1).getSources().stream()
+                .map(ColumnRef::getName).collect(Collectors.toList()));
+        assertTrue(columns.stream().flatMap(column -> column.getSources().stream())
+                .allMatch(source -> source.getTable().equals(new TableRef(null, "stage", "orders"))));
+
+        String explicit = sql.replace("INSERT VALUES", "INSERT (source_key, computed_amount) VALUES");
+        assertEquals(Arrays.asList("source_key", "computed_amount"),
+                LineSql.parse(explicit, SqlDialect.FLINK, context).getColumnLineage().stream()
+                        .map(lineage -> lineage.getTarget().getName()).collect(Collectors.toList()));
+
+        context.getTableColumns().put("mart.orders", new HashSet<>(Arrays.asList("order_key", "total_amount")));
+        assertEquals("*", LineSql.parse(sql, SqlDialect.FLINK, context).getColumnLineage().get(0).getTarget().getName());
+        context.getTableColumns().put("mart.orders", new LinkedHashSet<>(Arrays.asList("order_key")));
+        assertEquals("*", LineSql.parse(sql, SqlDialect.FLINK, context).getColumnLineage().get(0).getTarget().getName());
+        assertEquals("*", LineSql.parse(sql, SqlDialect.FLINK).getColumnLineage().get(0).getTarget().getName());
     }
 
     private final FlinkDialectParser parser = new FlinkDialectParser();
