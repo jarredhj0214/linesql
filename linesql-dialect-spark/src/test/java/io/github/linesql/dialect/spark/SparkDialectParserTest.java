@@ -910,6 +910,36 @@ public class SparkDialectParserTest {
     }
 
     @Test
+    public void resolvesDistinctColumnsAcrossSparkDerivedRelationsWithTheSameAlias() {
+        String from = " FROM (SELECT amount AS cost FROM app.sales) q "
+                + "CROSS JOIN (SELECT score FROM app.ratings) q";
+        for (String select : Arrays.asList("SELECT q.cost, q.score", "SELECT q.*")) {
+            LineageResult result = LineSql.parse(select + from, SqlDialect.SPARK);
+            assertEquals(Arrays.asList("cost", "score"), result.getColumnLineage().stream()
+                    .map(column -> column.getTarget().getName()).collect(Collectors.toList()));
+            assertEquals(Arrays.asList("app.sales.amount", "app.ratings.score"), result.getColumnLineage().stream()
+                    .map(column -> columnName(column.getSources().get(0))).collect(Collectors.toList()));
+        }
+    }
+
+    @Test
+    public void retainsSparkCteWhenALocalDerivedAliasUsesTheSameName() {
+        LineageResult result = LineSql.parse("WITH q AS (SELECT score FROM app.ratings) "
+                + "SELECT q.cost, q.score FROM (SELECT amount AS cost FROM app.sales) q CROSS JOIN q", SqlDialect.SPARK);
+        assertEquals(Arrays.asList("app.sales.amount", "app.ratings.score"), result.getColumnLineage().stream()
+                .map(column -> columnName(column.getSources().get(0))).collect(Collectors.toList()));
+    }
+
+    @Test
+    public void keepsDuplicateQualifiedSparkColumnsUnresolvedUnderASharedAlias() {
+        LineageResult result = LineSql.parse("SELECT q.score FROM (SELECT amount AS score FROM app.sales) q "
+                + "CROSS JOIN (SELECT score FROM app.ratings) q", SqlDialect.SPARK);
+        assertEquals(ColumnSourceStatus.UNRESOLVED, result.getColumnLineage().get(0).getSourceStatus());
+        assertTrue(result.getColumnLineage().get(0).getSources().isEmpty());
+        assertTrue(result.getDiagnostics().stream().anyMatch(d -> "COLUMN_LINEAGE_PARTIAL".equals(d.getCode())));
+    }
+
+    @Test
     public void checksWildcardCollisionInTheSameScopeAndHonorsExclusion() {
         ParseContext context = new ParseContext();
         context.getTableColumns().put("app.sales", new LinkedHashSet<>(Arrays.asList("amount", "score")));
