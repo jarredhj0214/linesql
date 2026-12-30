@@ -3765,7 +3765,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             TableRef table = defaultTable;
             if (sourceColumn.qualifier != null) {
                 table = tableAliases.get(sourceColumn.qualifier.toLowerCase(java.util.Locale.ROOT));
-            } else if (table == null && knownVisibleRelationSchemas() && !sourceColumn.name.contains(".")) {
+            } else if (table == null && knownVisibleRelationSchemas()) {
                 List<ColumnRef> schemaRefs = uniqueSchemaColumnRefs(sourceColumn.name);
                 if (schemaRefs == null) {
                     return null;
@@ -3935,7 +3935,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     }
 
     private boolean hasTableSchema(TableRef table) {
-        return table != null && context.getTableColumns().containsKey(relationKey(table));
+        return table != null && context != null && context.getTableColumns().containsKey(relationKey(table));
     }
 
     private boolean tableHasColumn(TableRef table, String name) {
@@ -3943,10 +3943,11 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     }
 
     private List<ColumnRef> uniqueSchemaColumnRefs(String name) {
+        String root = sourceColumnRoot(name);
         List<ColumnRef> found = null;
         for (VisibleRelation relation : visibleRelations) {
             if (relation.table != null) {
-                if (tableHasColumn(relation.table, name)) {
+                if (tableHasColumn(relation.table, name) || tableHasColumn(relation.table, root)) {
                     if (found != null) {
                         return null;
                     }
@@ -3956,6 +3957,9 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             }
             Map<String, List<ColumnRef>> columns = derivedColumnLineage.get(relation.derivedName);
             List<ColumnRef> named = caseInsensitiveColumnRefs(columns, name);
+            if (named == null) {
+                named = nestedRootColumnRefs(columns, name);
+            }
             if (named != null) {
                 if (found != null) {
                     return null;
@@ -3963,7 +3967,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
                 found = named;
             }
             for (ColumnRef wildcard : columns.getOrDefault("*", Collections.emptyList())) {
-                if (tableHasColumn(wildcard.getTable(), name)) {
+                if (tableHasColumn(wildcard.getTable(), name) || tableHasColumn(wildcard.getTable(), root)) {
                     if (found != null) {
                         return null;
                     }
@@ -3975,23 +3979,31 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     }
 
     private TableRef uniqueVisibleBaseTableForUnqualifiedColumn(SourceColumn sourceColumn) {
-        if (sourceColumn.qualifier != null || sourceColumn.name.contains(".")) {
+        if (sourceColumn.qualifier != null) {
             return null;
         }
+        String root = sourceColumnRoot(sourceColumn.name);
         TableRef matched = null;
         for (VisibleRelation relation : visibleRelations) {
             if (relation.table == null) {
-                if (visibleDerivedRelationMayExposeColumn(relation.derivedName, sourceColumn.name)) {
+                if (visibleDerivedRelationMayExposeColumn(relation.derivedName, sourceColumn.name)
+                        || visibleDerivedRelationMayExposeColumn(relation.derivedName, root)) {
                     return null;
                 }
                 continue;
             }
-            if (matched != null) {
+            if (matched != null || (!root.equals(sourceColumn.name) && hasTableSchema(relation.table)
+                    && !tableHasColumn(relation.table, root) && !tableHasColumn(relation.table, sourceColumn.name))) {
                 return null;
             }
             matched = relation.table;
         }
         return matched;
+    }
+
+    private static String sourceColumnRoot(String name) {
+        int separator = name.indexOf('.');
+        return separator < 0 ? name : name.substring(0, separator);
     }
 
     private boolean visibleDerivedRelationMayExposeColumn(String derivedName, String columnName) {
