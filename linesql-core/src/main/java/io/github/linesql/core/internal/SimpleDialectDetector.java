@@ -628,6 +628,9 @@ public class SimpleDialectDetector implements DialectDetector {
                     + SINGLE_QUOTED_STRING + "|" + QUOTED_IDENTIFIER.pattern());
     private static final Pattern STARROCKS_UNNEST_JOIN = Pattern.compile(
             "\\b(?:from|join)\\s+(?:lateral\\s+)?unnest\\s*\\(");
+    private static final Pattern STARROCKS_COMMA_UNNEST = Pattern.compile(",\\s*unnest\\s*\\(");
+    private static final Pattern STARROCKS_GROUP_CONCAT_CALL = Pattern.compile("(?<![\\w.$])group_concat\\s*\\(");
+    private static final Pattern GROUP_CONCAT_CLAUSE = Pattern.compile("[();]|\\border\\s+by\\b");
     private static final Pattern STARROCKS_BRACKET_JOIN_HINT = Pattern.compile(
             "\\bjoin\\s+\\[\\s*(?:broadcast|shuffle|bucket|colocate)\\s*\\]\\s+"
                     + "(?:" + SQL_IDENTIFIER + "\\s*\\.\\s*" + SQL_IDENTIFIER
@@ -807,10 +810,10 @@ public class SimpleDialectDetector implements DialectDetector {
                 || commaLimit;
 
         boolean sparkAsofJoin = hasSparkAsofJoin(unquotedSyntax);
-        boolean oracleJsonTableType = unquotedSyntax.contains("json_table") && hasOracleJsonType(
+        boolean oracleJsonTableType = unquotedSyntax.contains("json_table") && hasTopLevelFunctionClause(
                 QUOTED_IDENTIFIER.matcher(relationSyntax).replaceAll("quoted_identifier"),
                 JSON_TABLE_CALL, JSON_TABLE_STRUCTURE, ORACLE_JSON_TABLE_COLUMN_TYPE);
-        boolean oracleJsonReturningType = hasOracleJsonType(
+        boolean oracleJsonReturningType = hasTopLevelFunctionClause(
                 unquotedSyntax, JSON_SCALAR_CALL, ORACLE_JSON_RETURNING_STRUCTURE, null);
 
         boolean sqlServerTemporalQuery = unquotedSyntax.matches("(?s).*\\bfor\\s+system_time\\s+"
@@ -1245,6 +1248,10 @@ public class SimpleDialectDetector implements DialectDetector {
         } else if (unquotedSyntax.contains("convert_tz")
                 && STARROCKS_DYNAMIC_SECONDS_INTERVAL.matcher(unquotedSyntax).find()) {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.98, "StarRocks dynamic seconds interval in CONVERT_TZ"));
+        } else if (unquotedSyntax.contains("group_concat")
+                && (STARROCKS_UNNEST_JOIN.matcher(unquotedSyntax).find() || STARROCKS_COMMA_UNNEST.matcher(unquotedSyntax).find())
+                && hasTopLevelFunctionClause(unquotedSyntax, STARROCKS_GROUP_CONCAT_CALL, GROUP_CONCAT_CLAUSE, null)) {
+            candidates.add(candidate(SqlDialect.STARROCKS, 0.99, "StarRocks ordered GROUP_CONCAT with UNNEST"));
         } else if (commaLimit && STARROCKS_VARCHAR_CAST.matcher(unquotedSyntax).find()) {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.98, "StarRocks VARCHAR cast and comma LIMIT"));
         } else if (relationSyntax.indexOf('[') >= 0 && unquotedSyntax.contains("array_join")
@@ -1555,7 +1562,7 @@ public class SimpleDialectDetector implements DialectDetector {
         return sql.matches("(?s).*\\b(transform|filter|aggregate|exists|forall|zip_with|map_filter|transform_keys|transform_values|array_sort)\\s*\\([^;]*->.*");
     }
 
-    private static boolean hasOracleJsonType(String sql, Pattern call, Pattern tokens, Pattern columnType) {
+    private static boolean hasTopLevelFunctionClause(String sql, Pattern call, Pattern tokens, Pattern requiredType) {
         Matcher calls = call.matcher(sql);
         while (calls.find()) {
             Matcher structure = tokens.matcher(sql).region(calls.end(), sql.length());
@@ -1570,8 +1577,8 @@ public class SimpleDialectDetector implements DialectDetector {
                     depth++;
                 } else if (token == ')') {
                     if (--depth == 0) {
-                        if (clauseStart >= 0 && (columnType == null
-                                || columnType.matcher(sql).region(clauseStart, structure.start()).find())) {
+                        if (clauseStart >= 0 && (requiredType == null
+                                || requiredType.matcher(sql).region(clauseStart, structure.start()).find())) {
                             return true;
                         }
                         break;

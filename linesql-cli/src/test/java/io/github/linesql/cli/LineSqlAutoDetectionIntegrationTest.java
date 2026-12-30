@@ -922,6 +922,24 @@ public class LineSqlAutoDetectionIntegrationTest {
     }
 
     @Test
+    public void detectsStarRocksOrderedGroupConcatWithUnnest() {
+        String from = " FROM app.events e%s UNNEST(e.tags) u(label)";
+        for (String join : new String[] { ",", " CROSS JOIN" }) {
+            String relation = String.format(from, join);
+            LineageResult result = LineSql.parse("SELECT GROUP_CONCAT(TRIM(u.label) ORDER BY e.id) AS labels" + relation);
+            assertEquals(SqlDialect.STARROCKS, result.getDialect());
+            assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+            assertTrue(result.getColumnLineage().get(0).getSources().stream()
+                    .anyMatch(source -> "tags".equals(source.getName())));
+        }
+
+        assertTrue(LineSql.parse("SELECT GROUP_CONCAT(u.label) AS labels" + String.format(from, ",") + " ORDER BY labels")
+                .getDialect() != SqlDialect.STARROCKS);
+        assertTrue(LineSql.parse("SELECT 'GROUP_CONCAT(label ORDER BY rank)' AS note" + String.format(from, ","))
+                .getDialect() != SqlDialect.STARROCKS);
+    }
+
+    @Test
     public void detectsStarRocksBareArrayInsideArrayJoin() {
         LineageResult result = LineSql.parse("SELECT ARRAY_JOIN(['a', 'b'], e.delimiter) AS label, "
                 + "JSON_QUERY(PARSE_JSON(e.payload), '$.city') AS city FROM app.events e");
