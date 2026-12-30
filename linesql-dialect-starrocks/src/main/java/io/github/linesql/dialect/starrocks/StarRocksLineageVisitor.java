@@ -3127,6 +3127,12 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             if (joined != null) {
                 return joined;
             }
+            if (preserveDerivedPositions || !insertTargetColumns.isEmpty() || !projection.excludedColumns.isEmpty()) {
+                List<ColumnLineage> prefix = knownUsingWildcardPrefix(wildcardJoinRelation);
+                if (prefix != null) {
+                    return prefix;
+                }
+            }
         }
         if (!preserveDerivedPositions && projection.excludedColumns.isEmpty()) {
             return null;
@@ -3169,6 +3175,34 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             }
         }
         return output;
+    }
+
+    // Merged keys lead the output even when the remaining physical columns are unknown.
+    private List<ColumnLineage> knownUsingWildcardPrefix(StarRocksParser.RelationContext relation) {
+        if (relation.joinRelation().size() != 1 || !relation.pivotClause().isEmpty()
+                || visibleRelations.size() != 2 || visibleRelations.stream().anyMatch(input -> input.table == null)) {
+            return null;
+        }
+        StarRocksParser.JoinRelationContext join = relation.joinRelation(0);
+        if (!isUsingProjectionJoin(join)) {
+            return null;
+        }
+        List<String> names = identifierNames(join.joinCriteria().identifierList());
+        if (names.size() != usingJoinColumns.size()) {
+            return null;
+        }
+        List<ColumnLineage> prefix = new ArrayList<>();
+        for (String name : names) {
+            String key = name.toLowerCase(Locale.ROOT);
+            List<ColumnRef> sources = usingJoinColumns.get(key);
+            if (sources == null || ColumnSources.isIncomplete(sources)
+                    || visibleRelations.stream().anyMatch(input -> missingFromKnownPhysicalSchema(input.table, name))) {
+                return null;
+            }
+            prefix.add(LineageModelUtils.columnLineage(null, key, sources, null));
+        }
+        prefix.add(symbolicColumn(null, wildcardColumnRefs(null)));
+        return prefix;
     }
 
     private List<ColumnLineage> mergeUsingWildcardColumns(List<ColumnLineage> left, List<ColumnLineage> right,
