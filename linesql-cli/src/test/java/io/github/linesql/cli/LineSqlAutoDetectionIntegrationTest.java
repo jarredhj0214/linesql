@@ -83,6 +83,26 @@ public class LineSqlAutoDetectionIntegrationTest {
     }
 
     @Test
+    public void retainsOnlyAgreedReadLineageWhenFlinkRejectsJsonWithNullSafeEquality() {
+        String sql = "SELECT e.id, JSON_QUERY(e.payload, '$.label') AS label "
+                + "FROM app.events e WHERE e.id <=> e.previous_id";
+        LineageResult result = LineSql.parse(sql);
+        assertEquals(SqlDialect.UNKNOWN, result.getDialect());
+        assertEquals(StatementType.SELECT, result.getStatementType());
+        assertEquals(Collections.singletonList(new TableRef(null, "app", "events")), result.getInputTables());
+        assertEquals("payload", result.getColumnLineage().get(1).getSources().get(0).getName());
+        assertSharedStaticResult(result);
+
+        LineageResult forcedFlink = LineSql.parse(sql, SqlDialect.FLINK);
+        assertTrue(forcedFlink.getDiagnostics().stream().anyMatch(d -> "FLINK_PARSE_ERROR".equals(d.getCode())));
+
+        LineageResult unresolved = LineSql.parse("SELECT missing, JSON_QUERY(e.payload, '$.label') AS label "
+                + "FROM app.events e JOIN app.logs l ON e.id = l.id WHERE e.id <=> e.previous_id");
+        assertTrue(unresolved.getDiagnostics().stream().anyMatch(d -> "FLINK_PARSE_ERROR".equals(d.getCode())));
+        assertDialect(SqlDialect.FLINK, "SELECT JSON_QUERY(payload, '$.label') FROM app.events");
+    }
+
+    @Test
     public void prefersSparkPipesOverSharedIlikePredicates() {
         LineageResult pipe = LineSql.parse("FROM ods.users |> WHERE name ILIKE 'a%' |> SELECT id");
         assertEquals(SqlDialect.SPARK, pipe.getDialect());

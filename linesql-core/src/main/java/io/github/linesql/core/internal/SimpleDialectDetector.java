@@ -406,6 +406,8 @@ public class SimpleDialectDetector implements DialectDetector {
     // Possessive repetition scans long quoted tokens without recursive backtracking.
     private static final String BACKTICK_IDENTIFIER = "`(?:``|[^`])*+`";
     private static final String DOUBLE_QUOTED_IDENTIFIER = "\"(?:\"\"|[^\"])*+\"";
+    private static final Pattern SQL_JSON_FUNCTION = Pattern.compile(
+            "\\bjson_(?:value|query|exists|object|array|objectagg|arrayagg)\\s*\\(");
     private static final Pattern QUOTED_IDENTIFIER = Pattern.compile(
             BACKTICK_IDENTIFIER + "|" + DOUBLE_QUOTED_IDENTIFIER + "|\\[(?:\\]\\]|[^\\]])*+\\]");
     private static final String SINGLE_QUOTED_STRING = "'(?:''|\\\\.|[^'\\\\])*+'";
@@ -1125,7 +1127,7 @@ public class SimpleDialectDetector implements DialectDetector {
                 || unquotedSyntax.matches("(?s).*\\bcreate\\s+catalog\\b.*")
                 || unquotedSyntax.matches("(?s).*\\buse\\s+catalog\\b.*")
                 || (!oracleJsonReturningType
-                        && unquotedSyntax.matches("(?s).*\\bjson_(value|query|exists|object|array|objectagg|arrayagg)\\s*\\(.*"))
+                        && SQL_JSON_FUNCTION.matcher(unquotedSyntax).find())
                 || unquotedSyntax.matches("(?s).*\\bfloor\\s*\\([^;]+\\bto\\s+(minute|hour|day|month|year)\\b.*")
                 || unquotedSyntax.matches("(?s).*\\bceil\\s*\\([^;]+\\bto\\s+(minute|hour|day|month|year)\\b.*")
                 || unquotedSyntax.matches("(?s).*\\b(tumble|hop|session)_(start|end|rowtime|proctime)\\s*\\(.*")
@@ -1423,6 +1425,12 @@ public class SimpleDialectDetector implements DialectDetector {
         syntax = QUOTED_IDENTIFIER.matcher(syntax).replaceAll(" ");
         return syntax.matches("(?s)^\\s*(?:with\\b[^;]*?)?delete\\s+from\\b[^;]*"
                 + "\\busing\\b[^;]*\\breturning\\b.*");
+    }
+
+    static boolean hasJsonFunctionWithNullSafeEquality(String sql) {
+        String stripped = stripComments(maskQuotedLiterals(sql).text).toLowerCase(Locale.ROOT);
+        String syntax = QUOTED_IDENTIFIER.matcher(stripped.replaceAll(SINGLE_QUOTED_STRING, " ")).replaceAll(" ");
+        return syntax.contains("<=>") && SQL_JSON_FUNCTION.matcher(syntax).find();
     }
 
     static boolean hasSharedCatalogUse(String sql) {

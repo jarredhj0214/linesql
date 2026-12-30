@@ -3,6 +3,7 @@ package io.github.linesql.core.internal;
 import io.github.linesql.core.facade.SqlLineageParser;
 import io.github.linesql.core.model.ColumnLineage;
 import io.github.linesql.core.model.ColumnRef;
+import io.github.linesql.core.model.ColumnSourceStatus;
 import io.github.linesql.core.model.ColumnUsage;
 import io.github.linesql.core.model.Diagnostic;
 import io.github.linesql.core.model.DiagnosticSeverity;
@@ -96,7 +97,7 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
             }
 
             LineageResult recovered = (statements.size() == 1 || isExplainStatement(statement))
-                    ? recoverSparkAlternative(statement, options, context, candidate, result) : null;
+                    ? recoverDetectedAlternative(statement, options, context, candidate, result) : null;
             if (recovered != null) {
                 results.add(recovered);
                 continue;
@@ -169,15 +170,20 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
         return trial;
     }
 
-    private LineageResult recoverSparkAlternative(String statement, ParseOptions options, ParseContext context,
+    private LineageResult recoverDetectedAlternative(String statement, ParseOptions options, ParseContext context,
                                                      DialectCandidate primary, LineageResult result) {
-        if (!canRecoverSpark(options, primary, result) || SqlTextNormalizer.hasSemanticComments(statement)) {
+        boolean sharedFlinkRead = primary.getDialect() == SqlDialect.FLINK && options.getDialectHints().isEmpty()
+                && options.isDialectDetectionEnabled()
+                && result.getDiagnostics().stream().anyMatch(d -> "FLINK_PARSE_ERROR".equals(d.getCode()))
+                && SimpleDialectDetector.hasJsonFunctionWithNullSafeEquality(statement);
+        if ((!sharedFlinkRead && !canRecoverSpark(options, primary, result))
+                || SqlTextNormalizer.hasSemanticComments(statement)) {
             return null;
         }
 
         Map<SqlDialect, LineageResult> accepted = new LinkedHashMap<>();
         for (SqlDialect dialect : parsers.keySet()) {
-            if (dialect == SqlDialect.SPARK || dialect == SqlDialect.UNKNOWN) {
+            if (dialect == primary.getDialect() || dialect == SqlDialect.UNKNOWN) {
                 continue;
             }
             LineageResult trial;
@@ -193,7 +199,7 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
         }
         String failedParser = primary.getConfidence() == SimpleDialectDetector.GENERIC_SPARK_CONFIDENCE
                 ? "generic Spark" : "Spark";
-        if (accepted.size() == 1) {
+        if (accepted.size() == 1 && !sharedFlinkRead) {
             SqlDialect dialect = accepted.keySet().iterator().next();
             LineageResult recovered = parseStatement(statement, dialect, options, context);
             applyDetection(recovered, new DialectCandidate(dialect, 0.75,
@@ -201,11 +207,17 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
             return recovered;
         }
         if (accepted.size() > 1) {
-            LineageResult agreedStatement = recoverAgreedStatement(statement, accepted);
+            LineageResult agreedStatement = sharedFlinkRead ? null : recoverAgreedStatement(statement, accepted);
             if (agreedStatement != null) {
                 return agreedStatement;
             }
             LineageResult common = accepted.values().iterator().next();
+            List<ColumnSourceStatus> sharedStatuses = sharedFlinkRead ? sourceStatuses(common) : Collections.emptyList();
+            if (sharedFlinkRead && (common.getStatementType() != StatementType.SELECT
+                    || sharedStatuses.stream().anyMatch(status -> status != ColumnSourceStatus.RESOLVED
+                            && status != ColumnSourceStatus.SOURCE_FREE))) {
+                return null;
+            }
             boolean explainedRead = isExplainStatement(statement);
             // Reads only: speculative parsers must not choose a session dialect or
             // mutate caller state. Empty/partial extraction cannot establish agreement.
@@ -219,7 +231,9 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
                                 || trial.getStatementType() == StatementType.READ_METADATA)))
                         && trial.getInputTables().equals(common.getInputTables())
                         && trial.getOutputTables().equals(common.getOutputTables())
-                        && sameColumnLineage(trial.getColumnLineage(), common.getColumnLineage()));
+                        && sameColumnLineage(trial.getColumnLineage(), common.getColumnLineage())
+                        && (!sharedFlinkRead || trial.getUnresolvedColumns().isEmpty()
+                            && sourceStatuses(trial).equals(sharedStatuses)));
             if (agrees) {
                 boolean sameUsages = accepted.values().stream().allMatch(trial ->
                         sameColumnUsages(trial.getColumnUsages(), common.getColumnUsages()));
@@ -239,6 +253,9 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
                 common.getDiagnostics().add(Diagnostic.warning("DIALECT_AMBIGUOUS_SHARED_LINEAGE",
                         "Candidate dialects " + accepted.keySet() + evidence + "; no execution dialect was selected."));
                 return common;
+            }
+            if (sharedFlinkRead) {
+                return null;
             }
             result.getDiagnostics().add(Diagnostic.error("DIALECT_AMBIGUOUS",
                     "Candidate dialects " + accepted.keySet() + " produce different or incomplete lineage."));
@@ -636,6 +653,10 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
 
     private static boolean sameColumnUsage(ColumnUsage left, ColumnUsage right) {
         return left.getType() == right.getType() && sameColumnRef(left.getColumn(), right.getColumn());
+    }
+
+    private static List<ColumnSourceStatus> sourceStatuses(LineageResult result) {
+        return result.getColumnLineage().stream().map(ColumnLineage::getSourceStatus).collect(Collectors.toList());
     }
 
     private static boolean sameColumnLineage(List<ColumnLineage> first, List<ColumnLineage> second) {
