@@ -2354,17 +2354,18 @@ class FlinkLineageVisitor extends FlinkParserBaseVisitor<Void> {
     }
 
     private void addColumnUsages(ColumnUsageType type, List<SourceColumn> sourceColumns) {
-        List<ColumnRef> refs = columnUsageRefs(sourceColumns);
-        if (refs != null) {
-            LineageModelUtils.addColumnUsages(result, type, refs);
-        }
+        LineageModelUtils.addColumnUsages(result, type, columnUsageRefs(sourceColumns));
     }
 
     private void addInputColumnUsages(ColumnUsageType type, List<SourceColumn> sources) {
-        List<ColumnRef> refs = columnRefs(sources);
-        if (refs != null) {
-            LineageModelUtils.addColumnUsages(result, type, refs);
+        List<ColumnRef> refs = new ArrayList<>();
+        for (SourceColumn source : sources) {
+            List<ColumnRef> resolved = columnRefs(Collections.singletonList(source));
+            if (resolved != null) {
+                refs.addAll(resolved);
+            }
         }
+        LineageModelUtils.addColumnUsages(result, type, refs);
     }
 
     private void addPatternColumnUsages(ColumnUsageType type, List<SourceColumn> sourceColumns, TableRef table) {
@@ -2564,10 +2565,9 @@ class FlinkLineageVisitor extends FlinkParserBaseVisitor<Void> {
             List<SourceColumn> singleton = new ArrayList<>();
             singleton.add(sourceColumn);
             List<ColumnRef> resolved = columnRefs(singleton);
-            if (resolved == null) {
-                return null;
+            if (resolved != null) {
+                refs.addAll(resolved);
             }
-            refs.addAll(resolved);
         }
         return refs;
     }
