@@ -922,6 +922,35 @@ public class LineSqlAutoDetectionIntegrationTest {
     }
 
     @Test
+    public void detectsStarRocksBareArrayInsideArrayJoin() {
+        LineageResult result = LineSql.parse("SELECT ARRAY_JOIN(['a', 'b'], e.delimiter) AS label, "
+                + "JSON_QUERY(PARSE_JSON(e.payload), '$.city') AS city FROM app.events e");
+        assertEquals(SqlDialect.STARROCKS, result.getDialect());
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertEquals("delimiter", result.getColumnLineage().get(0).getSources().get(0).getName());
+        assertEquals("payload", result.getColumnLineage().get(1).getSources().get(0).getName());
+
+        assertDialect(SqlDialect.SPARK, "SELECT ARRAY_JOIN(ARRAY('a', 'b'), ',') AS label");
+        assertDialect(SqlDialect.SPARK, "SELECT 'ARRAY_JOIN([''a'', ''b''], ' AS note");
+        assertTrue(LineSql.parse("SELECT dbo.array_join([a,b], ',') FROM dbo.events").getDialect() != SqlDialect.STARROCKS);
+    }
+
+    @Test
+    public void detectsStarRocksBareArraysWithParsedJsonAndArrayCasts() {
+        String json = "JSON_QUERY(PARSE_JSON(e.payload), '$.labels')";
+        for (String array : new String[] { "['a', 'b']", "CAST([] AS ARRAY<STRING>)" }) {
+            LineageResult result = LineSql.parse("SELECT CAST(" + json + " AS ARRAY<STRING>) = "
+                    + array + " AS matches FROM app.events e");
+            assertEquals(SqlDialect.STARROCKS, result.getDialect());
+            assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+            assertEquals("payload", result.getColumnLineage().get(0).getSources().get(0).getName());
+        }
+
+        assertTrue(LineSql.parse("SELECT " + json + ", '[' AS bracket, '[]' AS empty_array FROM app.events e")
+                .getDialect() != SqlDialect.STARROCKS);
+    }
+
+    @Test
     public void detectsStarRocksBareArraysWithUnnestAndSharedJsonFunctions() {
         LineageResult result = LineSql.parse("WITH dimensions AS (SELECT ['a', 'b'] AS tags) "
                 + "SELECT u.tag, JSON_QUERY(e.payload, '$.data') AS detail FROM app.events e "

@@ -613,9 +613,18 @@ public class SimpleDialectDetector implements DialectDetector {
                     + "\\s*\\)\\s+second\\s*\\)\\s*,");
     private static final String STARROCKS_ARRAY_ELEMENT =
             "(?:" + SINGLE_QUOTED_STRING + "|[+-]?\\d+(?:\\.\\d+)?|true|false|null)";
+    private static final String STARROCKS_BARE_ARRAY_LITERAL = "\\[\\s*" + STARROCKS_ARRAY_ELEMENT
+            + "(?:\\s*,\\s*" + STARROCKS_ARRAY_ELEMENT + ")+\\s*\\]";
     private static final Pattern STARROCKS_BARE_ARRAY_LITERAL_OR_QUOTE = Pattern.compile(
-            "((?:\\bselect\\s+|[,=(]\\s*)\\[\\s*" + STARROCKS_ARRAY_ELEMENT
-                    + "(?:\\s*,\\s*" + STARROCKS_ARRAY_ELEMENT + ")+\\s*\\])|"
+            "((?:\\bselect\\s+|[,=(]\\s*)" + STARROCKS_BARE_ARRAY_LITERAL + ")|"
+                    + SINGLE_QUOTED_STRING + "|" + QUOTED_IDENTIFIER.pattern());
+    private static final Pattern STARROCKS_ARRAY_JOIN_LITERAL_OR_QUOTE = Pattern.compile(
+            "((?<![\\w.$])array_join\\s*\\(\\s*" + STARROCKS_BARE_ARRAY_LITERAL + "\\s*,)|"
+                    + SINGLE_QUOTED_STRING + "|" + QUOTED_IDENTIFIER.pattern());
+    private static final Pattern STARROCKS_JSON_QUERY_FROM_PARSE_JSON = Pattern.compile(
+            "(?<![\\w.$])json_query\\s*\\(\\s*parse_json\\s*\\(");
+    private static final Pattern STARROCKS_EMPTY_ARRAY_CAST_OR_QUOTE = Pattern.compile(
+            "(\\bcast\\s*\\(\\s*\\[\\s*\\]\\s*as\\s+array\\s*<)|"
                     + SINGLE_QUOTED_STRING + "|" + QUOTED_IDENTIFIER.pattern());
     private static final Pattern STARROCKS_UNNEST_JOIN = Pattern.compile(
             "\\b(?:from|join)\\s+(?:lateral\\s+)?unnest\\s*\\(");
@@ -1238,6 +1247,13 @@ public class SimpleDialectDetector implements DialectDetector {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.98, "StarRocks dynamic seconds interval in CONVERT_TZ"));
         } else if (commaLimit && STARROCKS_VARCHAR_CAST.matcher(unquotedSyntax).find()) {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.98, "StarRocks VARCHAR cast and comma LIMIT"));
+        } else if (relationSyntax.indexOf('[') >= 0 && unquotedSyntax.contains("array_join")
+                && containsSignatureOutsideQuotes(STARROCKS_ARRAY_JOIN_LITERAL_OR_QUOTE, normalized)) {
+            candidates.add(candidate(SqlDialect.STARROCKS, 0.99, "StarRocks bare array literal in ARRAY_JOIN"));
+        } else if (relationSyntax.indexOf('[') >= 0 && STARROCKS_JSON_QUERY_FROM_PARSE_JSON.matcher(unquotedSyntax).find()
+                && (containsSignatureOutsideQuotes(STARROCKS_BARE_ARRAY_LITERAL_OR_QUOTE, normalized)
+                        || containsSignatureOutsideQuotes(STARROCKS_EMPTY_ARRAY_CAST_OR_QUOTE, normalized))) {
+            candidates.add(candidate(SqlDialect.STARROCKS, 0.99, "StarRocks bare array with JSON_QUERY and PARSE_JSON"));
         } else if (relationSyntax.indexOf('[') >= 0 && STARROCKS_UNNEST_JOIN.matcher(unquotedSyntax).find()
                 && containsSignatureOutsideQuotes(STARROCKS_BARE_ARRAY_LITERAL_OR_QUOTE, normalized)) {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.99, "StarRocks bare array literal with UNNEST"));
