@@ -11,6 +11,7 @@ import io.github.linesql.core.model.StatementType;
 import io.github.linesql.core.model.TableRef;
 import org.junit.Test;
 
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Scanner;
@@ -20,6 +21,22 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public class LineSqlAutoDetectionIntegrationTest {
+
+    @Test
+    public void distinguishesMysqlInfileFromSparkInpath() {
+        for (String modifiers : Arrays.asList("", "LOCAL ", "LOW_PRIORITY ", "CONCURRENT LOCAL ")) {
+            LineageResult mysql = LineSql.parse("LOAD DATA " + modifiers
+                    + "INFILE 'records.csv' INTO TABLE app.events");
+            assertEquals(SqlDialect.MYSQL, mysql.getDialect());
+            assertEquals(StatementType.LOAD_DATA, mysql.getStatementType());
+            assertEquals("events", mysql.getOutputTables().get(0).getName());
+            assertTrue(mysql.getDiagnostics().stream().noneMatch(d -> d.getSeverity() == DiagnosticSeverity.ERROR));
+        }
+        LineageResult spark = LineSql.parse("LOAD DATA LOCAL INPATH 'records.csv' INTO TABLE app.events");
+        assertEquals(SqlDialect.SPARK, spark.getDialect());
+        assertEquals("events", spark.getOutputTables().get(0).getName());
+    }
+
     @Test
     public void recoversSharedStarRocksTransactionAndMetadataWithoutInventingADialect() {
         LineageResult transaction = LineSql.parse("START TRANSACTION");

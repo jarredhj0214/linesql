@@ -495,6 +495,9 @@ public class SimpleDialectDetector implements DialectDetector {
     private static final Pattern MYSQL_DELETE_LIMIT = Pattern.compile(
             "^\\s*delete\\s+from\\b[^;]*\\blimit\\s+\\d+\\s*;?\\s*$");
 
+    private static final Pattern MYSQL_LOAD_DATA_INFILE = Pattern.compile(
+            "^\\s*load\\s+data\\s+(?:(?:low_priority|concurrent)\\s+)?(?:local\\s+)?infile\\b");
+
     private static final Pattern MYSQL_INSERT_FORMS = Pattern.compile(
             "^\\s*insert\\s+(?:low_priority|high_priority|delayed|ignore)\\b"
                     + "|" + MYSQL_INSERT_TARGET + "(?:\\s+set\\s+" + SQL_IDENTIFIER + "\\s*="
@@ -889,6 +892,7 @@ public class SimpleDialectDetector implements DialectDetector {
                 || MYSQL_DUPLICATE_KEY_UPDATE.matcher(unquotedSyntax).find()
                 || hasMysqlCreateTableOptions(unquotedSyntax)
                 || MYSQL_DELETE_LIMIT.matcher(unquotedSyntax).matches()
+                || MYSQL_LOAD_DATA_INFILE.matcher(unquotedSyntax).find()
                 || MYSQL_INSERT_FORMS.matcher(relationSyntax).find()
                 || MYSQL_SCHEDULED_EVENT.matcher(relationSyntax).find()
                 || (unquotedSyntax.contains("->") && containsSignatureOutsideQuotes(MYSQL_JSON_ARROW_OR_QUOTE, normalized))
