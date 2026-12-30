@@ -623,6 +623,13 @@ public class SimpleDialectDetector implements DialectDetector {
     private static final Pattern STARROCKS_ARRAY_JOIN_LITERAL_OR_QUOTE = Pattern.compile(
             "((?<![\\w.$])array_join\\s*\\(\\s*" + STARROCKS_BARE_ARRAY_LITERAL + "\\s*,)|"
                     + SINGLE_QUOTED_STRING + "|" + QUOTED_IDENTIFIER.pattern());
+    private static final Pattern STARROCKS_ARRAY_JOIN_AGGREGATE = Pattern.compile(
+            "(?<![\\w.$])array_join\\s*\\(\\s*array_agg\\s*\\(");
+    private static final Pattern STRING_CAST = Pattern.compile(
+            "\\bcast\\s*\\([^();]+\\bas\\s+string\\s*\\)");
+    private static final Pattern PERCENT_DATE_FORMAT_OR_QUOTE = Pattern.compile(
+            "((?<![\\w.$])date_format\\s*\\([^,();]+,\\s*'[^']*%[ymdhisf][^']*'\\s*\\))|"
+                    + SINGLE_QUOTED_STRING + "|" + QUOTED_IDENTIFIER.pattern());
     private static final Pattern STARROCKS_JSON_QUERY_FROM_PARSE_JSON = Pattern.compile(
             "(?<![\\w.$])json_query\\s*\\(\\s*parse_json\\s*\\(");
     private static final Pattern STARROCKS_EMPTY_ARRAY_CAST_OR_QUOTE = Pattern.compile(
@@ -632,7 +639,7 @@ public class SimpleDialectDetector implements DialectDetector {
             "\\b(?:from|join)\\s+(?:lateral\\s+)?unnest\\s*\\(");
     private static final Pattern STARROCKS_COMMA_UNNEST = Pattern.compile(",\\s*unnest\\s*\\(");
     private static final Pattern STARROCKS_GROUP_CONCAT_CALL = Pattern.compile("(?<![\\w.$])group_concat\\s*\\(");
-    private static final Pattern GROUP_CONCAT_CLAUSE = Pattern.compile("[();]|\\border\\s+by\\b");
+    private static final Pattern AGGREGATE_ORDER_BY_CLAUSE = Pattern.compile("[();]|\\border\\s+by\\b");
     private static final Pattern STARROCKS_BRACKET_JOIN_HINT = Pattern.compile(
             "\\bjoin\\s+\\[\\s*(?:broadcast|shuffle|bucket|colocate)\\s*\\]\\s+"
                     + "(?:" + SQL_IDENTIFIER + "\\s*\\.\\s*" + SQL_IDENTIFIER
@@ -1162,6 +1169,12 @@ public class SimpleDialectDetector implements DialectDetector {
                         QUOTED_IDENTIFIER.matcher(relationSyntax).replaceAll("quoted_identifier")).find()) {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.99,
                     "StarRocks ordered ARRAY_AGG with a MySQL-style date interval expression"));
+        } else if (unquotedSyntax.contains("array_join")
+                && STRING_CAST.matcher(unquotedSyntax).find()
+                && containsSignatureOutsideQuotes(PERCENT_DATE_FORMAT_OR_QUOTE, normalized)
+                && hasTopLevelFunctionClause(unquotedSyntax, STARROCKS_ARRAY_JOIN_AGGREGATE,
+                        AGGREGATE_ORDER_BY_CLAUSE, null)) {
+            candidates.add(candidate(SqlDialect.STARROCKS, 0.99, "StarRocks ordered array aggregation with STRING cast and percent-style DATE_FORMAT"));
         } else if (unquotedSyntax.contains("temporary") && unquotedSyntax.contains("partition")
                 && STARROCKS_TEMPORARY_PARTITION.matcher(
                         QUOTED_IDENTIFIER.matcher(relationSyntax).replaceAll("quoted_identifier")).find()) {
@@ -1252,7 +1265,7 @@ public class SimpleDialectDetector implements DialectDetector {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.98, "StarRocks dynamic seconds interval in CONVERT_TZ"));
         } else if (unquotedSyntax.contains("group_concat")
                 && (STARROCKS_UNNEST_JOIN.matcher(unquotedSyntax).find() || STARROCKS_COMMA_UNNEST.matcher(unquotedSyntax).find())
-                && hasTopLevelFunctionClause(unquotedSyntax, STARROCKS_GROUP_CONCAT_CALL, GROUP_CONCAT_CLAUSE, null)) {
+                && hasTopLevelFunctionClause(unquotedSyntax, STARROCKS_GROUP_CONCAT_CALL, AGGREGATE_ORDER_BY_CLAUSE, null)) {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.99, "StarRocks ordered GROUP_CONCAT with UNNEST"));
         } else if (commaLimit && STARROCKS_VARCHAR_CAST.matcher(unquotedSyntax).find()) {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.98, "StarRocks VARCHAR cast and comma LIMIT"));
