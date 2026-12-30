@@ -3,6 +3,9 @@ package io.github.linesql.dialect.flink;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.linesql.core.LineSql;
+import io.github.linesql.core.model.TableRef;
+import io.github.linesql.core.model.ColumnSourceStatus;
+import io.github.linesql.core.model.ColumnLineage;
 import io.github.linesql.core.model.ColumnUsage;
 import io.github.linesql.core.model.LineageResult;
 import io.github.linesql.core.model.ParseContext;
@@ -29,6 +32,26 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 public class FlinkDialectParserTest {
+
+    @Test
+    public void bindsFlinkWildcardAliasesOnlyWithOrderedInputColumns() {
+        String sql = "WITH stage(order_id, total) AS (SELECT * FROM app.orders) SELECT total FROM stage";
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("app.orders",
+                new java.util.LinkedHashSet<>(java.util.Arrays.asList("id", "amount")));
+        LineageResult resolved = LineSql.parse(sql, SqlDialect.FLINK, context);
+        assertEquals("amount", resolved.getColumnLineage().get(0).getSources().get(0).getName());
+        assertEquals(new TableRef(null, "app", "orders"),
+                resolved.getColumnLineage().get(0).getSources().get(0).getTable());
+
+        LineageResult unknown = LineSql.parse(sql, SqlDialect.FLINK);
+        ColumnLineage output = java.util.stream.Stream.concat(unknown.getColumnLineage().stream(),
+                unknown.getUnresolvedColumns().stream()).filter(c -> c.getTarget().getName().equals("total"))
+                .findFirst().get();
+        assertEquals(ColumnSourceStatus.UNRESOLVED, output.getSourceStatus());
+        assertTrue(output.getSources().isEmpty());
+    }
+
 
     @Test
     public void preservesKnownFlinkUsagesInPartiallyResolvedPredicates() {
