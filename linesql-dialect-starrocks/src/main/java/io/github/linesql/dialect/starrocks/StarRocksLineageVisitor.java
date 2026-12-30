@@ -64,7 +64,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
     private boolean preserveSetExclusionPositions;
     private boolean hasNonConcatenatingProjection;
     private boolean hasRestrictedRelationOutput;
-    private boolean hasLeftOnlyJoinOutput;
+    private boolean hasOneSidedJoinOutput;
     private boolean hasBinaryUsingProjection;
     private ParseContext context;
 
@@ -2006,6 +2006,8 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
     @Override
     public Void visitRelation(StarRocksParser.RelationContext ctx) {
         int relationStart = visibleRelations.size();
+        JoinOutputScope enclosing = ctx.joinRelation().stream().map(StarRocksParser.JoinRelationContext::joinType)
+                .anyMatch(StarRocksLineageVisitor::isRightOnlyJoin) ? new JoinOutputScope() : null;
         visit(ctx.relationPrimary());
         Map<String, List<ColumnRef>> joinedKeys = relationUsingKeys(ctx.relationPrimary());
         for (StarRocksParser.PivotClauseContext pivot : ctx.pivotClause()) {
@@ -2016,42 +2018,57 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         }
         for (StarRocksParser.JoinRelationContext join : ctx.joinRelation()) {
             StarRocksParser.JoinTypeContext type = join.joinType();
-            boolean oneSided = type != null && (type.SEMI_JOIN() != null || type.ANTI() != null);
-            boolean leftOnly = oneSided && type.RIGHT() == null;
-            LeftJoinOutputScope leftOutput = leftOnly ? new LeftJoinOutputScope() : null;
+            boolean oneSided = isOneSidedJoin(type);
+            boolean rightOnly = isRightOnlyJoin(type);
+            JoinOutputScope leftOutput = oneSided ? new JoinOutputScope() : null;
             int rightStart = visibleRelations.size();
+            if (rightOnly) {
+                enclosing.restoreFlags();
+            }
             visit(join.relationPrimary());
+            JoinOutputScope joinOutput = leftOutput;
+            if (rightOnly) {
+                joinOutput = new JoinOutputScope(enclosing, leftOutput);
+                hasNonConcatenatingProjection |= leftOutput.nonConcatenating;
+                hasRestrictedRelationOutput |= leftOutput.restricted;
+            }
             StarRocksParser.JoinCriteriaContext criteria = join.joinCriteria();
+            Map<String, List<ColumnRef>> rightKeys = relationUsingKeys(join.relationPrimary());
             if (criteria != null && criteria.identifierList() != null) {
                 hasNonConcatenatingProjection = true;
                 collectJoinColumnUsages(criteria, relationStart);
-                if (!leftOnly) {
+                if (!oneSided) {
                     joinedKeys = joinUsingOutput(join, joinedKeys, relationStart, rightStart);
                 }
             } else {
-                Map<String, List<ColumnRef>> rightKeys = relationUsingKeys(join.relationPrimary());
                 Map<String, List<ColumnRef>> predicateKeys = combineJoinKeys(joinedKeys, rightKeys);
                 if (criteria != null) {
                     addJoinPredicateUsages(criteria.expression(), predicateKeys);
                 }
-                if (oneSided) {
-                    hasNonConcatenatingProjection = true;
-                    joinedKeys = type.RIGHT() != null ? rightKeys : joinedKeys;
-                } else {
+                if (!oneSided) {
                     joinedKeys = predicateKeys;
                 }
             }
-            if (leftOutput != null) {
-                leftOutput.restore();
-                hasLeftOnlyJoinOutput = true;
-            } else {
-                hasRestrictedRelationOutput |= oneSided;
+            if (joinOutput != null) {
+                joinOutput.restore();
+                hasOneSidedJoinOutput = true;
+                if (rightOnly) {
+                    joinedKeys = rightKeys;
+                }
             }
         }
         if (!joinedKeys.isEmpty()) {
             usingKeysByRelation.put(ctx, joinedKeys);
         }
         return null;
+    }
+
+    private static boolean isOneSidedJoin(StarRocksParser.JoinTypeContext type) {
+        return type != null && (type.SEMI_JOIN() != null || type.ANTI() != null);
+    }
+
+    private static boolean isRightOnlyJoin(StarRocksParser.JoinTypeContext type) {
+        return isOneSidedJoin(type) && type.RIGHT() != null;
     }
 
     private static Map<String, List<ColumnRef>> combineJoinKeys(Map<String, List<ColumnRef>> leftKeys,
@@ -3326,7 +3343,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
                 refs.add(match);
                 continue;
             }
-            if (table == null || (hasLeftOnlyJoinOutput && sourceColumn.qualifier == null
+            if (table == null || (hasOneSidedJoinOutput && sourceColumn.qualifier == null
                     && missingFromKnownPhysicalSchema(table, sourceColumn.name))) {
                 return null;
             }
@@ -4956,15 +4973,46 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         }
     }
 
-    private final class LeftJoinOutputScope {
-        private final Map<String, TableRef> tables = new LinkedHashMap<>(tableAliases);
-        private final Map<String, String> aliases = new LinkedHashMap<>(derivedAliases);
-        private final Set<String> references = new LinkedHashSet<>(derivedReferences);
-        private final List<VisibleRelation> relations = new ArrayList<>(visibleRelations);
-        private final Map<String, List<ColumnRef>> pivotColumns = new LinkedHashMap<>(pivotColumnLineage);
-        private final int relationCount = visibleRelationCount;
+    private final class JoinOutputScope {
+        private final Map<String, TableRef> tables;
+        private final Map<String, String> aliases;
+        private final Set<String> references;
+        private final List<VisibleRelation> relations;
+        private final Map<String, List<ColumnRef>> pivotColumns;
+        private final int relationCount;
         private final boolean nonConcatenating = hasNonConcatenatingProjection;
         private final boolean restricted = hasRestrictedRelationOutput;
+
+        private JoinOutputScope() {
+            tables = new LinkedHashMap<>(tableAliases);
+            aliases = new LinkedHashMap<>(derivedAliases);
+            references = new LinkedHashSet<>(derivedReferences);
+            relations = new ArrayList<>(visibleRelations);
+            pivotColumns = new LinkedHashMap<>(pivotColumnLineage);
+            relationCount = visibleRelationCount;
+        }
+
+        private JoinOutputScope(JoinOutputScope enclosing, JoinOutputScope left) {
+            tables = retainedRightBindings(enclosing.tables, left.tables, tableAliases);
+            aliases = retainedRightBindings(enclosing.aliases, left.aliases, derivedAliases);
+            pivotColumns = retainedRightBindings(enclosing.pivotColumns, left.pivotColumns, pivotColumnLineage);
+            references = new LinkedHashSet<>(enclosing.references);
+            relations = new ArrayList<>(enclosing.relations);
+            List<VisibleRelation> rightRelations = visibleRelations.subList(left.relations.size(), visibleRelations.size());
+            for (VisibleRelation relation : rightRelations) {
+                if (relation.derivedName != null) {
+                    references.add(relation.derivedName);
+                    aliases.putIfAbsent(relation.derivedName, relation.derivedName);
+                }
+            }
+            relations.addAll(rightRelations);
+            relationCount = enclosing.relationCount + visibleRelationCount - left.relationCount;
+        }
+
+        private void restoreFlags() {
+            hasNonConcatenatingProjection = nonConcatenating;
+            hasRestrictedRelationOutput = restricted;
+        }
 
         private void restore() {
             tableAliases.keySet().stream().filter(name -> !tables.containsKey(name)).forEach(hiddenJoinAliases::add);
@@ -4980,9 +5028,19 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             pivotColumnLineage.clear();
             pivotColumnLineage.putAll(pivotColumns);
             visibleRelationCount = relationCount;
-            hasNonConcatenatingProjection = nonConcatenating;
-            hasRestrictedRelationOutput = restricted;
+            restoreFlags();
         }
+    }
+
+    private static <T> Map<String, T> retainedRightBindings(Map<String, T> enclosing, Map<String, T> left,
+                                                            Map<String, T> current) {
+        Map<String, T> retained = new LinkedHashMap<>(enclosing);
+        current.forEach((name, binding) -> {
+            if (left.get(name) != binding) {
+                retained.put(name, binding);
+            }
+        });
+        return retained;
     }
 
     private static class VisibleRelation {

@@ -443,6 +443,43 @@ public class StarRocksDialectParserTest {
         }
     }
 
+    @Test
+    public void resolvesRightSemiAndAntiOutputsInTheirOwnStarRocksScope() {
+        for (String join : list("RIGHT SEMI JOIN", "RIGHT ANTI JOIN")) {
+            ParseContext context = physicalJoinContext();
+            context.getTableColumns().get("app.orders").add("code");
+            String from = " FROM app.orders o " + join + " app.tags t ON o.id = t.order_id";
+            LineageResult projected = LineSql.parse("SELECT code, o.amount AS hidden, amount AS missing" + from,
+                    SqlDialect.STARROCKS, context);
+            assertEquals(list("app.orders", "app.tags"), projected.getInputTables().stream()
+                    .map(StarRocksDialectParserTest::tableName).collect(Collectors.toList()));
+            assertColumnLineage(list("code <- app.tags.code"), projected);
+            assertEquals(list("hidden", "missing"), projected.getUnresolvedColumns().stream()
+                    .map(column -> column.getTarget().getName()).collect(Collectors.toList()));
+            assertEquals(list("JOIN_ON:app.orders.id", "JOIN_ON:app.tags.order_id"), projected.getColumnUsages()
+                    .stream().map(usage -> usage.getType() + ":" + columnName(usage.getColumn()))
+                    .collect(Collectors.toList()));
+
+            String derived = "WITH tag_stage AS (SELECT order_id, code FROM app.tags), "
+                    + "filtered AS (SELECT * FROM app.orders o " + join + " tag_stage t ON o.id = t.order_id) "
+                    + "SELECT order_id, code FROM filtered";
+            LineageResult wildcard = LineSql.parse(derived, SqlDialect.STARROCKS, context);
+            assertColumnLineage(list("order_id <- app.tags.order_id", "code <- app.tags.code"), wildcard);
+
+            context.getTableColumns().get("app.tags").add("id");
+            LineageResult using = LineSql.parse("SELECT id, code FROM app.orders o " + join
+                    + " app.tags t USING (id)", SqlDialect.STARROCKS, context);
+            assertColumnLineage(list("id <- app.tags.id", "code <- app.tags.code"), using);
+            assertEquals(list("JOIN_ON:app.orders.id", "JOIN_ON:app.tags.id"), using.getColumnUsages()
+                    .stream().map(usage -> usage.getType() + ":" + columnName(usage.getColumn()))
+                    .collect(Collectors.toList()));
+
+            LineageResult preceding = LineSql.parse("SELECT g.group_id, t.code FROM app.regions g, app.orders o "
+                    + join + " app.tags t ON o.id = t.order_id", SqlDialect.STARROCKS, context);
+            assertColumnLineage(list("group_id <- app.regions.group_id", "code <- app.tags.code"), preceding);
+        }
+    }
+
     private static ParseContext physicalJoinContext() {
         ParseContext context = new ParseContext();
         context.getTableColumns().put("app.orders", new HashSet<>(Arrays.asList("id", "amount")));
