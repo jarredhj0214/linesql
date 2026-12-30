@@ -1450,6 +1450,43 @@ public class StarRocksDialectParserTest {
     }
 
     @Test
+    public void bindsJoinedStarRocksPivotWildcardInGroupingThenMeasureOrder() {
+        String sql = "SELECT * FROM sales.orders o JOIN sales.promos p USING (id) "
+                + "PIVOT (SUM(o.amount) FOR status IN (1 AS paid))";
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("sales.orders", new LinkedHashSet<>(list("status", "amount", "id")));
+        context.getTableColumns().put("sales.promos", new LinkedHashSet<>(list("id", "discount")));
+        LineageResult cte = LineSql.parse("WITH pivoted (order_id, promo, sales_amount) AS (" + sql + ") "
+                + "SELECT order_id, promo, sales_amount FROM pivoted", SqlDialect.STARROCKS, context);
+        assertColumnLineage(list("order_id <- sales.orders.id", "promo <- sales.promos.discount",
+                "sales_amount <- sales.orders.amount"), cte);
+        LineageResult inserted = LineSql.parse("INSERT INTO reports.paid (order_id, promo, sales_amount) "
+                + sql, SqlDialect.STARROCKS, context);
+        assertColumnLineage(list("reports.paid.order_id <- sales.orders.id", "reports.paid.promo <- sales.promos.discount",
+                "reports.paid.sales_amount <- sales.orders.amount"), inserted);
+
+        context.getTableColumns().remove("sales.promos");
+        LineageResult withoutWidth = LineSql.parse("WITH pivoted (order_id, promo, sales_amount) AS (" + sql + ") "
+                + "SELECT sales_amount FROM pivoted", SqlDialect.STARROCKS, context);
+        assertTrue(withoutWidth.getColumnLineage().stream().noneMatch(column ->
+                "sales_amount".equals(column.getTarget().getName()) && !column.getSources().isEmpty()));
+    }
+
+    @Test
+    public void starRocksPivotWildcardRetainsOrderForAnOnJoin() {
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("sales.orders", new LinkedHashSet<>(list("status", "amount", "id")));
+        context.getTableColumns().put("sales.promos", new LinkedHashSet<>(list("order_id", "discount")));
+        String sql = "WITH pivoted (order_id, promo_order, promo, sales_amount) AS ("
+                + "SELECT * FROM sales.orders o JOIN sales.promos p ON o.id = p.order_id "
+                + "PIVOT (SUM(o.amount) FOR status IN (1 AS paid))) "
+                + "SELECT order_id, promo_order, promo, sales_amount FROM pivoted";
+        LineageResult result = LineSql.parse(sql, SqlDialect.STARROCKS, context);
+        assertColumnLineage(list("order_id <- sales.orders.id", "promo_order <- sales.promos.order_id",
+                "promo <- sales.promos.discount", "sales_amount <- sales.orders.amount"), result);
+    }
+
+    @Test
     public void resolvesEngineGeneratedPivotNamesForSimpleUnaliasedAggregates() {
         LineageResult result = parser.parse(
                 "SELECT `first_count(*)`, `first_sum(sales.o.amount)`, `first_avg(DISTINCT sales.o.amount)` "
