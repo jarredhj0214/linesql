@@ -72,6 +72,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     private boolean suppressColumnLineage;
     private boolean suppressMissingColumnLineageDiagnostic;
     private boolean suppressStarColumnLineage;
+    private boolean groupingAnalytics;
     private ParseContext context;
 
     SparkLineageVisitor(LineageResult result) {
@@ -1713,6 +1714,12 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
 
     @Override
     public Void visitRegularQuerySpecification(SqlBaseParser.RegularQuerySpecificationContext ctx) {
+        if (queryDepth <= 1) {
+            SqlBaseParser.AggregationClauseContext aggregation = ctx.aggregationClause();
+            groupingAnalytics = aggregation != null && (aggregation.kind != null
+                    || aggregation.groupingExpressionsWithGroupingAnalytics.stream()
+                            .anyMatch(clause -> clause.groupingAnalytics() != null));
+        }
         if (ctx.fromClause() == null || !containsSubquery(ctx.selectClause())) {
             return visitChildren(ctx);
         }
@@ -3751,6 +3758,9 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
                 continue;
             }
             String generatedKey = sourceColumn.qualifier == null ? generatedColumnKey(sourceColumn.name) : null;
+            if (generatedKey == null && isHiveGroupingId(sourceColumn)) {
+                continue;
+            }
             if (generatedKey != null && resolvingGeneratedColumns.add(generatedKey)) {
                 if (isAmbiguousGeneratedRoot(generatedKey, sourceColumn.name)) {
                     return null;
@@ -4006,6 +4016,24 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     private static String sourceColumnRoot(String name) {
         int separator = name.indexOf('.');
         return separator < 0 ? name : name.substring(0, separator);
+    }
+
+    private boolean isHiveGroupingId(SourceColumn source) {
+        if (!groupingAnalytics || queryDepth > 1 || source.qualifier != null
+                || !source.name.equalsIgnoreCase("grouping__id") || visibleRelationCount != visibleRelations.size()) {
+            return false;
+        }
+        // Spark resolves an input column before falling back to the Hive-compatible literal function.
+        for (VisibleRelation relation : visibleRelations) {
+            if (relation.table == null) {
+                if (visibleDerivedRelationMayExposeColumn(relation.derivedName, source.name)) {
+                    return false;
+                }
+            } else if (!hasTableSchema(relation.table) || tableHasColumn(relation.table, source.name)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private boolean visibleDerivedRelationMayExposeColumn(String derivedName, String columnName) {
