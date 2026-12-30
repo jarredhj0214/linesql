@@ -1,6 +1,7 @@
 package io.github.linesql.cli;
 
 import io.github.linesql.core.LineSql;
+import io.github.linesql.core.model.ColumnUsageType;
 import io.github.linesql.core.model.DiagnosticSeverity;
 import io.github.linesql.core.model.LineageResult;
 import io.github.linesql.core.model.ParseContext;
@@ -957,6 +958,22 @@ public class LineSqlAutoDetectionIntegrationTest {
                 .getDialect() != SqlDialect.STARROCKS);
         assertTrue(LineSql.parse("SELECT 'GROUP_CONCAT(label ORDER BY rank)' AS note" + String.format(from, ","))
                 .getDialect() != SqlDialect.STARROCKS);
+    }
+
+    @Test
+    public void detectsStarRocksOrderedArrayAggregateInsideArrayJoin() {
+        String projection = "ARRAY_JOIN(ARRAY_AGG(COALESCE(CAST(e.label AS STRING), '') ORDER BY e.rank), ',') AS labels";
+        LineageResult result = LineSql.parse("SELECT " + projection + " FROM app.events e");
+        assertEquals(SqlDialect.STARROCKS, result.getDialect());
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertEquals("label", result.getColumnLineage().get(0).getSources().get(0).getName());
+        assertTrue(result.getColumnUsages().stream().anyMatch(usage ->
+                usage.getType() == ColumnUsageType.ORDER_BY && "rank".equals(usage.getColumn().getName())));
+
+        assertDialect(SqlDialect.SPARK, "SELECT ARRAY_JOIN(ARRAY_AGG(CAST(label AS STRING)), ',') FROM app.events");
+        assertTrue(LineSql.parse("SELECT custom." + projection + " FROM app.events e").getDialect()
+                != SqlDialect.STARROCKS);
+        assertDialect(SqlDialect.SPARK, "SELECT 'ARRAY_JOIN(ARRAY_AGG(CAST(label AS STRING) ORDER BY rank), x)' AS note");
     }
 
     @Test
