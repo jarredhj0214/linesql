@@ -422,6 +422,20 @@ public class SimpleDialectDetectorTest {
     }
 
     @Test
+    public void recognizesOnlyTheOuterMysqlDeleteLimit() {
+        assertEquals(SqlDialect.MYSQL, detector.detectCandidates(
+                "DELETE FROM logs WHERE expired = 1 ORDER BY event_time LIMIT 10").get(0).getDialect());
+        assertEquals(SqlDialect.MYSQL, detector.detectCandidates(
+                "DELETE FROM db.logs PARTITION (p0) WHERE expired = 1 LIMIT 10;").get(0).getDialect());
+        assertTrue(detector.detectCandidates("DELETE FROM logs PARTITION (p0) WHERE id = 1")
+                .stream().noneMatch(candidate -> candidate.getDialect() == SqlDialect.MYSQL));
+        assertTrue(detector.detectCandidates("DELETE FROM logs WHERE id IN (SELECT id FROM archive LIMIT 10)")
+                .stream().noneMatch(candidate -> candidate.getDialect() == SqlDialect.MYSQL));
+        assertTrue(detector.detectCandidates("DELETE FROM logs WHERE note = 'limit 10'")
+                .stream().noneMatch(candidate -> candidate.getDialect() == SqlDialect.MYSQL));
+    }
+
+    @Test
     public void doesNotMisclassifyMySqlOnDuplicateKeyAsStarRocks() {
         List<SqlDialect> candidates = detector.detect(
                 "insert into mart.t(c1) select a from app.s on duplicate key update c1 = values(c1)");

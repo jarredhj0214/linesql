@@ -492,6 +492,9 @@ public class SimpleDialectDetector implements DialectDetector {
             "^\\s*(?:(?:create|alter|drop)\\s+event\\b(?!\\s+trigger\\b)"
                     + "|show\\s+(?:create\\s+event|events)\\b)");
 
+    private static final Pattern MYSQL_DELETE_LIMIT = Pattern.compile(
+            "^\\s*delete\\s+from\\b[^;]*\\blimit\\s+\\d+\\s*;?\\s*$");
+
     private static final Pattern MYSQL_INSERT_FORMS = Pattern.compile(
             "^\\s*insert\\s+(?:low_priority|high_priority|delayed|ignore)\\b"
                     + "|" + MYSQL_INSERT_TARGET + "(?:\\s+set\\s+" + SQL_IDENTIFIER + "\\s*="
@@ -885,6 +888,7 @@ public class SimpleDialectDetector implements DialectDetector {
                 || (!sparkJsonTableSignal && !oracleJsonTableType && JSON_TABLE_CALL.matcher(unquotedSyntax).find())
                 || MYSQL_DUPLICATE_KEY_UPDATE.matcher(unquotedSyntax).find()
                 || hasMysqlCreateTableOptions(unquotedSyntax)
+                || MYSQL_DELETE_LIMIT.matcher(unquotedSyntax).matches()
                 || MYSQL_INSERT_FORMS.matcher(relationSyntax).find()
                 || MYSQL_SCHEDULED_EVENT.matcher(relationSyntax).find()
                 || (unquotedSyntax.contains("->") && containsSignatureOutsideQuotes(MYSQL_JSON_ARROW_OR_QUOTE, normalized))
