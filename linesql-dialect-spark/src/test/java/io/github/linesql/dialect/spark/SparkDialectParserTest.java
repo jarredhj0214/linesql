@@ -452,6 +452,28 @@ public class SparkDialectParserTest {
     }
 
     @Test
+    public void preservesNestedSparkStarExclusionsAcrossDerivedScopes() {
+        String query = "WITH sanitized AS (SELECT * EXCEPT (%s) FROM app.users), "
+                + "wrapped AS (SELECT * FROM sanitized) SELECT %s AS excluded_field, %s AS retained_field FROM wrapped w";
+        String[][] tests = {
+            {"address.zip", "w.address.zip", "w.address.city", "app.users.address.city"},
+            {"address.zip", "w.address.zip", "w.`address.zip`", "app.users.address.zip"},
+            {"`address.zip`", "w.`address.zip`", "w.address.zip", "app.users.address.zip"}
+        };
+        for (String[] test : tests) {
+            LineageResult result = LineSql.parse(String.format(query, test[0], test[1], test[2]), SqlDialect.SPARK);
+            ColumnLineage excluded = java.util.stream.Stream.concat(result.getColumnLineage().stream(),
+                    result.getUnresolvedColumns().stream()).filter(c -> c.getTarget().getName().equals("excluded_field"))
+                    .findFirst().get();
+            assertEquals(ColumnSourceStatus.UNRESOLVED, excluded.getSourceStatus());
+            assertTrue(excluded.getSources().isEmpty());
+            ColumnLineage retained = result.getColumnLineage().stream()
+                    .filter(c -> c.getTarget().getName().equals("retained_field")).findFirst().get();
+            assertEquals(test[3], columnName(retained.getSources().get(0)));
+        }
+    }
+
+    @Test
     public void bindsWildcardToExplicitDerivedAliasesInSchemaOrder() {
         ParseContext context = new ParseContext();
         context.getTableColumns().put("app.orders", new LinkedHashSet<>(Arrays.asList("order_id", "amount")));
