@@ -30,6 +30,38 @@ import static org.junit.Assert.assertTrue;
 
 public class SparkDialectParserTest {
     @Test
+    public void preservesDuplicateDerivedPositionsWithoutBindingAmbiguousNames() {
+        String stage = "WITH stage AS (SELECT a AS value, b AS VALUE FROM app.events) ";
+        for (String reference : Arrays.asList("value", "stage.VALUE")) {
+            LineageResult ambiguous = LineSql.parse(stage + "SELECT " + reference + " FROM stage", SqlDialect.SPARK);
+            assertTrue(ambiguous.getDiagnostics().stream()
+                    .anyMatch(diagnostic -> "COLUMN_LINEAGE_PARTIAL".equals(diagnostic.getCode())));
+            assertEquals(ColumnSourceStatus.UNRESOLVED, ambiguous.getColumnLineage().get(0).getSourceStatus());
+            assertTrue(ambiguous.getColumnLineage().get(0).getSources().isEmpty());
+        }
+        LineageResult star = LineSql.parse(stage + "SELECT * FROM stage", SqlDialect.SPARK);
+        assertTrue(star.getDiagnostics().isEmpty());
+        assertEquals("app.events.a", columnName(star.getColumnLineage().get(0).getSources().get(0)));
+        assertEquals("app.events.b", columnName(star.getColumnLineage().get(1).getSources().get(0)));
+
+        LineageResult renamed = LineSql.parse(
+                "WITH stage (first_value, second_value) AS (SELECT a AS value, b AS value FROM app.events) "
+                        + "SELECT first_value, second_value FROM stage", SqlDialect.SPARK);
+        assertTrue(renamed.getDiagnostics().isEmpty());
+        assertEquals("app.events.a", columnName(renamed.getColumnLineage().get(0).getSources().get(0)));
+        assertEquals("app.events.b", columnName(renamed.getColumnLineage().get(1).getSources().get(0)));
+    }
+
+    @Test
+    public void leavesWildcardJoinOutputToTheJoinResolver() {
+        LineageResult result = LineSql.parse("WITH stage AS (SELECT * FROM "
+                        + "(SELECT id, a FROM app.left_events) l JOIN (SELECT id, b FROM app.right_events) r "
+                        + "USING (id)) SELECT id FROM stage", SqlDialect.SPARK);
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertEquals(ColumnSourceStatus.RESOLVED, result.getColumnLineage().get(0).getSourceStatus());
+    }
+
+    @Test
     public void carriesLateralViewOutputsThroughUnqualifiedStars() {
         String seed = "WITH seed AS (SELECT events AS entries FROM app.events), expanded AS (";
         String lateral = " FROM seed s LATERAL VIEW explode(s.entries) items AS item) ";
