@@ -40,6 +40,8 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
     private final Map<String, Map<String, List<ColumnRef>>> derivedColumnLineage = new LinkedHashMap<>();
     private final Map<Map<String, List<ColumnRef>>, List<ColumnLineage>> derivedOutputPositions =
             new IdentityHashMap<>();
+    private final Map<Map<String, List<ColumnRef>>, Set<String>> derivedWildcardExclusions =
+            new IdentityHashMap<>();
     private final Map<String, String> derivedAliases = new LinkedHashMap<>();
     private final Map<StarRocksParser.RelationContext, Map<String, List<ColumnRef>>> usingKeysByRelation =
             new IdentityHashMap<>();
@@ -2513,6 +2515,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         relationVisitor.cteNames.addAll(cteNames);
         relationVisitor.derivedColumnLineage.putAll(derivedColumnLineage);
         relationVisitor.derivedOutputPositions.putAll(derivedOutputPositions);
+        relationVisitor.derivedWildcardExclusions.putAll(derivedWildcardExclusions);
         relationVisitor.derivedAliases.putAll(derivedAliases);
         relationVisitor.visit(query);
         relationVisitor.refreshColumnLineage();
@@ -2555,6 +2558,12 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             }
         }
         derivedOutputPositions.put(columns, positions);
+        if (columnAliases.isEmpty() && columns.containsKey("*")) {
+            Set<String> excluded = relationVisitor.commonWildcardExclusions();
+            if (!excluded.isEmpty()) {
+                derivedWildcardExclusions.put(columns, excluded);
+            }
+        }
         derivedColumnLineage.put(name, columns);
         for (TableRef table : relationResult.getInputTables()) {
             addInputTable(table, false);
@@ -2574,6 +2583,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         queryVisitor.tableAliases.putAll(tableAliases);
         queryVisitor.derivedColumnLineage.putAll(derivedColumnLineage);
         queryVisitor.derivedOutputPositions.putAll(derivedOutputPositions);
+        queryVisitor.derivedWildcardExclusions.putAll(derivedWildcardExclusions);
         queryVisitor.derivedAliases.putAll(derivedAliases);
         queryVisitor.derivedReferences.addAll(derivedReferences);
         queryVisitor.setBranchSelect = selectClause(unwrapQueryTerm(queryTerm));
@@ -2902,6 +2912,9 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         if (refs != null) {
             return refs;
         }
+        if (derivedWildcardExcludes(columns, columnName)) {
+            return ColumnSources.incomplete(Collections.emptyList());
+        }
         List<ColumnRef> wildcard = columns.get("*");
         if (wildcard != null && wildcard.size() == 1 && wildcard.get(0).getTable() != null) {
             List<ColumnRef> fallback = new ArrayList<>();
@@ -3103,6 +3116,37 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         return true;
     }
 
+    private Set<String> commonWildcardExclusions() {
+        Set<String> common = null;
+        for (Projection projection : projections) {
+            if (!projection.wildcard) {
+                continue;
+            }
+            Set<String> excluded = new LinkedHashSet<>(projection.excludedColumns);
+            String name = wildcardDerivedName(projection.sourceColumns.get(0));
+            Map<String, List<ColumnRef>> inherited = derivedColumnLineage.get(name);
+            excluded.addAll(derivedWildcardExclusions.getOrDefault(inherited, Collections.emptySet()));
+            if (common == null) {
+                common = excluded;
+            } else {
+                common.retainAll(excluded);
+            }
+        }
+        return common == null ? Collections.emptySet() : common;
+    }
+
+    private String wildcardDerivedName(SourceColumn wildcard) {
+        if (wildcard.qualifier != null) {
+            return derivedAliases.get(wildcard.qualifier.toLowerCase(Locale.ROOT));
+        }
+        return visibleRelations.size() == 1 ? visibleRelations.get(0).derivedName : null;
+    }
+
+    private boolean derivedWildcardExcludes(Map<String, List<ColumnRef>> columns, String name) {
+        return derivedWildcardExclusions.getOrDefault(columns, Collections.emptySet())
+                .contains(name.toLowerCase(Locale.ROOT));
+    }
+
     private List<ColumnLineage> wildcardProjectionColumns(Projection projection) {
         if (projection.sourceColumns.size() != 1) {
             return null;
@@ -3111,12 +3155,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         if (!"*".equals(wildcard.name)) {
             return null;
         }
-        String derivedName = null;
-        if (wildcard.qualifier != null) {
-            derivedName = derivedAliases.get(wildcard.qualifier.toLowerCase(Locale.ROOT));
-        } else if (visibleRelations.size() == 1 && visibleRelations.get(0).derivedName != null) {
-            derivedName = visibleRelations.get(0).derivedName;
-        }
+        String derivedName = wildcardDerivedName(wildcard);
         if (derivedName != null) {
             return derivedWildcardColumns(derivedName);
         }
@@ -3564,6 +3603,9 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         List<ColumnRef> refs = caseInsensitiveColumnRefs(columns, sourceColumn.name);
         if (refs != null) {
             return refs;
+        }
+        if (derivedWildcardExcludes(columns, sourceColumn.name)) {
+            return ColumnSources.incomplete(Collections.emptyList());
         }
         return wildcardDerivedColumnRefs(columns.get("*"), sourceColumn.name);
     }
@@ -4194,6 +4236,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         queryVisitor.tableAliases.putAll(tableAliases);
         queryVisitor.derivedColumnLineage.putAll(derivedColumnLineage);
         queryVisitor.derivedOutputPositions.putAll(derivedOutputPositions);
+        queryVisitor.derivedWildcardExclusions.putAll(derivedWildcardExclusions);
         queryVisitor.derivedAliases.putAll(derivedAliases);
         queryVisitor.derivedReferences.addAll(derivedReferences);
         queryVisitor.visit(query);

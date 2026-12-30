@@ -665,6 +665,27 @@ public class StarRocksDialectParserTest {
     }
 
     @Test
+    public void preservesStarExclusionsThroughCtesAndDerivedTablesWithoutSchemas() {
+        String[] queries = {
+            "WITH sanitized AS (SELECT * EXCLUDE (email) FROM ods.users) "
+                    + "SELECT s.email, s.id FROM sanitized s",
+            "WITH sanitized AS (SELECT u.* EXCEPT (email) FROM ods.users u), "
+                    + "wrapped AS (SELECT * FROM sanitized) SELECT email, id FROM wrapped",
+            "SELECT s.email, s.id FROM (SELECT * EXCLUDE (email) FROM ods.users) s"
+        };
+        for (String sql : queries) {
+            LineageResult result = LineSql.parse(sql, SqlDialect.STARROCKS);
+            assertColumnLineage(list("email <- ", "id <- ods.users.id"), result);
+            assertEquals(ColumnSourceStatus.UNRESOLVED, result.getColumnLineage().get(0).getSourceStatus());
+            assertTrue(result.getDiagnostics().stream().anyMatch(d -> d.getCode().equals("COLUMN_LINEAGE_PARTIAL")));
+        }
+
+        LineageResult explicit = LineSql.parse("WITH sanitized AS (SELECT * EXCLUDE (email), email FROM ods.users) "
+                + "SELECT email, id FROM sanitized", SqlDialect.STARROCKS);
+        assertColumnLineage(list("email <- ods.users.email", "id <- ods.users.id"), explicit);
+    }
+
+    @Test
     public void resolvesUnqualifiedUpdateAndDeletePredicatesAgainstTheJointScope() {
         String condition = " WHERE archived = true AND current_orders.id = incoming.order_id";
         String update = "UPDATE sales.current_orders SET amount = incoming.price FROM sales.incoming" + condition;
