@@ -6,6 +6,7 @@ import io.github.linesql.core.LineSql;
 import io.github.linesql.core.model.ColumnLineage;
 import io.github.linesql.core.model.ColumnSourceStatus;
 import io.github.linesql.core.model.ColumnUsage;
+import io.github.linesql.core.model.ColumnUsageType;
 import io.github.linesql.core.model.LineageResult;
 import io.github.linesql.core.model.ParseContext;
 import io.github.linesql.core.model.SqlDialect;
@@ -525,6 +526,32 @@ public class SparkDialectParserTest {
         assertEquals("app.events.channel", columnName(complete.getColumnLineage().get(1).getSources().get(0)));
         assertEquals("app.events.platform", columnName(complete.getColumnLineage().get(2).getSources().get(0)));
         assertTrue(complete.getDiagnostics().toString(), complete.getDiagnostics().isEmpty());
+    }
+
+    @Test
+    public void attributesUnqualifiedJoinPredicateColumnsOnlyWhenTheirOwnerCanBeResolved() {
+        String sql = "SELECT l.id FROM app.left_events l JOIN app.right_events r ON l.id = r.id "
+                + "WHERE amount > 0 AND r.active";
+        LineageResult unknown = LineSql.parse(sql, SqlDialect.SPARK);
+        assertEquals(Collections.singletonList("WHERE:app.right_events.active"), whereUsages(unknown));
+
+        ParseContext known = new ParseContext();
+        known.getTableColumns().put("app.left_events", new LinkedHashSet<>(Collections.singletonList("id")));
+        known.getTableColumns().put("app.right_events", new LinkedHashSet<>(Arrays.asList("id", "amount", "active")));
+        LineageResult resolved = LineSql.parse(sql, SqlDialect.SPARK, known);
+        assertEquals(Arrays.asList("WHERE:app.right_events.amount", "WHERE:app.right_events.active"),
+                whereUsages(resolved));
+
+        known.getTableColumns().get("app.left_events").add("amount");
+        LineageResult ambiguous = LineSql.parse(sql, SqlDialect.SPARK, known);
+        assertEquals(Collections.singletonList("WHERE:app.right_events.active"), whereUsages(ambiguous));
+    }
+
+    private static List<String> whereUsages(LineageResult result) {
+        return result.getColumnUsages().stream()
+                .filter(usage -> usage.getType() == ColumnUsageType.WHERE)
+                .map(SparkDialectParserTest::columnUsageName)
+                .collect(Collectors.toList());
     }
 
     @Test

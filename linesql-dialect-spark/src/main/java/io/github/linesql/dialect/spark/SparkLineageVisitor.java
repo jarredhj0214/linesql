@@ -3829,7 +3829,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             return;
         }
         if (sourceColumn.qualifier != null || firstVisibleInputTable == null || sourceColumn.name.contains(".")
-                || (visibleRelationCount > 1 && knownVisibleRelationSchemas())
+                || visibleRelationCount > 1
                 || usingJoinKeys.containsKey(sourceColumn.name.toLowerCase(Locale.ROOT))) {
             return;
         }
