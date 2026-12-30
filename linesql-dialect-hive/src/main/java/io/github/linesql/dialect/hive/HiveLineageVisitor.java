@@ -1660,10 +1660,7 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
     }
 
     private void addColumnUsages(ColumnUsageType type, List<SourceColumn> sourceColumns) {
-        List<ColumnRef> refs = columnUsageRefs(sourceColumns);
-        if (refs != null) {
-            LineageModelUtils.addColumnUsages(result, type, refs);
-        }
+        LineageModelUtils.addColumnUsages(result, type, columnUsageRefs(sourceColumns));
     }
 
     private List<ColumnRef> columnUsageRefs(List<SourceColumn> sourceColumns) {
@@ -1677,10 +1674,9 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
             List<SourceColumn> singleton = new ArrayList<>();
             singleton.add(sourceColumn);
             List<ColumnRef> resolved = columnRefs(singleton);
-            if (resolved == null) {
-                return null;
+            if (resolved != null) {
+                refs.addAll(resolved);
             }
-            refs.addAll(resolved);
         }
         return refs;
     }
