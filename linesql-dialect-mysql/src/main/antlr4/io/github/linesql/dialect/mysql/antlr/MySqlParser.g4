@@ -715,7 +715,7 @@ alterTablespaceStatement
     ;
 
 dropTablespaceStatement
-    : DROP UNDO? TABLESPACE identifier .+?
+    : DROP UNDO? TABLESPACE identifier (ENGINE EQ? identifier)?
     ;
 
 dropDatabaseStatement

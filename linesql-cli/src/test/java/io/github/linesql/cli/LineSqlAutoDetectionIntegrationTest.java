@@ -3389,6 +3389,35 @@ public class LineSqlAutoDetectionIntegrationTest {
     }
 
     @Test
+    public void recognizesDistinctiveMySqlStorageAdministration() {
+        String[] statements = {
+            "CREATE TABLESPACE ts_orders ADD DATAFILE 'orders.ibd' ENGINE = InnoDB",
+            "CREATE UNDO TABLESPACE undo_orders ADD DATAFILE 'orders.ibu'",
+            "ALTER UNDO TABLESPACE `undo-orders` SET INACTIVE",
+            "DROP UNDO TABLESPACE undo_orders",
+            "DROP TABLESPACE ts_orders ENGINE = InnoDB",
+            "CREATE LOGFILE GROUP logs ADD UNDOFILE 'first.und' ENGINE = NDB",
+            "ALTER LOGFILE GROUP logs ADD UNDOFILE 'second.und' ENGINE = NDB",
+            "DROP LOGFILE GROUP logs ENGINE = NDB"
+        };
+        for (String sql : statements) {
+            LineageResult explicit = LineSql.parse(sql, SqlDialect.MYSQL);
+            LineageResult automatic = LineSql.parse(sql);
+            assertEquals(sql, SqlDialect.MYSQL, automatic.getDialect());
+            assertEquals(sql, explicit.getStatementType(), automatic.getStatementType());
+            assertTrue(sql, automatic.getDiagnostics().stream()
+                    .noneMatch(diagnostic -> diagnostic.getSeverity().name().equals("ERROR")));
+            assertTrue(sql, automatic.getInputTables().isEmpty());
+            assertTrue(sql, automatic.getOutputTables().isEmpty());
+        }
+
+        assertDialect(SqlDialect.SPARK, "SELECT 'CREATE UNDO TABLESPACE undo_orders' AS note");
+        assertTrue(LineSql.parse("ALTER TABLESPACE ts_orders RENAME TO ts_archive").getDialect() != SqlDialect.MYSQL);
+        LineageResult plainDrop = LineSql.parse("DROP TABLESPACE ts_orders", SqlDialect.MYSQL);
+        assertTrue(plainDrop.getDiagnostics().stream().noneMatch(diagnostic -> diagnostic.getSeverity().name().equals("ERROR")));
+    }
+
+    @Test
     public void recognizesMySqlHandlerAndInstanceMaintenance() {
         String[] queries = {
             "HANDLER app.orders OPEN AS open_orders",
