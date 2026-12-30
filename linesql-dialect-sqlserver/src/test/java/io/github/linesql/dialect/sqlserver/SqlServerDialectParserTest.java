@@ -3,6 +3,9 @@ package io.github.linesql.dialect.sqlserver;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.linesql.core.LineSql;
+import io.github.linesql.core.model.TableRef;
+import io.github.linesql.core.model.ColumnSourceStatus;
+import io.github.linesql.core.model.ColumnLineage;
 import io.github.linesql.core.model.ColumnUsage;
 import io.github.linesql.core.model.LineageResult;
 import io.github.linesql.core.model.ParseContext;
@@ -27,6 +30,41 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 public class SqlServerDialectParserTest {
+
+    @Test
+    public void bindsSqlServerWildcardAliasesOnlyWithOrderedInputColumns() {
+        String[] queries = {
+            "WITH stage(order_id, total) AS (SELECT * FROM app.orders) SELECT total FROM stage",
+            "SELECT stage.total FROM (SELECT o.* FROM app.orders o) AS stage(order_id, total)",
+            "WITH stage(marker, order_id, total) AS (SELECT 1, o.* FROM app.orders o) SELECT total FROM stage"
+        };
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("app.orders",
+                new java.util.LinkedHashSet<>(java.util.Arrays.asList("id", "amount")));
+        for (String sql : queries) {
+            ColumnLineage resolved = outputColumn(LineSql.parse(sql, SqlDialect.SQLSERVER, context), "total");
+            assertEquals(sql, ColumnSourceStatus.RESOLVED, resolved.getSourceStatus());
+            assertEquals(sql, "amount", resolved.getSources().get(0).getName());
+            assertEquals(sql, new TableRef(null, "app", "orders"), resolved.getSources().get(0).getTable());
+
+            ColumnLineage unknown = outputColumn(LineSql.parse(sql, SqlDialect.SQLSERVER), "total");
+            assertEquals(sql, ColumnSourceStatus.UNRESOLVED, unknown.getSourceStatus());
+            assertTrue(sql, unknown.getSources().isEmpty());
+        }
+
+        String nested = "WITH stage(marker, order_id, total) AS "
+                + "(SELECT q.* FROM (SELECT 1 AS marker, o.* FROM app.orders o) q) SELECT marker, total FROM stage";
+        LineageResult derived = LineSql.parse(nested, SqlDialect.SQLSERVER, context);
+        assertEquals(ColumnSourceStatus.UNRESOLVED, outputColumn(derived, "marker").getSourceStatus());
+        assertEquals(ColumnSourceStatus.UNRESOLVED, outputColumn(derived, "total").getSourceStatus());
+    }
+
+    private static ColumnLineage outputColumn(LineageResult result, String name) {
+        return java.util.stream.Stream.concat(result.getColumnLineage().stream(), result.getUnresolvedColumns().stream())
+                .filter(column -> name.equals(column.getTarget().getName())).findFirst()
+                .orElseThrow(() -> new AssertionError("Missing output column " + name));
+    }
+
     private final SqlServerDialectParser parser = new SqlServerDialectParser();
 
     @Test

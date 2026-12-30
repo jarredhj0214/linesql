@@ -2221,27 +2221,79 @@ class SqlServerLineageVisitor extends SqlServerParserBaseVisitor<Void> {
         }
         relationVisitor.preserveDerivedPositions = true;
         if (!columnAliases.isEmpty()) {
-            relationVisitor.setBranchSelect = explicitBranchSelect(query.queryTerm());
+            relationVisitor.setBranchSelect = selectClause(query.queryTerm());
         }
         relationVisitor.visit(query);
         relationVisitor.refreshColumnLineage();
 
         Map<String, List<ColumnRef>> columns = new LinkedHashMap<>();
         List<ColumnLineage> lineages = relationResult.getColumnLineage();
-        for (int i = 0; i < lineages.size(); i++) {
-            ColumnLineage lineage = lineages.get(i);
-            String columnName = i < columnAliases.size() ? columnAliases.get(i) : lineage.getTarget().getName();
-            columns.put(columnName, lineage.getSources());
+        int width = explicitOutputWidth(query.queryTerm());
+        if (columnAliases.isEmpty()) {
+            for (ColumnLineage lineage : lineages) {
+                columns.put(lineage.getTarget().getName(), lineage.getSources());
+            }
+        } else {
+            SqlServerParser.SelectClauseContext select = relationVisitor.setBranchSelect;
+            if (select != null && width == 0) {
+                lineages = relationVisitor.positionalDerivedLineages(select);
+            } else if (width == 0) {
+                lineages = Collections.emptyList();
+            }
+            columns.putAll(LineageModelUtils.bindDerivedColumnAliases(lineages, columnAliases,
+                    table -> context == null ? null : context.getTableColumns().get(catalogTableKey(table))));
+            if (select != null && width == 0 && columns.values().stream().noneMatch(ColumnSources::isIncomplete)) {
+                width = columns.size();
+            }
         }
         derivedColumnLineage.put(name, columns);
-        int width = explicitOutputWidth(query.queryTerm());
-        if (width > 0 && width == columns.size() && width == lineages.size() && !columns.containsKey("*")) {
+        if (width > 0 && width == columns.size()
+                && (!columnAliases.isEmpty() || width == lineages.size()) && !columns.containsKey("*")) {
             knownDerivedOutputs.add(columns);
         }
         for (TableRef table : relationResult.getInputTables()) {
             addInputTable(table, false);
         }
         LineageModelUtils.mergeColumnUsages(result, relationResult);
+    }
+
+    private List<ColumnLineage> positionalDerivedLineages(SqlServerParser.SelectClauseContext select) {
+        if (projections.size() != select.selectItemList().selectItem().size()) {
+            return Collections.emptyList();
+        }
+        SqlServerParser.QuerySpecificationContext query = (SqlServerParser.QuerySpecificationContext) select.getParent();
+        List<SqlServerParser.RelationContext> relations = query.fromClause() == null ? Collections.emptyList()
+                : query.fromClause().relationList().relation();
+        TableRef table = singleDirectWildcardSource(relations);
+        List<ColumnLineage> lineages = new ArrayList<>();
+        for (Projection projection : projections) {
+            List<ColumnRef> sources;
+            if (projection.wildcard()) {
+                SourceColumn wildcard = projection.sourceColumns.get(0);
+                TableRef qualified = wildcard.qualifiedKey != null ? tableAliases.get(wildcard.qualifiedKey)
+                        : wildcard.qualifier == null ? table
+                        : tableAliases.get(wildcard.qualifier.toLowerCase(Locale.ROOT));
+                sources = table != null && table.equals(qualified)
+                        ? Collections.singletonList(new ColumnRef(table, "*"))
+                        : ColumnSources.incomplete(Collections.emptyList());
+            } else {
+                sources = projectionSources(projection.sourceColumns, projection.expressionTree);
+            }
+            lineages.add(LineageModelUtils.columnLineage(
+                    null, projection.targetColumn, sources, projection.expression));
+        }
+        return lineages;
+    }
+
+    private TableRef singleDirectWildcardSource(List<SqlServerParser.RelationContext> relations) {
+        if (relations.size() != 1 || visibleRelations.size() != 1 || visibleRelationCount != 1) {
+            return null;
+        }
+        SqlServerParser.RelationContext relation = relations.get(0);
+        return relation.tableOperator().isEmpty() && relation.joinRelation().isEmpty()
+                && (relation.relationPrimary() instanceof SqlServerParser.TableNameContext
+                    || relation.relationPrimary() instanceof SqlServerParser.TemporalTableNameContext)
+                ? visibleRelations.get(0).table : null;
     }
 
     private void registerValuesRelation(
