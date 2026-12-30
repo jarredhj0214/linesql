@@ -30,6 +30,30 @@ import static org.junit.Assert.assertTrue;
 
 public class SparkDialectParserTest {
     @Test
+    public void recognizesHiveGroupingIdWhenDerivedInputsCannotExposeIt() {
+        LineageResult result = LineSql.parse("SELECT region, lpad(bin(grouping__id & 3), 2, '0') AS mask, "
+                        + "COUNT(*) AS hits FROM (SELECT region FROM app.events) d "
+                        + "GROUP BY region GROUPING SETS ((region), ())", SqlDialect.SPARK);
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertEquals(ColumnSourceStatus.SOURCE_FREE, result.getColumnLineage().get(1).getSourceStatus());
+        assertEquals("app.events.region", columnName(result.getColumnLineage().get(0).getSources().get(0)));
+        assertTrue(result.getColumnUsages().stream().anyMatch(usage ->
+                "GROUP_BY".equals(usage.getType().name()) && "region".equals(usage.getColumn().getName())));
+    }
+
+    @Test
+    public void resolvesARealGroupingIdColumnBeforeTheHiveGroupingIdFallback() {
+        LineageResult real = LineSql.parse("SELECT grouping__id FROM "
+                        + "(SELECT event_id AS grouping__id FROM app.events) d "
+                        + "GROUP BY GROUPING SETS ((grouping__id), ())", SqlDialect.SPARK);
+        assertEquals("app.events.event_id", columnName(real.getColumnLineage().get(0).getSources().get(0)));
+
+        LineageResult plain = LineSql.parse("SELECT grouping__id FROM (SELECT region FROM app.events) d",
+                SqlDialect.SPARK);
+        assertEquals(ColumnSourceStatus.UNRESOLVED, plain.getUnresolvedColumns().get(0).getSourceStatus());
+    }
+
+    @Test
     public void tracesNestedFieldsOfGeneratedLateralViewColumns() {
         String sql = "SELECT item.id AS id, items.item.details.label AS label, "
                 + "concat(item.id, item.details.label) AS combined FROM app.events e "
