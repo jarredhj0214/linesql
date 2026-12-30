@@ -380,6 +380,18 @@ public class SimpleDialectDetectorTest {
     }
 
     @Test
+    public void recognizesMysqlInsertModifiersAndAlternativeValueForms() {
+        assertFirst(SqlDialect.MYSQL, "INSERT IGNORE INTO app.orders (id) SELECT id FROM app.staging");
+        assertFirst(SqlDialect.MYSQL, "INSERT INTO `app`.`orders` SET `id` = 1");
+        assertFirst(SqlDialect.MYSQL, "INSERT INTO app.orders (id) VALUE (1)");
+        assertFirst(SqlDialect.MYSQL, "INSERT INTO app.orders () VALUES ()");
+        assertFalse(detector.detect("INSERT INTO app.orders (id) VALUES (1)").contains(SqlDialect.MYSQL));
+        assertFalse(detector.detect("INSERT INTO app.orders SELECT value FROM app.staging").contains(SqlDialect.MYSQL));
+        assertFalse(detector.detect("INSERT INTO app.item$value(id) SELECT id FROM app.staging")
+                .contains(SqlDialect.MYSQL));
+    }
+
+    @Test
     public void doesNotMisclassifyMySqlOnDuplicateKeyAsStarRocks() {
         List<SqlDialect> candidates = detector.detect(
                 "insert into mart.t(c1) select a from app.s on duplicate key update c1 = values(c1)");
