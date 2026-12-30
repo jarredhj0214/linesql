@@ -472,6 +472,16 @@ public class SimpleDialectDetector implements DialectDetector {
             "\\s*(" + FLINK_OPTION_LITERAL + ")\\s*=\\s*" + FLINK_OPTION_LITERAL + "\\s*,?");
     private static final String SQL_IDENTIFIER =
             "(?:[a-z_][\\w$]*|" + BACKTICK_IDENTIFIER + "|" + DOUBLE_QUOTED_IDENTIFIER + ")";
+
+    private static final String MYSQL_INSERT_TARGET = "^\\s*insert\\s+(?:into\\s+)?" + SQL_IDENTIFIER
+            + "(?:\\s*\\.\\s*" + SQL_IDENTIFIER + ")?";
+    private static final Pattern MYSQL_INSERT_FORMS = Pattern.compile(
+            "^\\s*insert\\s+(?:low_priority|high_priority|delayed|ignore)\\b"
+                    + "|" + MYSQL_INSERT_TARGET + "(?:\\s+set\\s+" + SQL_IDENTIFIER + "\\s*="
+                    + "|(?:\\s+|\\s*\\(\\s*" + SQL_IDENTIFIER + "(?:\\s*,\\s*" + SQL_IDENTIFIER
+                    + ")*\\s*\\)\\s*)value\\b\\s*\\("
+                    + "|\\s*\\(\\s*\\)\\s*values\\s*\\(\\s*\\))");
+
     private static final Pattern SHARED_INHERITED_WINDOW = Pattern.compile(
             "^\\s*select\\b[^;]*\\bwindow\\s+[a-z_][\\w$]*\\s+as\\s*\\([^;]*"
                     + "\\bas\\s*\\(\\s*[a-z_][\\w$]*\\s+(?:order\\s+by|rows\\b|range\\b)", Pattern.CASE_INSENSITIVE);
@@ -857,6 +867,7 @@ public class SimpleDialectDetector implements DialectDetector {
                 || normalized.matches("(?s).*\\binto\\s+(out|dump)file\\b.*")
                 || (!sparkJsonTableSignal && !oracleJsonTableType && JSON_TABLE_CALL.matcher(unquotedSyntax).find())
                 || MYSQL_DUPLICATE_KEY_UPDATE.matcher(unquotedSyntax).find()
+                || MYSQL_INSERT_FORMS.matcher(relationSyntax).find()
                 || (unquotedSyntax.contains("->") && containsSignatureOutsideQuotes(MYSQL_JSON_ARROW_OR_QUOTE, normalized))
                 || (!sparkSignal && weakMySqlExpressionSignal)) {
             candidates.add(candidate(SqlDialect.MYSQL, 0.97, "MySQL-specific write, DML, LOAD, JSON, or LIMIT syntax"));
