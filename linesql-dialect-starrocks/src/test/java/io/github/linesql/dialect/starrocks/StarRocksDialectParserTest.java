@@ -1915,6 +1915,31 @@ public class StarRocksDialectParserTest {
     }
 
     @Test
+    public void resolvesOrderPositionsThroughKnownPhysicalWildcardsWithoutExpandingThePublicProjection() {
+        ParseContext schemas = new ParseContext();
+        schemas.getTableColumns().put("sales.orders", new LinkedHashSet<>(list("id", "amount")));
+        LineageResult result = LineSql.parse("SELECT * FROM sales.orders ORDER BY 2", SqlDialect.STARROCKS, schemas);
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertColumnLineage(list("* <- sales.orders.*"), result);
+        assertEquals(list("ORDER_BY:sales.orders.amount"), result.getColumnUsages().stream()
+                .map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList()));
+    }
+
+    @Test
+    public void resolvesQualifiedWildcardPositionsOnlyWhenTheirWidthIsKnown() {
+        ParseContext schemas = new ParseContext();
+        schemas.getTableColumns().put("sales.orders", new LinkedHashSet<>(list("id", "amount")));
+        String join = " FROM sales.orders a JOIN sales.tags b ON a.id = b.id ORDER BY 2, 3";
+        LineageResult known = LineSql.parse("SELECT a.*, b.discount" + join, SqlDialect.STARROCKS, schemas);
+        assertEquals(list("ORDER_BY:sales.orders.amount", "ORDER_BY:sales.tags.discount"), known.getColumnUsages().stream()
+                .filter(usage -> usage.getType() == ColumnUsageType.ORDER_BY)
+                .map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList()));
+
+        LineageResult unknown = LineSql.parse("SELECT b.*, a.amount" + join, SqlDialect.STARROCKS, schemas);
+        assertTrue(unknown.getColumnUsages().stream().noneMatch(usage -> usage.getType() == ColumnUsageType.ORDER_BY));
+    }
+
+    @Test
     public void doesNotGuessSortPositionsAfterAnUnknownWidthStar() {
         LineageResult result = parser.parse(
                 "SELECT id, o.*, o.fee * 2 AS adjusted FROM sales.orders o ORDER BY 1, 3",
