@@ -64,6 +64,47 @@ public class SparkDialectParserTest {
     }
 
     @Test
+    public void repeatedUnaliasedDirectProjectionsKeepTheSameDerivedColumnBinding() {
+        String inner = "SELECT o.amount, o.amount FROM app.orders o";
+        for (String sql : Arrays.asList("SELECT d.amount FROM (" + inner + ") d",
+                "WITH d AS (" + inner + ") SELECT d.amount FROM d")) {
+            LineageResult result = new SparkDialectParser().parse(sql, ParseOptions.defaults(), new ParseContext());
+            assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+            assertEquals(1, result.getColumnLineage().size());
+            ColumnLineage column = result.getColumnLineage().get(0);
+            assertEquals("amount", column.getTarget().getName());
+            assertEquals(ColumnSourceStatus.RESOLVED, column.getSourceStatus());
+            assertEquals(new TableRef(null, "app", "orders"), column.getSources().get(0).getTable());
+        }
+    }
+
+    @Test
+    public void preservesBothPositionsOfARepeatedDirectProjectionInInsertSelectStar() {
+        String sql = "INSERT INTO mart.summary (first_amount, second_amount) "
+                + "WITH d AS (SELECT o.amount, o.amount FROM app.orders o) SELECT * FROM d";
+        LineageResult result = new SparkDialectParser().parse(sql, ParseOptions.defaults(), new ParseContext());
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        List<ColumnLineage> columns = result.getColumnLineage();
+        assertEquals(Arrays.asList("first_amount", "second_amount"), columns.stream()
+                .map(column -> column.getTarget().getName()).collect(Collectors.toList()));
+        assertTrue(columns.stream().allMatch(column -> column.getSourceStatus() == ColumnSourceStatus.RESOLVED
+                && "amount".equals(column.getSources().get(0).getName())));
+    }
+
+    @Test
+    public void distinctRepeatedDerivedLabelsRemainAmbiguous() {
+        for (String projections : Arrays.asList("o.amount, o.amount AS amount", "o.amount AS amount, o.amount AS amount",
+                "o.amount, o.tax AS amount", "o.item.amount, o.item.amount")) {
+            String sql = "SELECT d.amount FROM (SELECT " + projections + " FROM app.orders o) d";
+            LineageResult result = new SparkDialectParser().parse(sql, ParseOptions.defaults(), new ParseContext());
+            assertTrue(result.getColumnLineage().stream().noneMatch(column -> column.getSourceStatus() == ColumnSourceStatus.RESOLVED));
+            assertTrue(result.getColumnLineage().stream().anyMatch(column -> column.getSourceStatus() == ColumnSourceStatus.UNRESOLVED)
+                    || result.getUnresolvedColumns().stream().anyMatch(column -> column.getSourceStatus() == ColumnSourceStatus.UNRESOLVED));
+            assertTrue(result.getDiagnostics().stream().anyMatch(d -> "COLUMN_LINEAGE_PARTIAL".equals(d.getCode())));
+        }
+    }
+
+    @Test
     public void reportsAffectedPersistentViewAndKeepsTemporaryDropScopedToTheSession() {
         LineageResult persistent = LineSql.parse("DROP VIEW IF EXISTS sales.active_orders", SqlDialect.SPARK);
         assertEquals(StatementType.DROP_VIEW, persistent.getStatementType());

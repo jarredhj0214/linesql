@@ -1421,7 +1421,8 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
                 || (parent instanceof SqlBaseParser.JoinRelationContext
                         && ((SqlBaseParser.JoinRelationContext) parent).LATERAL() != null);
         if (lateral) {
-            registerDerivedResult(name, aliases, lineageForQuery(ctx.query(), true), Collections.emptySet());
+            registerDerivedResult(name, aliases, lineageForQuery(ctx.query(), true), Collections.emptySet(),
+                    Collections.emptyList());
         } else {
             registerDerivedRelation(name, ctx.query(), aliases);
         }
@@ -3279,11 +3280,53 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         relationVisitor.setContext(context);
         relationVisitor.visit(query);
         relationVisitor.finalizeResult();
-        registerDerivedResult(relationName, columnAliases, relationResult, relationVisitor.commonStarExclusions());
+        List<String> directBindings = columnAliases.isEmpty() ? relationVisitor.directProjectionBindings(query)
+                : Collections.emptyList();
+        registerDerivedResult(relationName, columnAliases, relationResult, relationVisitor.commonStarExclusions(),
+                directBindings);
         Map<String, List<ColumnLineage>> arrays = relationVisitor.inferStructArrays(query, columnAliases);
         if (!arrays.isEmpty()) {
             derivedStructArrays.put(relationName, arrays);
         }
+    }
+
+    private List<String> directProjectionBindings(SqlBaseParser.QueryContext query) {
+        SqlBaseParser.RegularQuerySpecificationContext specification = topLevelQuerySpecification(query);
+        if (specification == null) {
+            return Collections.emptyList();
+        }
+        List<SqlBaseParser.NamedExpressionContext> outputs = specification.selectClause().namedExpressionSeq().namedExpression();
+        if (outputs.size() != projections.size() || outputs.size() != result.getColumnLineage().size()
+                || projections.stream().anyMatch(projection -> projection.star)) {
+            return Collections.emptyList();
+        }
+        List<String> bindings = new ArrayList<>();
+        for (int i = 0; i < outputs.size(); i++) {
+            SqlBaseParser.NamedExpressionContext output = outputs.get(i);
+            Projection projection = projections.get(i);
+            if (output.name != null || output.identifierList() != null || projection.ordinal != i
+                    || projection.sourceColumns.size() != 1) {
+                bindings.add(null);
+                continue;
+            }
+            SourceColumn source = projection.sourceColumns.get(0);
+            bindings.add(isDirectAttribute(output.expression(), source) ? output.expression().getText() : null);
+        }
+        return bindings;
+    }
+
+    private boolean isDirectAttribute(SqlBaseParser.ExpressionContext expression, SourceColumn source) {
+        if (!isParenthesizedColumn(expression, source)) {
+            return false;
+        }
+        if (source.path.size() == 1) {
+            return true;
+        }
+        if (source.path.size() != 2) {
+            return false;
+        }
+        String qualifier = source.path.get(0).toLowerCase(Locale.ROOT);
+        return tableAliases.containsKey(qualifier) || derivedAliases.containsKey(qualifier);
     }
 
     private Map<String, List<ColumnLineage>> inferStructArrays(SqlBaseParser.QueryContext query, List<String> aliases) {
@@ -3370,9 +3413,10 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     }
 
     private void registerDerivedResult(String relationName, List<String> columnAliases,
-                                       LineageResult relationResult, Set<List<String>> starExclusions) {
+                                       LineageResult relationResult, Set<List<String>> starExclusions,
+                                       List<String> directBindings) {
         Map<String, List<ColumnRef>> columns = new LinkedHashMap<>();
-        Map<String, String> outputNames = new LinkedHashMap<>();
+        Map<String, Integer> firstPositions = new LinkedHashMap<>();
         List<ColumnLineage> positions = new ArrayList<>();
         List<ColumnLineage> lineages = relationResult.getColumnLineage();
         for (int i = 0; i < lineages.size(); i++) {
@@ -3392,12 +3436,20 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             List<ColumnRef> sources = distinctProjectionSources(lineage.getSources());
             String expression = lineage.getExpression();
             boolean explicit = expression != null && !STAR_EXPRESSION.matcher(expression).matches();
-            String previous = explicit ? outputNames.putIfAbsent(columnName.toLowerCase(Locale.ROOT), columnName)
-                    : null;
+            Integer previous = explicit ? firstPositions.putIfAbsent(columnName.toLowerCase(Locale.ROOT), i) : null;
             if (previous == null) {
                 columns.put(columnName, sources);
             } else {
-                columns.put(previous, ColumnSources.incomplete(Collections.emptyList()));
+                String previousName = positions.get(previous).getTarget().getName();
+                List<ColumnRef> previousSources = columns.get(previousName);
+                String binding = directBindings.isEmpty() ? null : directBindings.get(i);
+                // Spark can resolve repeated references to one attribute. A new alias or expression creates a distinct output.
+                if (binding == null || !binding.equals(directBindings.get(previous))
+                        || ColumnSources.isIncomplete(previousSources) || ColumnSources.isIncomplete(sources)
+                        || previousSources.size() != sources.size()
+                        || LineageModelUtils.mergeColumnRefs(previousSources, sources).size() != sources.size()) {
+                    columns.put(previousName, ColumnSources.incomplete(Collections.emptyList()));
+                }
             }
             positions.add(columnLineage(null, columnName, sources, lineage.getExpression()));
         }
