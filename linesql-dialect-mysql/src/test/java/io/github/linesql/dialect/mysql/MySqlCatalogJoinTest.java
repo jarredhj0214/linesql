@@ -95,6 +95,29 @@ public class MySqlCatalogJoinTest {
     }
 
     @Test
+    public void resolvesUniqueUnqualifiedColumnsAcrossKnownDerivedRelations() {
+        String sql = "WITH orders AS (SELECT id, amount, 7 AS batch FROM app.orders), "
+                + "fees AS (SELECT id, fee FROM app.fees) "
+                + "SELECT SUM(AMOUNT) AS paid, SUM(fee) AS fee_total, batch, id "
+                + "FROM orders o JOIN fees f ON o.id=f.id GROUP BY batch, id";
+        LineageResult result = parse(sql, new ParseContext());
+        assertColumn(result, "paid", ColumnSourceStatus.RESOLVED, "orders.amount");
+        assertColumn(result, "fee_total", ColumnSourceStatus.RESOLVED, "fees.fee");
+        assertColumn(result, "batch", ColumnSourceStatus.SOURCE_FREE);
+        assertColumn(result, "id", ColumnSourceStatus.UNRESOLVED);
+    }
+
+    @Test
+    public void keepsDerivedJoinOwnershipUnresolvedWhenAWildcardCanExposeTheSameName() {
+        String sql = "WITH orders AS (SELECT id, amount FROM app.orders), "
+                + "fees AS (SELECT * FROM app.fees) SELECT amount AS unresolved_amount, o.amount AS owned_amount "
+                + "FROM orders o JOIN fees f ON o.id=f.id";
+        LineageResult result = parse(sql, new ParseContext());
+        assertColumn(result, "unresolved_amount", ColumnSourceStatus.UNRESOLVED);
+        assertColumn(result, "owned_amount", ColumnSourceStatus.RESOLVED, "orders.amount");
+    }
+
+    @Test
     public void keepsUsingKeysAheadOfOrdinaryNameMatching() {
         ParseContext context = schemas();
         context.getTableColumns().get("app.tags").add("id");
