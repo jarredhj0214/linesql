@@ -8,6 +8,7 @@ import io.github.linesql.core.model.ColumnUsageType;
 import io.github.linesql.core.model.Diagnostic;
 import io.github.linesql.core.model.LineageResult;
 import io.github.linesql.core.model.ParseContext;
+import io.github.linesql.core.model.SqlDialect;
 import io.github.linesql.core.model.StatementType;
 import io.github.linesql.core.model.TableRef;
 import io.github.linesql.core.util.LineageModelUtils;
@@ -31,6 +32,8 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
+    private static final String GROUP_BY_ORDINAL_CONFIGURATION = "spark.sql.groupByOrdinal";
+
     private static final Pattern STAR_EXPRESSION = Pattern.compile("(?is)(?:[^()]+\\.)?\\*\\s*(?:EXCEPT\\b.*)?");
 
     private static final int MAX_DIAGNOSTIC_OUTPUT_COLUMNS = 10;
@@ -1156,26 +1159,47 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
 
     @Override
     public Void visitSetQuotedConfiguration(SqlBaseParser.SetQuotedConfigurationContext ctx) {
+        updateGroupingOrdinalConfiguration(ctx.getText().substring(3), false);
         markNonLineageStatement();
         return null;
     }
 
     @Override
     public Void visitSetConfiguration(SqlBaseParser.SetConfigurationContext ctx) {
+        updateGroupingOrdinalConfiguration(ctx.getText().substring(3), false);
         markNonLineageStatement();
         return null;
     }
 
     @Override
     public Void visitResetQuotedConfiguration(SqlBaseParser.ResetQuotedConfigurationContext ctx) {
+        updateGroupingOrdinalConfiguration(ctx.getText().substring(5), true);
         markNonLineageStatement();
         return null;
     }
 
     @Override
     public Void visitResetConfiguration(SqlBaseParser.ResetConfigurationContext ctx) {
+        updateGroupingOrdinalConfiguration(ctx.getText().substring(5), true);
         markNonLineageStatement();
         return null;
+    }
+
+    private void updateGroupingOrdinalConfiguration(String option, boolean reset) {
+        if (context == null) {
+            return;
+        }
+        String[] assignment = option.split("=", 2);
+        String key = String.join(".", splitIdentifier(assignment[0]));
+        if (reset && (key.isEmpty() || GROUP_BY_ORDINAL_CONFIGURATION.equals(key))) {
+            context.getSessionStringVariables(SqlDialect.SPARK).remove(GROUP_BY_ORDINAL_CONFIGURATION);
+        } else if (!reset && assignment.length == 2 && GROUP_BY_ORDINAL_CONFIGURATION.equals(key)) {
+            String value = cleanIdentifier(assignment[1]).toLowerCase(Locale.ROOT);
+            if ("true".equals(value) || "false".equals(value)) {
+                // The configuration key retains its Spark spelling, unlike SQL variable names.
+                context.getSessionStringVariables(SqlDialect.SPARK).put(GROUP_BY_ORDINAL_CONFIGURATION, value);
+            }
+        }
     }
 
     @Override
@@ -2185,12 +2209,53 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     @Override
     public Void visitAggregationClause(SqlBaseParser.AggregationClauseContext ctx) {
         for (SqlBaseParser.NamedExpressionContext groupingExpression : ctx.groupingExpressions) {
-            addColumnUsages(ColumnUsageType.GROUP_BY, sourceColumns(groupingExpression.expression()));
+            List<SourceColumn> sources = ctx.kind == null ? groupingSources(groupingExpression.expression(), ctx)
+                    : sourceColumns(groupingExpression.expression());
+            addColumnUsages(ColumnUsageType.GROUP_BY, sources);
         }
         for (SqlBaseParser.GroupByClauseContext groupByClause : ctx.groupingExpressionsWithGroupingAnalytics) {
-            addColumnUsages(ColumnUsageType.GROUP_BY, sourceColumns(groupByClause));
+            List<SourceColumn> sources = groupByClause.expression() == null ? sourceColumns(groupByClause)
+                    : groupingSources(groupByClause.expression(), ctx);
+            addColumnUsages(ColumnUsageType.GROUP_BY, sources);
         }
         return visitChildren(ctx);
+    }
+
+    private List<SourceColumn> groupingSources(SqlBaseParser.ExpressionContext expression,
+                                               SqlBaseParser.AggregationClauseContext grouping) {
+        String ordinal = groupingOrdinalText(expression);
+        if (ordinal == null) {
+            return sourceColumns(expression);
+        }
+        if (!hasKnownOutputNames() || !(grouping.getParent() instanceof SqlBaseParser.RegularQuerySpecificationContext)
+                || (context != null && "false".equals(context.getSessionStringVariables(SqlDialect.SPARK)
+                        .get(GROUP_BY_ORDINAL_CONFIGURATION)))) {
+            return Collections.emptyList();
+        }
+        int position;
+        try {
+            position = Integer.parseInt(ordinal) - 1;
+        } catch (NumberFormatException ignored) {
+            return Collections.emptyList();
+        }
+        SqlBaseParser.RegularQuerySpecificationContext query =
+                (SqlBaseParser.RegularQuerySpecificationContext) grouping.getParent();
+        List<SqlBaseParser.NamedExpressionContext> outputs = query.selectClause().namedExpressionSeq().namedExpression();
+        if (position < 0 || position >= outputs.size() || outputs.size() != projections.size()) {
+            return Collections.emptyList();
+        }
+        Projection projection = projections.get(position);
+        List<SqlBaseParser.FunctionCallContext> functions = new ArrayList<>();
+        collectFunctionCalls(outputs.get(position).expression(), functions);
+        if (projection.ordinal != position || isAggregateLikeExpression(projection.expression)
+                || functions.stream().anyMatch(function -> function.windowSpec() != null)) {
+            return Collections.emptyList();
+        }
+        List<SourceColumn> resolved = new ArrayList<>();
+        for (ColumnRef ref : clauseProjectionRefs(projection)) {
+            resolved.add(SourceColumn.resolved(ref));
+        }
+        return resolved;
     }
 
     @Override
@@ -2252,7 +2317,22 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     }
 
     private static boolean isGroupingOrdinal(SqlBaseParser.ExpressionContext expression) {
-        return expression != null && expression.getText().matches("[0-9]+");
+        return groupingOrdinalText(expression) != null;
+    }
+
+    private static String groupingOrdinalText(SqlBaseParser.ExpressionContext expression) {
+        if (expression == null) {
+            return null;
+        }
+        String text = expression.getText();
+        int start = 0;
+        int end = text.length();
+        while (end - start > 2 && text.charAt(start) == '(' && text.charAt(end - 1) == ')') {
+            start++;
+            end--;
+        }
+        String ordinal = text.substring(start, end);
+        return ordinal.matches("[0-9]+") ? ordinal : null;
     }
 
     @Override
@@ -4620,6 +4700,10 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         if (projection == null) {
             return null;
         }
+        return clauseProjectionRefs(projection);
+    }
+
+    private List<ColumnRef> clauseProjectionRefs(Projection projection) {
         List<ColumnRef> refs = columnRefs(projection);
         return refs == null ? strictPartialColumnRefs(projection.sourceColumns) : refs;
     }

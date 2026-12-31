@@ -126,6 +126,44 @@ public class SparkDialectParserTest {
     }
 
     @Test
+    public void tracksGroupByPositionsAsPhysicalColumnUsages() {
+        String sql = "SELECT o.category, o.channel, SUM(o.amount) AS total FROM demo.orders o GROUP BY (1), 2";
+        LineageResult result = LineSql.parse(sql, SqlDialect.SPARK);
+        assertEquals(new HashSet<>(Arrays.asList("category", "channel")), result.getColumnUsages().stream()
+                .filter(usage -> usage.getType() == ColumnUsageType.GROUP_BY)
+                .map(usage -> usage.getColumn().getName()).collect(Collectors.toSet()));
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+    }
+
+    @Test
+    public void keepsInvalidAndUnprovenGroupingPositionsUnbound() {
+        for (String value : Arrays.asList("0", "2", "3", "1 + 0", "+1", "2147483648")) {
+            String sql = "SELECT o.category, SUM(o.amount) AS total FROM demo.orders o GROUP BY " + value;
+            assertFalse(value, LineSql.parse(sql, SqlDialect.SPARK).getColumnUsages().stream()
+                    .anyMatch(usage -> usage.getType() == ColumnUsageType.GROUP_BY));
+        }
+    }
+
+    @Test
+    public void followsExplicitSparkGroupingOrdinalConfiguration() {
+        String query = "SELECT SUM(o.amount) AS total FROM demo.orders o GROUP BY 1";
+        String selectable = "SELECT o.category, SUM(o.amount) AS total FROM demo.orders o GROUP BY 1";
+        String script = "SET spark.sql.groupByOrdinal=false; " + selectable + "; "
+                + "SET spark.sql.groupByOrdinal; " + selectable + "; "
+                + "RESET spark.sql.groupByOrdinal; " + selectable + "; " + query;
+        for (List<LineageResult> results : Arrays.asList(LineSql.parseScript(script, SqlDialect.SPARK),
+                LineSql.parseScript(script))) {
+            List<LineageResult> selects = results.stream()
+                    .filter(result -> result.getStatementType() == StatementType.SELECT).collect(Collectors.toList());
+            assertEquals(4, selects.size());
+            assertEquals(Arrays.asList(0L, 0L, 1L, 0L), selects.stream()
+                    .map(result -> result.getColumnUsages().stream()
+                            .filter(usage -> usage.getType() == ColumnUsageType.GROUP_BY).count())
+                    .collect(Collectors.toList()));
+        }
+    }
+
+    @Test
     public void doesNotBindInsertValuesWhenAnyRowHasTheWrongWidth() {
         String prefix = "INSERT INTO mart.events PARTITION (day='2026-01-01') (id, marker) VALUES ";
         for (String rows : Arrays.asList("(1, 'a'), (2)", "(1), (2, 'b')", "(1, 'a', 7), (2, 'b')")) {
