@@ -2219,17 +2219,18 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
 
     @Override
     public Void visitAggregationClause(SqlBaseParser.AggregationClauseContext ctx) {
-        for (SqlBaseParser.NamedExpressionContext groupingExpression : ctx.groupingExpressions) {
-            List<SourceColumn> sources = ctx.kind == null ? groupingSources(groupingExpression.expression(), ctx)
-                    : sourceColumns(groupingExpression.expression());
-            addColumnUsages(ColumnUsageType.GROUP_BY, sources);
-        }
-        for (SqlBaseParser.GroupByClauseContext groupByClause : ctx.groupingExpressionsWithGroupingAnalytics) {
-            List<SourceColumn> sources = groupByClause.expression() == null ? sourceColumns(groupByClause)
-                    : groupingSources(groupByClause.expression(), ctx);
-            addColumnUsages(ColumnUsageType.GROUP_BY, sources);
-        }
+        collectGroupingUsages(ctx, ctx);
         return visitChildren(ctx);
+    }
+
+    private void collectGroupingUsages(ParseTree node, SqlBaseParser.AggregationClauseContext grouping) {
+        if (node instanceof SqlBaseParser.ExpressionContext) {
+            addColumnUsages(ColumnUsageType.GROUP_BY, groupingSources((SqlBaseParser.ExpressionContext) node, grouping));
+            return;
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            collectGroupingUsages(node.getChild(i), grouping);
+        }
     }
 
     private List<SourceColumn> groupingSources(SqlBaseParser.ExpressionContext expression,

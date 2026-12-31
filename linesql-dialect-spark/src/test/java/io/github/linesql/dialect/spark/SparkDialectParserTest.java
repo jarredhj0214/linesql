@@ -136,6 +136,37 @@ public class SparkDialectParserTest {
     }
 
     @Test
+    public void tracesGroupingSetPositionsToInputColumns() {
+        String query = "SELECT o.category, SUM(o.amount) AS total FROM demo.orders o GROUP BY ";
+        for (String form : Arrays.asList("ROLLUP(1)", "CUBE(1)", "GROUPING SETS ((1), ())",
+                "1 WITH ROLLUP", "1 GROUPING SETS ((1), ())")) {
+            LineageResult result = LineSql.parse(query + form, SqlDialect.SPARK);
+            assertEquals(form, Collections.singleton("category"), result.getColumnUsages().stream()
+                    .filter(usage -> usage.getType() == ColumnUsageType.GROUP_BY)
+                    .map(usage -> usage.getColumn().getName()).collect(Collectors.toSet()));
+        }
+
+        LineageResult mixed = LineSql.parse("SELECT o.category, o.channel, SUM(o.amount) AS total "
+                + "FROM demo.orders o GROUP BY GROUPING SETS (ROLLUP(1, o.channel), ())", SqlDialect.SPARK);
+        assertEquals(new HashSet<>(Arrays.asList("category", "channel")), mixed.getColumnUsages().stream()
+                .filter(usage -> usage.getType() == ColumnUsageType.GROUP_BY)
+                .map(usage -> usage.getColumn().getName()).collect(Collectors.toSet()));
+    }
+
+    @Test
+    public void respectsDisabledAndInvalidGroupingSetPositions() {
+        String query = "SELECT o.category, SUM(o.amount) AS total FROM demo.orders o GROUP BY ";
+        List<LineageResult> script = LineSql.parseScript("SET spark.sql.groupByOrdinal=false; "
+                + query + "ROLLUP(1); RESET spark.sql.groupByOrdinal; "
+                + query + "ROLLUP(1); " + query + "ROLLUP(2)", SqlDialect.SPARK);
+        assertEquals(Arrays.asList(0L, 1L, 0L), script.stream()
+                .filter(result -> result.getStatementType() == StatementType.SELECT)
+                .map(result -> result.getColumnUsages().stream()
+                        .filter(usage -> usage.getType() == ColumnUsageType.GROUP_BY).count())
+                .collect(Collectors.toList()));
+    }
+
+    @Test
     public void keepsInvalidAndUnprovenGroupingPositionsUnbound() {
         for (String value : Arrays.asList("0", "2", "3", "1 + 0", "+1", "2147483648")) {
             String sql = "SELECT o.category, SUM(o.amount) AS total FROM demo.orders o GROUP BY " + value;
