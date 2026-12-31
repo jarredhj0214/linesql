@@ -1096,7 +1096,7 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
                     Map<String, List<ColumnRef>> enclosingKeys = usingJoinKeys;
                     usingJoinKeys = keys;
                     try {
-                        addColumnUsages(ColumnUsageType.JOIN_ON, sourceColumns(criteria.expression()));
+                        addColumnUsages(ColumnUsageType.JOIN_ON, sourceColumns(criteria.expression()), false);
                     } finally {
                         usingJoinKeys = enclosingKeys;
                     }
@@ -1544,14 +1544,14 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
 
     @Override
     public Void visitWhereClause(OracleParser.WhereClauseContext ctx) {
-        addColumnUsages(ColumnUsageType.WHERE, sourceColumns(ctx.expression()));
+        addColumnUsages(ColumnUsageType.WHERE, sourceColumns(ctx.expression()), false);
         return visitChildren(ctx);
     }
 
     @Override
     public Void visitJoinCriteria(OracleParser.JoinCriteriaContext ctx) {
         if (ctx.expression() != null) {
-            addColumnUsages(ColumnUsageType.JOIN_ON, sourceColumns(ctx.expression()));
+            addColumnUsages(ColumnUsageType.JOIN_ON, sourceColumns(ctx.expression()), false);
         } else {
             addUsingColumnUsages(ctx.identifierList());
         }
@@ -2129,16 +2129,25 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
     }
 
     private void addColumnUsages(ColumnUsageType type, List<SourceColumn> sourceColumns) {
-        List<ColumnRef> refs = columnUsageRefs(sourceColumns);
+        addColumnUsages(type, sourceColumns, true);
+    }
+
+    private void addColumnUsages(ColumnUsageType type, List<SourceColumn> sourceColumns,
+                                 boolean allowProjectionAliases) {
+        List<ColumnRef> refs = columnUsageRefs(sourceColumns, allowProjectionAliases);
         if (refs != null) {
             LineageModelUtils.addColumnUsages(result, type, refs);
         }
     }
 
     private List<ColumnRef> columnUsageRefs(List<SourceColumn> sourceColumns) {
+        return columnUsageRefs(sourceColumns, true);
+    }
+
+    private List<ColumnRef> columnUsageRefs(List<SourceColumn> sourceColumns, boolean allowProjectionAliases) {
         List<ColumnRef> refs = new ArrayList<>();
         for (SourceColumn sourceColumn : sourceColumns) {
-            List<ColumnRef> projectionRefs = projectionAliasColumnRefs(sourceColumn);
+            List<ColumnRef> projectionRefs = allowProjectionAliases ? projectionAliasColumnRefs(sourceColumn) : null;
             if (projectionRefs != null) {
                 refs.addAll(projectionRefs);
                 continue;
