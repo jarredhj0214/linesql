@@ -70,6 +70,40 @@ public class SparkDialectParserTest {
     }
 
     @Test
+    public void mapsOrderByAliasesToTheirProjectionSources() {
+        String sql = "SELECT o.amount + o.fee AS total, 1 AS marker FROM demo.orders o "
+                + "ORDER BY total + 1, marker, o.status";
+        LineageResult result = LineSql.parse(sql, SqlDialect.SPARK);
+        assertEquals(new HashSet<>(Arrays.asList("amount", "fee", "status")),
+                result.getColumnUsages().stream().filter(usage -> usage.getType() == ColumnUsageType.ORDER_BY)
+                        .map(usage -> usage.getColumn().getName()).collect(Collectors.toSet()));
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+    }
+
+    @Test
+    public void preservesQualifiedOrderByColumnsAndPartialAliasSources() {
+        String sql = "SELECT o.amount + code AS total FROM demo.orders o JOIN demo.tags t ON o.id = t.order_id "
+                + "ORDER BY total, t.label";
+        LineageResult result = LineSql.parse(sql, SqlDialect.SPARK);
+        assertEquals(new HashSet<>(Arrays.asList("orders.amount", "tags.label")),
+                result.getColumnUsages().stream().filter(usage -> usage.getType() == ColumnUsageType.ORDER_BY)
+                        .map(usage -> usage.getColumn().getTable().getName() + "." + usage.getColumn().getName())
+                        .collect(Collectors.toSet()));
+        assertTrue(result.getDiagnostics().stream().anyMatch(d -> "COLUMN_LINEAGE_PARTIAL".equals(d.getCode())));
+    }
+
+    @Test
+    public void keepsExistingSortBindingWhenOutputNamesAreNotUniqueOrKnown() {
+        for (String projection : Arrays.asList("o.amount AS score, o.score AS score", "o.*, o.amount AS score")) {
+            LineageResult result = LineSql.parse("SELECT " + projection + " FROM demo.orders o ORDER BY score",
+                    SqlDialect.SPARK);
+            assertEquals(Collections.singleton("score"), result.getColumnUsages().stream()
+                    .filter(usage -> usage.getType() == ColumnUsageType.ORDER_BY)
+                    .map(usage -> usage.getColumn().getName()).collect(Collectors.toSet()));
+        }
+    }
+
+    @Test
     public void doesNotBindInsertValuesWhenAnyRowHasTheWrongWidth() {
         String prefix = "INSERT INTO mart.events PARTITION (day='2026-01-01') (id, marker) VALUES ";
         for (String rows : Arrays.asList("(1, 'a'), (2)", "(1), (2, 'b')", "(1, 'a', 7), (2, 'b')")) {

@@ -4537,23 +4537,46 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
 
     private List<SourceColumn> orderBySources(ParseTree expression) {
         List<SourceColumn> sources = sourceColumns(expression);
-        if (usingJoinKeys.isEmpty()) {
+        boolean knownOutputNames = queryDepth <= 1 && skippedProjectionCount == 0
+                && projections.stream().noneMatch(projection -> projection.star);
+        if (!knownOutputNames && usingJoinKeys.isEmpty()) {
             return sources;
         }
         List<SourceColumn> resolved = new ArrayList<>();
         for (SourceColumn source : sources) {
-            List<ColumnRef> projection = source.qualifier == null
-                    && usingJoinKeys.containsKey(source.name.toLowerCase(Locale.ROOT))
-                    ? columnRefsFromProjection(source) : null;
-            if (projection == null) {
+            Projection projection = knownOutputNames && source.qualifier == null && source.path.size() == 1
+                    && source.resolvedRef == null ? uniqueOrderByProjection(source.name) : null;
+            List<ColumnRef> refs = null;
+            if (projection != null) {
+                refs = columnRefs(projection);
+                if (refs == null) {
+                    refs = strictPartialColumnRefs(projection.sourceColumns);
+                }
+            } else if (source.qualifier == null && usingJoinKeys.containsKey(source.name.toLowerCase(Locale.ROOT))) {
+                refs = columnRefsFromProjection(source);
+            }
+            if (refs == null) {
                 resolved.add(source);
             } else {
-                for (ColumnRef column : projection) {
-                    resolved.add(SourceColumn.resolved(column));
+                for (ColumnRef ref : refs) {
+                    resolved.add(SourceColumn.resolved(ref));
                 }
             }
         }
         return resolved;
+    }
+
+    private Projection uniqueOrderByProjection(String name) {
+        Projection match = null;
+        for (Projection projection : projections) {
+            if (projection.targetColumn.equalsIgnoreCase(name)) {
+                if (match != null) {
+                    return null;
+                }
+                match = projection;
+            }
+        }
+        return match;
     }
 
     private List<ColumnRef> partialColumnRefs(List<SourceColumn> sourceColumns) {
