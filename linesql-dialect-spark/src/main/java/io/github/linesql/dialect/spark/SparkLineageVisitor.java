@@ -77,6 +77,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     private boolean expandWildcardInSchemaOrder;
     private boolean correlatedScope;
     private SqlBaseParser.SelectClauseContext positionalInsertSelect;
+    private boolean inlineInsertWidthMismatch;
     private int pipeOutputProjectionStart = -1;
     private int pipeAliasSequence;
     private boolean pipeRetainsInputColumns;
@@ -210,10 +211,20 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     }
 
     private static SqlBaseParser.SelectClauseContext positionalInsertSelect(SqlBaseParser.SelectClauseContext select) {
-        return select != null && select.namedExpressionSeq().namedExpression().stream()
-                .noneMatch(item -> item.identifierList() != null
-                        || isTopLevelStarExpression(item.expression().getText().toUpperCase(Locale.ROOT)))
-                ? select : null;
+        if (select == null) {
+            return null;
+        }
+        for (SqlBaseParser.NamedExpressionContext item : select.namedExpressionSeq().namedExpression()) {
+            if (isInlineProjection(item)) {
+                if (inlineProjectionFields(item).isEmpty()) {
+                    return null;
+                }
+            } else if (item.identifierList() != null
+                    || isTopLevelStarExpression(item.expression().getText().toUpperCase(Locale.ROOT))) {
+                return null;
+            }
+        }
+        return select;
     }
 
     @Override
@@ -1839,19 +1850,33 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             return visitChildren(ctx);
         }
         List<SqlBaseParser.NamedExpressionContext> expressions = ctx.namedExpressionSeq().namedExpression();
+        Map<Integer, Map<String, List<SourceColumn>>> inlineFields = new LinkedHashMap<>();
+        int width = expressions.size();
+        for (int i = 0; i < expressions.size(); i++) {
+            Map<String, List<SourceColumn>> fields = inlineProjectionFields(expressions.get(i));
+            if (!fields.isEmpty()) {
+                inlineFields.put(i, fields);
+                width += fields.size() - 1;
+            }
+        }
+        boolean orderedInlineWrite = ctx == positionalInsertSelect && inlineFields.size() == 1
+                && !insertTargetColumns.isEmpty();
+        if (orderedInlineWrite && width != insertTargetColumns.size()) {
+            inlineInsertWidthMismatch = true;
+            addInsertTargetWidthMismatch(width, insertTargetColumns.size());
+        }
         int inlinePositionOffset = 0;
         for (int i = 0; i < expressions.size(); i++) {
             SqlBaseParser.NamedExpressionContext namedExpression = expressions.get(i);
             int position = i + inlinePositionOffset;
-            if (insertTargetColumns.isEmpty() || expressions.size() == 1) {
-                int width = collectInlineProjections(namedExpression, position);
-                if (width > 0) {
-                    inlinePositionOffset += width - 1;
-                    continue;
-                }
+            Map<String, List<SourceColumn>> fields = inlineFields.get(i);
+            if (fields != null && (insertTargetColumns.isEmpty() || orderedInlineWrite)) {
+                addInlineProjections(namedExpression, fields, position);
+                inlinePositionOffset += fields.size() - 1;
+                continue;
             }
             selectExpressionCount++;
-            boolean positional = preserveProjectionPositions
+            boolean positional = preserveProjectionPositions || orderedInlineWrite
                     || (ctx == positionalInsertSelect && position < insertTargetColumns.size());
             if (!containsSubquery(namedExpression.expression())) {
                 referenceCandidates.addAll(sourceColumns(namedExpression.expression()));
@@ -1887,42 +1912,56 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         return null;
     }
 
-    private int collectInlineProjections(SqlBaseParser.NamedExpressionContext item, int position) {
-        SqlBaseParser.ExpressionContext expression = item.expression();
-        String first = expression.getStart().getText();
+    private static boolean isInlineProjection(SqlBaseParser.NamedExpressionContext item) {
+        String first = item.expression().getStart().getText();
         if (!"inline".equalsIgnoreCase(first) && !"inline_outer".equalsIgnoreCase(first)) {
-            return 0;
+            return false;
         }
+        return item.expression().getText().regionMatches(true, 0, first + "(", 0, first.length() + 1);
+    }
+
+    private static Map<String, List<SourceColumn>> inlineProjectionFields(SqlBaseParser.NamedExpressionContext item) {
+        if (!isInlineProjection(item)) {
+            return Collections.emptyMap();
+        }
+        SqlBaseParser.ExpressionContext expression = item.expression();
         SqlBaseParser.FunctionCallContext inline = directFunctionCall(expression);
         if (inline == null || !expression.getText().equals(inline.getText()) || inline.argument.size() != 1
                 || containsSubquery(expression)
                 || !("inline".equalsIgnoreCase(inline.functionName().getText())
                      || "inline_outer".equalsIgnoreCase(inline.functionName().getText()))
                 || inline.argument.get(0).expression() == null) {
-            return 0;
+            return Collections.emptyMap();
         }
         Map<String, List<SourceColumn>> fields = inlineFieldSources(
                 Collections.singletonList(inline.argument.get(0).expression()));
-        if (fields.isEmpty() || (!insertTargetColumns.isEmpty() && insertTargetColumns.size() != fields.size())) {
-            return 0;
+        List<String> aliases = item.name == null ? identifierNames(item.identifierList())
+                : Collections.singletonList(cleanIdentifier(item.name.getText()));
+        if (aliases.isEmpty()) {
+            return fields;
         }
-        List<String> aliases = identifierNames(item.identifierList());
-        if (item.name != null) {
-            aliases = Collections.singletonList(cleanIdentifier(item.name.getText()));
+        if (aliases.size() != fields.size()) {
+            return Collections.emptyMap();
         }
-        if (!aliases.isEmpty() && aliases.size() != fields.size()) {
-            return 0;
+        Map<String, List<SourceColumn>> named = new LinkedHashMap<>();
+        int fieldIndex = 0;
+        for (List<SourceColumn> sources : fields.values()) {
+            named.put(aliases.get(fieldIndex++), sources);
         }
+        return named.size() == aliases.size() ? named : Collections.emptyMap();
+    }
+
+    private void addInlineProjections(SqlBaseParser.NamedExpressionContext item,
+                                      Map<String, List<SourceColumn>> fields, int position) {
+        SqlBaseParser.ExpressionContext expression = item.expression();
         referenceCandidates.addAll(sourceColumns(expression));
         selectExpressionCount += fields.size();
         int fieldIndex = 0;
         for (Map.Entry<String, List<SourceColumn>> field : fields.entrySet()) {
-            String name = aliases.isEmpty() ? field.getKey() : aliases.get(fieldIndex);
-            outputColumnNames.add(name);
-            projections.add(new Projection(field.getValue(), name, expression.getText(), position + fieldIndex));
+            outputColumnNames.add(field.getKey());
+            projections.add(new Projection(field.getValue(), field.getKey(), expression.getText(), position + fieldIndex));
             fieldIndex++;
         }
-        return fields.size();
     }
 
     private Projection withScalarSubquerySources(Projection projection, SqlBaseParser.NamedExpressionContext ctx) {
@@ -3751,6 +3790,10 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
                 columnLineage.add(lineage);
             }
         }
+        if (inlineInsertWidthMismatch && targetTable != null) {
+            bindKnownInsertPrefix(targetTable, columnLineage, unresolvedPositions, 0);
+            return;
+        }
         if (positionalStar) {
             for (int i = 0; i < columnLineage.size(); i++) {
                 if ("*".equals(columnLineage.get(i).getTarget().getName())) {
@@ -4216,11 +4259,12 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
                 return;
             }
         }
-        int projectedCount = positionalInsertSelect.namedExpressionSeq().namedExpression().size();
+        int projectedCount = 0;
+        for (SqlBaseParser.NamedExpressionContext item : positionalInsertSelect.namedExpressionSeq().namedExpression()) {
+            projectedCount += isInlineProjection(item) ? inlineProjectionFields(item).size() : 1;
+        }
         if (projectedCount != columns.size()) {
-            result.getDiagnostics().add(Diagnostic.warning("COLUMN_LINEAGE_INSERT_TARGET_WIDTH_MISMATCH",
-                    "Spark INSERT projects " + projectedCount + " columns for a target schema of "
-                            + columns.size() + " columns."));
+            addInsertTargetWidthMismatch(projectedCount, columns.size());
             return;
         }
         insertTargetColumns.addAll(columns);
@@ -4242,6 +4286,11 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             insertTargetColumns.add(cleanIdentifier(identifierComment.identifier().getText()));
         }
         refreshColumnLineage();
+    }
+
+    private void addInsertTargetWidthMismatch(int projectedCount, int targetCount) {
+        result.getDiagnostics().add(Diagnostic.warning("COLUMN_LINEAGE_INSERT_TARGET_WIDTH_MISMATCH",
+                "Spark INSERT projects " + projectedCount + " columns for " + targetCount + " target columns."));
     }
 
     private static List<String> identifierNames(SqlBaseParser.IdentifierListContext ctx) {
