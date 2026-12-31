@@ -53,6 +53,30 @@ public class MySqlColumnSourceStatusTest {
     }
 
     @Test
+    public void forwardsKnownWildcardColumnsAlongsideOtherDerivedOutputs() {
+        String sql = "WITH base AS (SELECT o.arrival_time AS arrived, o.id FROM app.orders o), "
+                + "marked AS (SELECT base.*, CASE WHEN arrived IS NULL THEN 0 ELSE 1 END AS flag FROM base) "
+                + "SELECT arrived, flag FROM marked";
+        LineageResult result = parse(sql);
+        assertColumn(result, "arrived", ColumnSourceStatus.RESOLVED, "arrival_time");
+        assertColumn(result, "flag", ColumnSourceStatus.RESOLVED, "arrival_time");
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+    }
+
+    @Test
+    public void mapsExplicitDerivedNamesAcrossMixedWildcardPositions() {
+        String sql = "WITH base AS (SELECT o.arrival_time AS arrived, o.id FROM app.orders o), "
+                + "marked(marker, event_time, order_id, label) AS (SELECT 7 AS version, base.*, 9 AS code FROM base) "
+                + "SELECT marker, event_time, order_id, label FROM marked";
+        LineageResult result = parse(sql);
+        assertColumn(result, "marker", ColumnSourceStatus.SOURCE_FREE);
+        assertColumn(result, "event_time", ColumnSourceStatus.RESOLVED, "arrival_time");
+        assertColumn(result, "order_id", ColumnSourceStatus.RESOLVED, "id");
+        assertColumn(result, "label", ColumnSourceStatus.SOURCE_FREE);
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+    }
+
+    @Test
     public void preservesSourcesThroughDerivedAliasesAndInsertPositions() {
         LineageResult derived = parse("SELECT d.flag, d.missing, d.total, d.order_key FROM (" + PROJECTION + ") d");
         assertColumn(derived, "flag", ColumnSourceStatus.SOURCE_FREE);

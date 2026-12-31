@@ -41,6 +41,19 @@ public class IndependentSqlAnalysisTest {
     }
 
     @Test
+    public void preservesMixedDerivedWildcardSourcesAcrossCompatibleDialects() {
+        String sql = "WITH base AS (SELECT o.arrival_time AS arrived, o.id FROM app.orders o), "
+                + "marked AS (SELECT base.*, CASE WHEN arrived IS NULL THEN 0 ELSE 1 END AS flag FROM base) "
+                + "SELECT arrived, flag FROM marked";
+        for (SqlDialect dialect : Arrays.asList(SqlDialect.STARROCKS, SqlDialect.MYSQL, SqlDialect.OCEANBASE)) {
+            LineageResult result = LineSql.parse(sql, dialect);
+            assertEquals(2, result.getColumnLineage().size());
+            assertTrue(result.getColumnLineage().stream().allMatch(column -> column.getSources().size() == 1
+                    && "arrival_time".equals(column.getSources().get(0).getName())));
+        }
+    }
+
+    @Test
     public void agreesOnUnnamedGroupConcatAcrossCompatibleDialects() {
         String sql = "SELECT GROUP_CONCAT(t.label), t.id FROM app.tags t GROUP BY t.id";
         for (SqlDialect dialect : Arrays.asList(SqlDialect.STARROCKS, SqlDialect.MYSQL, SqlDialect.OCEANBASE)) {

@@ -2482,8 +2482,33 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
         }
         List<MySqlParser.SelectItemContext> items = ((MySqlParser.QueryPrimaryDefaultContext) primary)
                 .querySpecification().selectClause().selectItemList().selectItem();
-        return items.size() == 1 && !(items.get(0) instanceof MySqlParser.SelectExpressionContext)
-                ? knownWildcardColumns(items.get(0)) : null;
+        if (items.size() == 1 && !(items.get(0) instanceof MySqlParser.SelectExpressionContext)) {
+            return knownWildcardColumns(items.get(0));
+        }
+        List<ColumnLineage> projected = result.getColumnLineage();
+        if (items.size() != projected.size() || items.stream().allMatch(MySqlParser.SelectExpressionContext.class::isInstance)) {
+            return null;
+        }
+        Map<String, List<ColumnRef>> forwarded = new LinkedHashMap<>();
+        Set<String> names = new LinkedHashSet<>();
+        for (int i = 0; i < items.size(); i++) {
+            MySqlParser.SelectItemContext item = items.get(i);
+            ColumnLineage column = projected.get(i);
+            Map<String, List<ColumnRef>> fields = item instanceof MySqlParser.SelectExpressionContext
+                    ? Collections.singletonMap(column.getTarget().getName(), column.getSources())
+                    : knownWildcardColumns(item);
+            if (fields == null) {
+                return null;
+            }
+            for (Map.Entry<String, List<ColumnRef>> field : fields.entrySet()) {
+                String name = field.getKey();
+                if ("*".equals(name) || !names.add(name.toLowerCase(Locale.ROOT))) {
+                    return null;
+                }
+                forwarded.put(name, field.getValue());
+            }
+        }
+        return forwarded;
     }
 
     private Map<String, List<ColumnRef>> knownWildcardColumns(MySqlParser.SelectItemContext item) {
