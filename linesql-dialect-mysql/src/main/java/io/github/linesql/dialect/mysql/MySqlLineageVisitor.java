@@ -1771,8 +1771,7 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
         MySqlParser.SelectClauseContext select = ((MySqlParser.QuerySpecificationContext) ctx.getParent()).selectClause();
         for (MySqlParser.GroupByItemContext groupByItem : ctx.groupByItem()) {
             MySqlParser.ExpressionContext expression = groupByItem.expression();
-            String key = expression.getText();
-            int position = key.matches("[0-9]+") ? sortPosition(key) : 0;
+            int position = projectionPosition(expression);
             if (position > 0) {
                 addSelectOrdinalUsage(ColumnUsageType.GROUP_BY, select, position);
             } else {
@@ -1843,9 +1842,8 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
         boolean valuesQuery = primary instanceof MySqlParser.ValuesPrimaryContext;
         for (MySqlParser.SortItemContext sortItem : ctx.sortItem()) {
             MySqlParser.ExpressionContext expression = sortItem.expression();
-            String sortKey = expression.getText();
-            if (sortKey.matches("[0-9]+")) {
-                int position = sortPosition(sortKey);
+            int position = projectionPosition(expression);
+            if (position >= 0) {
                 if (position > 0 && valuesQuery) {
                     LineageModelUtils.addSetOrderByUsage(result, "column_" + (position - 1));
                 } else if (position > 0 && setQuery) {
@@ -1856,7 +1854,7 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
                     addSelectOrdinalUsage(ColumnUsageType.ORDER_BY, select, position);
                 }
             } else if (setQuery || valuesQuery) {
-                LineageModelUtils.addSetOrderByUsage(result, cleanIdentifier(sortKey));
+                LineageModelUtils.addSetOrderByUsage(result, cleanIdentifier(expression.getText()));
             } else {
                 addColumnUsages(ColumnUsageType.ORDER_BY, sourceColumns(expression));
             }
@@ -1864,12 +1862,35 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
         return null;
     }
 
-    private static int sortPosition(String sortKey) {
-        try {
-            return Integer.parseInt(sortKey);
-        } catch (NumberFormatException ignored) {
-            return 0;
+    private static int projectionPosition(ParseTree expression) {
+        ParseTree node = expression;
+        while (node != null) {
+            if (node instanceof MySqlParser.NumberLiteralContext) {
+                String number = node.getText();
+                if (!number.matches("[0-9]+")) {
+                    return -1;
+                }
+                try {
+                    return Integer.parseInt(number);
+                } catch (NumberFormatException ignored) {
+                    return 0;
+                }
+            }
+            if (node instanceof MySqlParser.ParenthesizedExpressionContext) {
+                node = ((MySqlParser.ParenthesizedExpressionContext) node).expression();
+            } else if (node instanceof MySqlParser.UnaryExpressionContext) {
+                MySqlParser.UnaryExpressionContext unary = (MySqlParser.UnaryExpressionContext) node;
+                if (unary.operator.getType() != MySqlParser.PLUS) {
+                    return -1;
+                }
+                node = unary.valueExpression();
+            } else if (node.getChildCount() == 1) {
+                node = node.getChild(0);
+            } else {
+                return -1;
+            }
         }
+        return -1;
     }
 
     private void addSelectOrdinalUsage(ColumnUsageType type, MySqlParser.SelectClauseContext select, int position) {

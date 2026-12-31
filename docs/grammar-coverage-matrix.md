@@ -157,6 +157,8 @@ CACHE TABLE for an existing relation reports the affected table. CACHE TABLE AS 
 
 ### MySQL
 
+[MySQL select-list positions](https://dev.mysql.com/doc/refman/8.0/en/select.html) accept a positive integer in parentheses or with unary plus in query ordering and grouping. Arithmetic expressions and unary minus remain expressions. Native MySQL 8.0.28 verified the ordering behavior, parenthesized grouping, and set ordering on synthetic data; OceanBase MySQL mode uses the same LineSQL parser.
+
 | Domain | Grammar status | Table lineage | Column lineage | Column usage | Priority |
 | --- | --- | --- | --- | --- | --- |
 | Statement dispatch | COVERED | COVERED | PARTIAL | PARTIAL | P0 |

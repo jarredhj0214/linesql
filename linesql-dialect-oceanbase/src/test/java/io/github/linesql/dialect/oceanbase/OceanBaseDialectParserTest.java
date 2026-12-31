@@ -166,6 +166,19 @@ public class OceanBaseDialectParserTest {
     }
 
     @Test
+    public void resolvesWrappedPositionsInMySqlCompatibilityMode() {
+        ParseOptions options = ParseOptions.builder()
+                .dialectOption(OceanBaseDialectParser.COMPATIBILITY_MODE_OPTION, "mysql")
+                .build();
+        LineageResult result = parser.parse("SELECT o.id, o.amount FROM app.orders o ORDER BY +(2)",
+                options, new ParseContext());
+        assertEquals(SqlDialect.OCEANBASE, result.getDialect());
+        assertEquals(Arrays.asList("ORDER_BY:app.orders.amount"),
+                result.getColumnUsages().stream().map(OceanBaseDialectParserTest::columnUsageName)
+                        .collect(Collectors.toList()));
+    }
+
+    @Test
     public void acceptsExplicitCompatibilityModeOption() {
         ParseOptions oracleOptions = ParseOptions.builder()
                 .dialectOption(OceanBaseDialectParser.COMPATIBILITY_MODE_OPTION, "oracle")
