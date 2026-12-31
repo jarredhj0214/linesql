@@ -290,6 +290,35 @@ public class SparkDialectParserTest {
     }
 
     @Test
+    public void bindsOrderingPositionsThroughOrderedWildcards() {
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("demo.orders", new LinkedHashSet<>(Arrays.asList("id", "amount")));
+        SparkDialectParser parser = new SparkDialectParser();
+        List<String> queries = Arrays.asList(
+                "SELECT o.* FROM demo.orders o ORDER BY 2",
+                "SELECT *, id FROM demo.orders SORT BY 2",
+                "SELECT o.*, o.amount FROM demo.orders o ORDER BY 3");
+        for (String query : queries) {
+            LineageResult result = parser.parse(query, ParseOptions.defaults(), context);
+            assertEquals(query, Collections.singleton("amount"), result.getColumnUsages().stream()
+                    .filter(usage -> usage.getType() == ColumnUsageType.ORDER_BY)
+                    .map(usage -> usage.getColumn().getName()).collect(Collectors.toSet()));
+        }
+    }
+
+    @Test
+    public void stopsOrderingOffsetsAtTheFirstUnknownWildcard() {
+        SparkDialectParser parser = new SparkDialectParser();
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("demo.orders", new HashSet<>(Arrays.asList("id", "amount")));
+        LineageResult result = parser.parse("SELECT o.id, o.*, o.amount FROM demo.orders o ORDER BY 1, 3",
+                ParseOptions.defaults(), context);
+        assertEquals(Collections.singleton("id"), result.getColumnUsages().stream()
+                .filter(usage -> usage.getType() == ColumnUsageType.ORDER_BY)
+                .map(usage -> usage.getColumn().getName()).collect(Collectors.toSet()));
+    }
+
+    @Test
     public void keepsUnknownOrderingPositionsUnbound() {
         for (String sql : Arrays.asList("SELECT o.*, o.amount FROM demo.orders o ORDER BY 2",
                 "SELECT posexplode(o.items), o.amount FROM demo.orders o ORDER BY 2",

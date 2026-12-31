@@ -2480,13 +2480,45 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             if (position < knownSetPrefix(columns) && !hasSetGeneratorOutputs(outputQueryTerm(query))) {
                 LineageModelUtils.addColumnUsages(result, ColumnUsageType.ORDER_BY, columns.get(position).getSources());
             }
-        } else if (query != null && hasKnownOutputNames() && position < projections.size()) {
+        } else if (query != null && skippedProjectionCount == 0) {
             SqlBaseParser.RegularQuerySpecificationContext specification = topLevelQuerySpecification(query);
-            Projection projection = projections.get(position);
-            if (specification != null && projection.ordinal == position && hasFixedOrderByPositions(specification)) {
-                LineageModelUtils.addColumnUsages(result, ColumnUsageType.ORDER_BY, clauseProjectionRefs(projection));
+            if (specification != null && hasFixedOrderByPositions(specification)) {
+                LineageModelUtils.addColumnUsages(result, ColumnUsageType.ORDER_BY, orderingPositionRefs(position));
             }
         }
+    }
+
+    private List<ColumnRef> orderingPositionRefs(int position) {
+        for (int index = 0; index < projections.size(); index++) {
+            Projection projection = projections.get(index);
+            if (projection.ordinal != index) {
+                break;
+            }
+            if (!projection.star) {
+                if (position-- == 0) {
+                    return clauseProjectionRefs(projection);
+                }
+                continue;
+            }
+            if (suppressStarColumnLineage || !lateralViewOutputs.isEmpty() || !unknownLateralViewAliases.isEmpty()
+                    || visibleRelations.size() != 1 || visibleRelations.get(0).table == null) {
+                break;
+            }
+            List<StarSource> sources = starSources(projection.starQualifier);
+            if (sources.size() != 1 || sources.get(0).table == null) {
+                break;
+            }
+            List<String> columns = orderedSchemaStarColumns(sources.get(0).table, projection);
+            if (columns == null) {
+                // An unknown width makes any projected position after this star unknown.
+                break;
+            }
+            if (position < columns.size()) {
+                return singletonColumnRef(sources.get(0).table, columns.get(position));
+            }
+            position -= columns.size();
+        }
+        return Collections.emptyList();
     }
 
     private boolean hasFixedOrderByPositions(SqlBaseParser.RegularQuerySpecificationContext query) {
@@ -4387,16 +4419,11 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             if (table == null && projection.starQualifier != null && source.columns != null) {
                 table = tableBehindDerivedWildcard(source.columns);
             }
-            Set<String> schema = table == null || context == null ? null
-                    : context.getTableColumns().get(relationKey(table));
-            // Membership alone does not establish the engine's column order.
-            if (schema instanceof LinkedHashSet && !schema.isEmpty() && !projection.hasNestedStarExclusion
-                    && schema.stream().noneMatch(column -> column == null || column.isEmpty() || "*".equals(column))) {
-                for (String column : schema) {
-                    if (!projection.excludedStarColumns.contains(column.toLowerCase(Locale.ROOT))) {
-                        lineages.add(columnLineage(targetTable, column,
-                                ColumnSources.complete(singletonColumnRef(table, column)), projection.expression));
-                    }
+            List<String> columns = orderedSchemaStarColumns(table, projection);
+            if (columns != null) {
+                for (String column : columns) {
+                    lineages.add(columnLineage(targetTable, column,
+                            ColumnSources.complete(singletonColumnRef(table, column)), projection.expression));
                 }
                 return lineages;
             }
@@ -4420,6 +4447,23 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             }
         }
         return lineages;
+    }
+
+    private List<String> orderedSchemaStarColumns(TableRef table, Projection projection) {
+        Set<String> schema = table == null || context == null ? null
+                : context.getTableColumns().get(relationKey(table));
+        // Membership alone does not establish the engine's column order.
+        if (!(schema instanceof LinkedHashSet) || schema.isEmpty() || projection.hasNestedStarExclusion
+                || schema.stream().anyMatch(column -> column == null || column.isEmpty() || "*".equals(column))) {
+            return null;
+        }
+        List<String> columns = new ArrayList<>();
+        for (String column : schema) {
+            if (!projection.excludedStarColumns.contains(column.toLowerCase(Locale.ROOT))) {
+                columns.add(column);
+            }
+        }
+        return columns;
     }
 
     private TableRef tableBehindDerivedWildcard(Map<String, List<ColumnRef>> columns) {
