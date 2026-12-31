@@ -1286,14 +1286,14 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
 
     @Override
     public Void visitWhereClause(HiveParser.WhereClauseContext ctx) {
-        addColumnUsages(ColumnUsageType.WHERE, sourceColumns(ctx.expression()));
+        addColumnUsages(ColumnUsageType.WHERE, sourceColumns(ctx.expression()), false);
         return visitChildren(ctx);
     }
 
     @Override
     public Void visitJoinCriteria(HiveParser.JoinCriteriaContext ctx) {
         if (ctx.expression() != null) {
-            addColumnUsages(ColumnUsageType.JOIN_ON, sourceColumns(ctx.expression()));
+            addColumnUsages(ColumnUsageType.JOIN_ON, sourceColumns(ctx.expression()), false);
         } else {
             addUsingColumnUsages(ctx.identifierList());
         }
@@ -1679,13 +1679,14 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
     }
 
     private void addColumnUsages(ColumnUsageType type, List<SourceColumn> sourceColumns) {
-        LineageModelUtils.addColumnUsages(result, type, columnUsageRefs(sourceColumns));
+        addColumnUsages(type, sourceColumns, true);
     }
 
-    private List<ColumnRef> columnUsageRefs(List<SourceColumn> sourceColumns) {
+    private void addColumnUsages(ColumnUsageType type, List<SourceColumn> sourceColumns,
+                                 boolean allowProjectionAliases) {
         List<ColumnRef> refs = new ArrayList<>();
         for (SourceColumn sourceColumn : sourceColumns) {
-            List<ColumnRef> projectionRefs = projectionAliasColumnRefs(sourceColumn);
+            List<ColumnRef> projectionRefs = allowProjectionAliases ? projectionAliasColumnRefs(sourceColumn) : null;
             if (projectionRefs != null) {
                 refs.addAll(projectionRefs);
                 continue;
@@ -1697,7 +1698,7 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
                 refs.addAll(resolved);
             }
         }
-        return refs;
+        LineageModelUtils.addColumnUsages(result, type, refs);
     }
 
     private List<ColumnRef> projectionAliasColumnRefs(SourceColumn sourceColumn) {
@@ -1718,7 +1719,7 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
 
     private void collectJoinColumnUsages(HiveParser.JoinCriteriaContext ctx, int relationStart) {
         if (ctx.expression() != null) {
-            addColumnUsages(ColumnUsageType.JOIN_ON, sourceColumns(ctx.expression()));
+            addColumnUsages(ColumnUsageType.JOIN_ON, sourceColumns(ctx.expression()), false);
         } else {
             addUsingColumnUsages(ctx.identifierList(), relationStart);
         }

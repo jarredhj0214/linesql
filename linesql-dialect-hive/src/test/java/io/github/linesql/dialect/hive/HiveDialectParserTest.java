@@ -20,6 +20,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -29,6 +30,25 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 public class HiveDialectParserTest {
+
+    @Test
+    public void resolvesHiveFiltersAndJoinPredicatesFromInputColumns() {
+        LineageResult filter = LineSql.parse("SELECT amount AS status FROM app.orders "
+                + "WHERE status > 0 ORDER BY status", SqlDialect.HIVE);
+        assertEquals(Arrays.asList("WHERE:app.orders.status", "ORDER_BY:app.orders.amount"),
+                filter.getColumnUsages().stream().map(HiveDialectParserTest::columnUsageName)
+                        .collect(Collectors.toList()));
+
+        ParseContext schemas = new ParseContext();
+        schemas.getTableColumns().put("app.orders", new LinkedHashSet<>(Arrays.asList("id", "amount", "status")));
+        schemas.getTableColumns().put("app.tags", new LinkedHashSet<>(Collections.singletonList("order_id")));
+        LineageResult join = LineSql.parse("SELECT o.amount AS status FROM app.orders o "
+                + "JOIN app.tags t ON o.id = t.order_id AND status > 0 ORDER BY status", SqlDialect.HIVE, schemas);
+        assertEquals(Arrays.asList("JOIN_ON:app.orders.id", "JOIN_ON:app.tags.order_id",
+                        "JOIN_ON:app.orders.status", "ORDER_BY:app.orders.amount"),
+                join.getColumnUsages().stream().map(HiveDialectParserTest::columnUsageName)
+                        .collect(Collectors.toList()));
+    }
 
     @Test
     public void resolvesHiveDerivedWildcardFromItsVisiblePhysicalSource() {
