@@ -1337,6 +1337,53 @@ public class SparkDialectParserTest {
     }
 
     @Test
+    public void bindsImplicitInsertColumnsInVerifiedTargetOrder() {
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("mart.sales", new LinkedHashSet<>(Arrays.asList("event_id", "net_amount", "batch")));
+        LineageResult result = LineSql.parse("INSERT INTO mart.sales SELECT o.id AS input_id, o.amount + 1, 'daily' AS label "
+                + "FROM app.orders o", SqlDialect.SPARK, context);
+
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertEquals(Arrays.asList("mart.sales.event_id", "mart.sales.net_amount", "mart.sales.batch"),
+                result.getColumnLineage().stream().map(column -> columnName(column.getTarget())).collect(Collectors.toList()));
+        assertEquals("app.orders.id", columnName(result.getColumnLineage().get(0).getSources().get(0)));
+        assertEquals("app.orders.amount", columnName(result.getColumnLineage().get(1).getSources().get(0)));
+        assertEquals(ColumnSourceStatus.SOURCE_FREE, result.getColumnLineage().get(2).getSourceStatus());
+    }
+
+    @Test
+    public void preservesTheProjectionWhenImplicitInsertWidthDisagreesWithTheTargetSchema() {
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("mart.sales", new LinkedHashSet<>(Arrays.asList("event_id", "net_amount")));
+        LineageResult result = LineSql.parse("INSERT INTO mart.sales SELECT id AS original_id FROM app.orders",
+                SqlDialect.SPARK, context);
+
+        assertEquals("mart.sales.original_id", columnName(result.getColumnLineage().get(0).getTarget()));
+        assertEquals("app.orders.id", columnName(result.getColumnLineage().get(0).getSources().get(0)));
+        assertTrue(result.getDiagnostics().stream().anyMatch(d -> "COLUMN_LINEAGE_INSERT_TARGET_WIDTH_MISMATCH".equals(d.getCode())));
+    }
+
+    @Test
+    public void doesNotOverrideNamedInsertColumnsOrInferOrderFromAnUnorderedSchema() {
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("mart.sales", new LinkedHashSet<>(Arrays.asList("event_id", "net_amount")));
+        LineageResult explicit = LineSql.parse("INSERT INTO mart.sales (net_amount) SELECT amount FROM app.orders",
+                SqlDialect.SPARK, context);
+        assertTrue(explicit.getDiagnostics().isEmpty());
+        assertEquals("mart.sales.net_amount", columnName(explicit.getColumnLineage().get(0).getTarget()));
+
+        LineageResult byName = LineSql.parse("INSERT INTO mart.sales BY NAME SELECT amount AS net_amount, id AS event_id "
+                + "FROM app.orders", SqlDialect.SPARK, context);
+        assertTrue(byName.getDiagnostics().isEmpty());
+        assertEquals("mart.sales.net_amount", columnName(byName.getColumnLineage().get(0).getTarget()));
+
+        context.getTableColumns().put("mart.sales", new HashSet<>(Arrays.asList("event_id", "net_amount")));
+        LineageResult unordered = LineSql.parse("INSERT INTO mart.sales SELECT id AS original_id, amount FROM app.orders",
+                SqlDialect.SPARK, context);
+        assertEquals("mart.sales.original_id", columnName(unordered.getColumnLineage().get(0).getTarget()));
+    }
+
+    @Test
     public void alignsSparkSetWildcardsUsingOrderedSchemas() {
         ParseContext context = new ParseContext();
         context.getTableColumns().put("app.sales", new LinkedHashSet<>(Arrays.asList("order_id", "amount")));

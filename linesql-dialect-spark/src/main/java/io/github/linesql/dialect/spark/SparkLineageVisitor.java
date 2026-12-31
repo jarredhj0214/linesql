@@ -218,14 +218,22 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     @Override
     public Void visitInsertOverwriteTable(SqlBaseParser.InsertOverwriteTableContext ctx) {
         addOutput(ctx.identifierReference());
-        addInsertTargetColumns(ctx.identifierList());
+        if (ctx.identifierList() != null) {
+            addInsertTargetColumns(ctx.identifierList());
+        } else if (ctx.BY() == null && ctx.partitionSpec() == null && ctx.EVOLUTION() == null) {
+            bindImplicitInsertTargetColumns();
+        }
         return null;
     }
 
     @Override
     public Void visitInsertIntoTable(SqlBaseParser.InsertIntoTableContext ctx) {
         addOutput(ctx.identifierReference());
-        addInsertTargetColumns(ctx.identifierList());
+        if (ctx.identifierList() != null) {
+            addInsertTargetColumns(ctx.identifierList());
+        } else if (ctx.BY() == null && ctx.partitionSpec() == null && ctx.EVOLUTION() == null) {
+            bindImplicitInsertTargetColumns();
+        }
         return null;
     }
 
@@ -3956,6 +3964,32 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             }
         }
         return false;
+    }
+
+    private void bindImplicitInsertTargetColumns() {
+        if (context == null || positionalInsertSelect == null || outputTables.size() != 1) {
+            return;
+        }
+        TableRef target = outputTables.iterator().next();
+        Set<String> columns = context.getTableColumns().get(relationKey(target));
+        // An unordered set can establish membership, but cannot establish target positions.
+        if (!(columns instanceof LinkedHashSet) || columns.isEmpty()) {
+            return;
+        }
+        Set<String> names = new LinkedHashSet<>();
+        for (String name : columns) {
+            if (name == null || name.isEmpty() || "*".equals(name) || !names.add(name.toLowerCase(Locale.ROOT))) {
+                return;
+            }
+        }
+        int projectedCount = positionalInsertSelect.namedExpressionSeq().namedExpression().size();
+        if (projectedCount != columns.size()) {
+            result.getDiagnostics().add(Diagnostic.warning("COLUMN_LINEAGE_INSERT_TARGET_WIDTH_MISMATCH",
+                    "Spark INSERT projects " + projectedCount + " columns for a target schema of "
+                            + columns.size() + " columns."));
+            return;
+        }
+        insertTargetColumns.addAll(columns);
     }
 
     private void addInsertTargetColumns(SqlBaseParser.IdentifierListContext ctx) {
