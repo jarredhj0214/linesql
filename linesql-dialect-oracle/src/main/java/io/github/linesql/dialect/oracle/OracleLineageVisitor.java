@@ -2135,6 +2135,15 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
     private void addColumnUsages(ColumnUsageType type, List<SourceColumn> sourceColumns,
                                  boolean allowProjectionAliases) {
         List<ColumnRef> refs = columnUsageRefs(sourceColumns, allowProjectionAliases);
+        if (refs == null && (type == ColumnUsageType.WHERE || type == ColumnUsageType.JOIN_ON)) {
+            refs = new ArrayList<>();
+            for (SourceColumn source : sourceColumns) {
+                List<ColumnRef> known = columnUsageRefs(Collections.singletonList(source), allowProjectionAliases);
+                if (known != null) {
+                    refs.addAll(known);
+                }
+            }
+        }
         if (refs != null) {
             LineageModelUtils.addColumnUsages(result, type, refs);
         }

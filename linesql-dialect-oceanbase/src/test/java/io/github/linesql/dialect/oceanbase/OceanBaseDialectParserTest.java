@@ -151,6 +151,21 @@ public class OceanBaseDialectParserTest {
     }
 
     @Test
+    public void keepsResolvedPredicateUsagesInOracleModeWithUnknownColumns() {
+        ParseOptions options = ParseOptions.builder()
+                .dialectOption(OceanBaseDialectParser.COMPATIBILITY_MODE_OPTION, "oracle")
+                .build();
+        LineageResult result = parser.parse("SELECT o.id FROM app.orders o JOIN app.tags t"
+                + " ON o.id = t.order_id AND active = 1 WHERE o.amount > 0 AND category IS NOT NULL",
+                options, new ParseContext());
+
+        assertEquals(SqlDialect.OCEANBASE, result.getDialect());
+        assertEquals(Arrays.asList("JOIN_ON:app.orders.id", "JOIN_ON:app.tags.order_id", "WHERE:app.orders.amount"),
+                result.getColumnUsages().stream().map(OceanBaseDialectParserTest::columnUsageName)
+                        .collect(Collectors.toList()));
+    }
+
+    @Test
     public void acceptsExplicitCompatibilityModeOption() {
         ParseOptions oracleOptions = ParseOptions.builder()
                 .dialectOption(OceanBaseDialectParser.COMPATIBILITY_MODE_OPTION, "oracle")
