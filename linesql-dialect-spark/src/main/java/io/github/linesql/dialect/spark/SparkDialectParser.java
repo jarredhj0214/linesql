@@ -145,7 +145,9 @@ public class SparkDialectParser implements SplitDialectParser {
         visitor.visit(statement);
         visitor.finalizeResult();
         visitor.addColumnLineageDiagnostics();
-        if (visitor.shouldWarnMissingColumnLineage() && result.getColumnLineage().isEmpty()) {
+        if (visitor.shouldWarnMissingColumnLineage()
+                && result.getColumnLineage().isEmpty()
+                && result.getUnresolvedColumns().isEmpty()) {
             result.getDiagnostics().add(Diagnostic.warning(
                     "COLUMN_LINEAGE_NOT_IMPLEMENTED",
                     "Spark column lineage was not produced for this projection-capable statement shape."));

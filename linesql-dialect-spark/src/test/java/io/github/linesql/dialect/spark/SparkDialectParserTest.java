@@ -1020,8 +1020,25 @@ public class SparkDialectParserTest {
 
         LineageResult unresolved = LineSql.parse("CACHE TABLE cached AS SELECT unknown_alias.id "
                 + "FROM sales.orders AS o JOIN sales.accounts AS a ON o.id = a.id", SqlDialect.SPARK);
+        assertEquals(1, unresolved.getUnresolvedColumns().size());
         assertTrue(unresolved.getDiagnostics().stream()
+                .anyMatch(diagnostic -> "COLUMN_LINEAGE_PARTIAL".equals(diagnostic.getCode())));
+        assertFalse(unresolved.getDiagnostics().stream()
                 .anyMatch(diagnostic -> "COLUMN_LINEAGE_NOT_IMPLEMENTED".equals(diagnostic.getCode())));
+    }
+
+    @Test
+    public void distinguishesUnresolvableSparkProjectionsFromUnsupportedShapes() {
+        LineageResult unresolved = LineSql.parse("SELECT shared FROM sales.orders o "
+                + "JOIN sales.accounts a ON o.account_id = a.id", SqlDialect.SPARK);
+        assertEquals(1, unresolved.getUnresolvedColumns().size());
+        assertEquals(ColumnSourceStatus.UNRESOLVED, unresolved.getUnresolvedColumns().get(0).getSourceStatus());
+        assertEquals(Collections.singletonList("COLUMN_LINEAGE_PARTIAL"), unresolved.getDiagnostics().stream()
+                .map(diagnostic -> diagnostic.getCode()).collect(Collectors.toList()));
+
+        LineageResult unsupported = LineSql.parse("TABLE sales.orders", SqlDialect.SPARK);
+        assertEquals(Collections.singletonList("COLUMN_LINEAGE_NOT_IMPLEMENTED"), unsupported.getDiagnostics().stream()
+                .map(diagnostic -> diagnostic.getCode()).collect(Collectors.toList()));
     }
 
     @Test
