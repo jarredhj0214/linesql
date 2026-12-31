@@ -879,6 +879,16 @@ public class LineSqlAutoDetectionIntegrationTest {
     }
 
     @Test
+    public void detectsStarRocksGroupingAliasSettingsInAutoMode() {
+        assertDialect(SqlDialect.STARROCKS, "SET enable_groupby_use_output_alias = true");
+        assertDialect(SqlDialect.STARROCKS, "SET @@session.enable_groupby_use_output_alias = true");
+        assertDialect(SqlDialect.STARROCKS,
+                "SELECT /*+ SET_VAR(enable_groupby_use_output_alias=true) */ amount AS status "
+                        + "FROM sales.orders GROUP BY status");
+        assertDialect(SqlDialect.SPARK, "SELECT 'SET enable_groupby_use_output_alias = true' AS note");
+    }
+
+    @Test
     public void inheritsNativeRecursiveCteSettingsAcrossScripts() {
         String recursive = "WITH RECURSIVE walk(n) AS"
                 + " (SELECT 1 UNION ALL SELECT n + 1 FROM walk WHERE n < 3) SELECT n FROM walk";
