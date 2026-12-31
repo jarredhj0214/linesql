@@ -61,6 +61,25 @@ public class SqlReferenceRecoveryIntegrationTest {
     }
 
     @Test
+    public void preservesOrderedUnionWildcardLineageInMysqlAndOceanBase() {
+        String query = "WITH combined AS (SELECT a.* FROM (SELECT event_id FROM app.live) a "
+                + "UNION ALL SELECT b.* FROM (SELECT old_id FROM app.archived) b) SELECT c.event_id FROM combined c";
+        for (SqlDialect dialect : Arrays.asList(SqlDialect.MYSQL, SqlDialect.OCEANBASE)) {
+            LineageResult result = LineSql.parse(query, dialect);
+            assertTrue(dialect.name(), result.getDiagnostics().stream()
+                    .noneMatch(d -> d.getSeverity() == DiagnosticSeverity.ERROR || d.getCode().startsWith("COLUMN_LINEAGE_")));
+            assertEquals(1, result.getColumnLineage().size());
+            ColumnLineage lineage = result.getColumnLineage().get(0);
+            assertEquals(ColumnSourceStatus.RESOLVED, lineage.getSourceStatus());
+            List<ColumnRef> sources = lineage.getSources();
+            assertEquals(Arrays.asList("event_id", "old_id"),
+                    sources.stream().map(ColumnRef::getName).collect(Collectors.toList()));
+            assertEquals(Arrays.asList("live", "archived"),
+                    sources.stream().map(s -> s.getTable().getName()).collect(Collectors.toList()));
+        }
+    }
+
+    @Test
     public void bindsMysqlCompatibleWildcardAliasesOnlyWhenTheirPositionsAreKnown() {
         String[] queries = {
             "WITH stage(order_id, total) AS (SELECT * FROM app.orders) SELECT total FROM stage",
