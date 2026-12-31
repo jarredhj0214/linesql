@@ -2195,10 +2195,64 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
 
     @Override
     public Void visitHavingClause(SqlBaseParser.HavingClauseContext ctx) {
-        addColumnUsages(ColumnUsageType.HAVING, sourceColumnsExcludingSubqueries(ctx.booleanExpression()));
+        addColumnUsages(ColumnUsageType.HAVING, havingSources(ctx));
         addColumnUsages(ColumnUsageType.HAVING, queryProjectionSourceColumns(ctx.booleanExpression()));
         collectSubqueryInputs(ctx.booleanExpression());
         return null;
+    }
+
+    private List<SourceColumn> havingSources(SqlBaseParser.HavingClauseContext ctx) {
+        List<SourceColumn> sources = sourceColumnsExcludingSubqueries(ctx.booleanExpression());
+        if (!hasKnownOutputNames() || !(ctx.getParent() instanceof SqlBaseParser.RegularQuerySpecificationContext)) {
+            return sources;
+        }
+        List<SqlBaseParser.FunctionCallContext> functions = new ArrayList<>();
+        collectFunctionCalls(ctx.booleanExpression(), functions);
+        if (!functions.isEmpty()) {
+            return sources;
+        }
+        SqlBaseParser.RegularQuerySpecificationContext query =
+                (SqlBaseParser.RegularQuerySpecificationContext) ctx.getParent();
+        Set<String> groupedNames = groupingInputNames(query.aggregationClause());
+        if (groupedNames == null) {
+            return sources;
+        }
+        List<SourceColumn> resolved = new ArrayList<>();
+        for (SourceColumn source : sources) {
+            // Spark gives grouped inputs priority before falling back to an output alias in HAVING.
+            List<ColumnRef> refs = groupedNames.contains(source.name.toLowerCase(Locale.ROOT))
+                    ? null : outputAliasColumnRefs(source);
+            addResolvedClauseSources(resolved, source, refs);
+        }
+        return resolved;
+    }
+
+    private Set<String> groupingInputNames(SqlBaseParser.AggregationClauseContext grouping) {
+        if (grouping == null) {
+            return Collections.emptySet();
+        }
+        if (grouping.kind != null || grouping.groupingExpressions.stream()
+                .anyMatch(item -> isGroupingOrdinal(item.expression()))
+                || grouping.groupingExpressionsWithGroupingAnalytics.stream()
+                .anyMatch(item -> item.groupingAnalytics() != null || isGroupingOrdinal(item.expression()))) {
+            return null;
+        }
+        Set<String> names = new LinkedHashSet<>();
+        for (SourceColumn source : sourceColumns(grouping)) {
+            names.add(unqualifiedColumnName(source.name).toLowerCase(Locale.ROOT));
+            Projection alias = source.qualifier == null && source.path.size() == 1
+                    ? uniqueOutputProjection(source.name) : null;
+            if (alias != null) {
+                for (SourceColumn ref : alias.sourceColumns) {
+                    names.add(unqualifiedColumnName(ref.name).toLowerCase(Locale.ROOT));
+                }
+            }
+        }
+        return names;
+    }
+
+    private static boolean isGroupingOrdinal(SqlBaseParser.ExpressionContext expression) {
+        return expression != null && expression.getText().matches("[0-9]+");
     }
 
     @Override
@@ -4535,38 +4589,53 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         return new ArrayList<>();
     }
 
+    private boolean hasKnownOutputNames() {
+        return queryDepth <= 1 && skippedProjectionCount == 0
+                && projections.stream().noneMatch(projection -> projection.star);
+    }
+
     private List<SourceColumn> orderBySources(ParseTree expression) {
         List<SourceColumn> sources = sourceColumns(expression);
-        boolean knownOutputNames = queryDepth <= 1 && skippedProjectionCount == 0
-                && projections.stream().noneMatch(projection -> projection.star);
+        boolean knownOutputNames = hasKnownOutputNames();
         if (!knownOutputNames && usingJoinKeys.isEmpty()) {
             return sources;
         }
         List<SourceColumn> resolved = new ArrayList<>();
         for (SourceColumn source : sources) {
-            Projection projection = knownOutputNames && source.qualifier == null && source.path.size() == 1
-                    && source.resolvedRef == null ? uniqueOrderByProjection(source.name) : null;
-            List<ColumnRef> refs = null;
-            if (projection != null) {
-                refs = columnRefs(projection);
-                if (refs == null) {
-                    refs = strictPartialColumnRefs(projection.sourceColumns);
-                }
-            } else if (source.qualifier == null && usingJoinKeys.containsKey(source.name.toLowerCase(Locale.ROOT))) {
+            List<ColumnRef> refs = knownOutputNames ? outputAliasColumnRefs(source) : null;
+            if (refs == null && source.qualifier == null
+                    && usingJoinKeys.containsKey(source.name.toLowerCase(Locale.ROOT))) {
                 refs = columnRefsFromProjection(source);
             }
-            if (refs == null) {
-                resolved.add(source);
-            } else {
-                for (ColumnRef ref : refs) {
-                    resolved.add(SourceColumn.resolved(ref));
-                }
-            }
+            addResolvedClauseSources(resolved, source, refs);
         }
         return resolved;
     }
 
-    private Projection uniqueOrderByProjection(String name) {
+    private List<ColumnRef> outputAliasColumnRefs(SourceColumn source) {
+        if (source.qualifier != null || source.path.size() != 1 || source.resolvedRef != null) {
+            return null;
+        }
+        Projection projection = uniqueOutputProjection(source.name);
+        if (projection == null) {
+            return null;
+        }
+        List<ColumnRef> refs = columnRefs(projection);
+        return refs == null ? strictPartialColumnRefs(projection.sourceColumns) : refs;
+    }
+
+    private static void addResolvedClauseSources(List<SourceColumn> resolved, SourceColumn source,
+                                                 List<ColumnRef> refs) {
+        if (refs == null) {
+            resolved.add(source);
+        } else {
+            for (ColumnRef ref : refs) {
+                resolved.add(SourceColumn.resolved(ref));
+            }
+        }
+    }
+
+    private Projection uniqueOutputProjection(String name) {
         Projection match = null;
         for (Projection projection : projections) {
             if (projection.targetColumn.equalsIgnoreCase(name)) {
