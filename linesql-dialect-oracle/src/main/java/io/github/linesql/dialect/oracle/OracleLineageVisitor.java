@@ -2374,7 +2374,7 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
             if (derivedRefs == null && sourceColumn.qualifier == null && sourceColumn.catalogName != null
                     && currentDmlTarget == null && !physicalJoin && !hasTransformedJoinInput
                     && visibleRelations.size() > 1 && visibleRelationCount == visibleRelations.size()) {
-                derivedRefs = knownMixedInputColumnRefs(sourceColumn);
+                derivedRefs = knownJoinedColumnRefs(sourceColumn);
             }
             if (derivedRefs != null) {
                 incomplete |= ColumnSources.isIncomplete(derivedRefs);
@@ -2403,15 +2403,12 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
         return incomplete ? ColumnSources.incomplete(refs) : refs;
     }
 
-    private List<ColumnRef> knownMixedInputColumnRefs(SourceColumn sourceColumn) {
-        if (context == null || visibleRelations.stream().noneMatch(relation -> relation.table != null)) {
-            return null;
-        }
+    private List<ColumnRef> knownJoinedColumnRefs(SourceColumn sourceColumn) {
         List<ColumnRef> found = null;
         for (VisibleRelation relation : visibleRelations) {
             List<ColumnRef> refs = null;
             if (relation.table != null) {
-                Set<String> schema = context.getTableColumns().get(catalogTableKey(relation.table));
+                Set<String> schema = context == null ? null : context.getTableColumns().get(catalogTableKey(relation.table));
                 if (schema == null || schema.isEmpty()) {
                     return null;
                 }

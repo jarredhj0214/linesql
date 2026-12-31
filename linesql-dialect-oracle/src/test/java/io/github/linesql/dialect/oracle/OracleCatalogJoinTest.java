@@ -146,6 +146,31 @@ public class OracleCatalogJoinTest {
         assertColumn(parse(sql, context), "quoted_value", ColumnSourceStatus.UNRESOLVED);
     }
 
+    @Test
+    public void resolvesUniqueColumnsAcrossDerivedOnlyJoinWithOracleNames() {
+        String ctes = "WITH q AS (SELECT p.amount AS cost FROM app.payments p), "
+                + "lookup_values AS (SELECT 7 AS \"Cost\" FROM dual) ";
+        String select = "SELECT cost AS bare_value, \"Cost\" AS quoted_value FROM q CROSS JOIN lookup_values";
+        LineageResult result = parse(ctes + select, new ParseContext());
+        assertColumn(result, "bare_value", ColumnSourceStatus.RESOLVED, "payments.amount");
+        assertColumn(result, "quoted_value", ColumnSourceStatus.SOURCE_FREE);
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+
+        LineageResult insert = parse("INSERT INTO app.summary (amount, marker) " + ctes + select, new ParseContext());
+        ColumnLineage amount = assertColumn(insert, "amount", ColumnSourceStatus.RESOLVED, "payments.amount");
+        assertEquals(new TableRef(null, "app", "summary"), amount.getTarget().getTable());
+        assertColumn(insert, "marker", ColumnSourceStatus.SOURCE_FREE);
+    }
+
+    @Test
+    public void keepsAmbiguousOrUnknownDerivedOnlyJoinColumnsUnresolved() {
+        String sql = "SELECT cost FROM (SELECT p.amount AS cost FROM app.payments p) q CROSS JOIN ";
+        for (String other : Arrays.asList("(SELECT 7 AS COST FROM dual) r", "(SELECT f.* FROM app.fees f) r")) {
+            LineageResult result = parse(sql + other, new ParseContext());
+            assertColumn(result, "cost", ColumnSourceStatus.UNRESOLVED);
+        }
+    }
+
     private static ParseContext schemas() {
         ParseContext context = new ParseContext();
         context.getTableColumns().put("app.orders", new HashSet<>(Arrays.asList("ID", "AMOUNT")));
