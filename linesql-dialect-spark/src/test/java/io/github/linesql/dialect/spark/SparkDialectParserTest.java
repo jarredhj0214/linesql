@@ -126,6 +126,39 @@ public class SparkDialectParserTest {
     }
 
     @Test
+    public void resolvesSparkGroupingAliasesWhenKnownInputsLackTheName() {
+        ParseContext schemas = new ParseContext();
+        schemas.getTableColumns().put("demo.orders", new LinkedHashSet<>(Arrays.asList("category", "amount")));
+        String sql = "SELECT o.category AS segment, SUM(o.amount) AS total FROM demo.orders o GROUP BY segment";
+        LineageResult result = LineSql.parse(sql, SqlDialect.SPARK, schemas);
+        assertEquals(Collections.singleton("category"), result.getColumnUsages().stream()
+                .filter(usage -> usage.getType() == ColumnUsageType.GROUP_BY)
+                .map(usage -> usage.getColumn().getName()).collect(Collectors.toSet()));
+
+        schemas.getTableColumns().get("demo.orders").add("segment");
+        LineageResult input = LineSql.parse(sql, SqlDialect.SPARK, schemas);
+        assertEquals(Collections.singleton("segment"), input.getColumnUsages().stream()
+                .filter(usage -> usage.getType() == ColumnUsageType.GROUP_BY)
+                .map(usage -> usage.getColumn().getName()).collect(Collectors.toSet()));
+    }
+
+    @Test
+    public void respectsSparkGroupingAliasConfigurationForKnownSchemas() {
+        ParseContext schemas = new ParseContext();
+        schemas.getTableColumns().put("demo.orders", new LinkedHashSet<>(Arrays.asList("category", "amount")));
+        String sql = "SELECT o.category AS segment FROM demo.orders o GROUP BY segment";
+        String script = "SET spark.sql.groupByAliases=false; " + sql
+                + "; RESET spark.sql.groupByAliases; " + sql;
+        List<LineageResult> results = LineSql.parseScript(script, SqlDialect.SPARK, schemas);
+        assertEquals(Arrays.asList(Collections.emptySet(), Collections.singleton("category")), results.stream()
+                .filter(result -> result.getStatementType() == StatementType.SELECT)
+                .map(result -> result.getColumnUsages().stream()
+                        .filter(usage -> usage.getType() == ColumnUsageType.GROUP_BY)
+                        .map(usage -> usage.getColumn().getName()).collect(Collectors.toSet()))
+                .collect(Collectors.toList()));
+    }
+
+    @Test
     public void tracksGroupByPositionsAsPhysicalColumnUsages() {
         String sql = "SELECT o.category, o.channel, SUM(o.amount) AS total FROM demo.orders o GROUP BY (1), 2";
         LineageResult result = LineSql.parse(sql, SqlDialect.SPARK);
