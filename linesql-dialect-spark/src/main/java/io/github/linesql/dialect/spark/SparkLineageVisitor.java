@@ -3509,7 +3509,10 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     private List<String> directProjectionBindings(SqlBaseParser.QueryContext query) {
         SqlBaseParser.RegularQuerySpecificationContext specification = topLevelQuerySpecification(query);
         if (specification == null) {
-            return Collections.emptyList();
+            SqlBaseParser.QueryTermContext term = outputQueryTerm(query);
+            return term instanceof SqlBaseParser.SetOperationContext
+                    ? repeatedUnionProjectionBindings((SqlBaseParser.SetOperationContext) term)
+                    : Collections.emptyList();
         }
         List<SqlBaseParser.NamedExpressionContext> outputs = specification.selectClause().namedExpressionSeq().namedExpression();
         if (outputs.size() != projections.size() || outputs.size() != result.getColumnLineage().size()
@@ -3527,6 +3530,88 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             }
             SourceColumn source = projection.sourceColumns.get(0);
             bindings.add(isDirectAttribute(output.expression(), source) ? output.expression().getText() : null);
+        }
+        return bindings;
+    }
+
+    private List<String> repeatedUnionProjectionBindings(SqlBaseParser.SetOperationContext root) {
+        List<ColumnLineage> columns = result.getColumnLineage();
+        Set<String> names = new LinkedHashSet<>();
+        if (columns.stream().noneMatch(column -> !names.add(column.getTarget().getName().toLowerCase(Locale.ROOT)))) {
+            return Collections.emptyList();
+        }
+
+        Deque<SqlBaseParser.QueryTermContext> terms = new ArrayDeque<>();
+        terms.push(root);
+        List<String> bindings = null;
+        Map<Integer, Integer> repeatedPositions = new LinkedHashMap<>();
+        while (!terms.isEmpty()) {
+            SqlBaseParser.QueryTermContext term = terms.pop();
+            if (term instanceof SqlBaseParser.SetOperationContext) {
+                SqlBaseParser.SetOperationContext set = (SqlBaseParser.SetOperationContext) term;
+                if (set.operator.getType() != SqlBaseParser.UNION) {
+                    return Collections.emptyList();
+                }
+                terms.push(set.right);
+                terms.push(set.left);
+                continue;
+            }
+
+            List<String> branch = unionBranchBindings(term, columns.size());
+            if (branch.isEmpty()) {
+                return Collections.emptyList();
+            }
+            if (bindings == null) {
+                bindings = new ArrayList<>(branch);
+                Map<String, Integer> firstPositions = new LinkedHashMap<>();
+                for (int i = 0; i < branch.size(); i++) {
+                    String binding = branch.get(i);
+                    if (binding == null) {
+                        continue;
+                    }
+                    Integer first = firstPositions.putIfAbsent(binding, i);
+                    if (first != null) {
+                        repeatedPositions.put(i, first);
+                    }
+                }
+            } else {
+                // A repeated label is safe only when each branch repeats one attribute in the same positions.
+                for (Map.Entry<Integer, Integer> pair : repeatedPositions.entrySet()) {
+                    int duplicate = pair.getKey();
+                    String binding = branch.get(duplicate);
+                    if (binding == null || !binding.equals(branch.get(pair.getValue()))) {
+                        bindings.set(duplicate, null);
+                    }
+                }
+            }
+            if (repeatedPositions.isEmpty()) {
+                return Collections.emptyList();
+            }
+        }
+        return bindings == null ? Collections.emptyList() : bindings;
+    }
+
+    private static List<String> unionBranchBindings(SqlBaseParser.QueryTermContext term, int width) {
+        SqlBaseParser.RegularQuerySpecificationContext query = queryTermSpecification(term);
+        if (query == null) {
+            return Collections.emptyList();
+        }
+        List<SqlBaseParser.NamedExpressionContext> outputs = query.selectClause().namedExpressionSeq().namedExpression();
+        if (outputs.size() != width) {
+            return Collections.emptyList();
+        }
+        List<String> bindings = new ArrayList<>(width);
+        for (SqlBaseParser.NamedExpressionContext output : outputs) {
+            if (output.identifierList() != null || hasGeneratorOutput(output)
+                    || STAR_EXPRESSION.matcher(output.expression().getText()).matches()) {
+                return Collections.emptyList();
+            }
+            ParseTree expression = output.expression();
+            while (!(expression instanceof SqlBaseParser.ColumnReferenceContext) && expression.getChildCount() == 1) {
+                expression = expression.getChild(0);
+            }
+            bindings.add(output.name == null && expression instanceof SqlBaseParser.ColumnReferenceContext
+                    ? expression.getText() : null);
         }
         return bindings;
     }
@@ -3806,7 +3891,10 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     }
 
     private static SqlBaseParser.RegularQuerySpecificationContext topLevelQuerySpecification(SqlBaseParser.QueryContext query) {
-        SqlBaseParser.QueryTermContext term = outputQueryTerm(query);
+        return queryTermSpecification(outputQueryTerm(query));
+    }
+
+    private static SqlBaseParser.RegularQuerySpecificationContext queryTermSpecification(SqlBaseParser.QueryTermContext term) {
         if (!(term instanceof SqlBaseParser.QueryTermDefaultContext)) {
             return null;
         }
