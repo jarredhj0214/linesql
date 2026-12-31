@@ -421,6 +421,8 @@ Oracle projection lineage distinguishes source-free expressions, unresolved colu
 
 OceanBase preserves those statuses and diagnostics through the Oracle and MySQL compatibility delegates.
 
+Oracle and OceanBase Oracle mode resolve a positive integer `ORDER BY` key through explicit select-list positions, including an expression without an alias. A wildcard of unknown width blocks positions at and beyond that item. A numeric expression in an analytic window stays source-free.
+
 | Domain | Grammar status | Table lineage | Column lineage | Column usage | Priority |
 | --- | --- | --- | --- | --- | --- |
 | Statement dispatch | PARTIAL | COVERED | PARTIAL | PARTIAL | P0 |

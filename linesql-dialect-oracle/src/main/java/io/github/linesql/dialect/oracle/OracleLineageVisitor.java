@@ -1772,8 +1772,11 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
         OracleParser.QueryTermContext term = ctx.getParent() instanceof OracleParser.QueryContext
                 ? ((OracleParser.QueryContext) ctx.getParent()).queryTerm() : null;
         for (OracleParser.SortItemContext sortItem : ctx.sortItem()) {
+            String key = sortItem.expression().getText();
             if (term instanceof OracleParser.SetOperationContext) {
-                addSetSortUsage(term, sortItem.expression().getText());
+                addSetSortUsage(term, key);
+            } else if (key.matches("[0-9]+")) {
+                addSelectSortUsage(term, sortPosition(key));
             } else {
                 addColumnUsages(ColumnUsageType.ORDER_BY, sourceColumns(sortItem.expression()));
             }
@@ -1790,15 +1793,39 @@ class OracleLineageVisitor extends OracleParserBaseVisitor<Void> {
         if (columns.isEmpty() || columns.size() != explicitOutputWidth(term)) {
             return;
         }
-        int position;
-        try {
-            position = Integer.parseInt(sortKey);
-        } catch (NumberFormatException ignored) {
-            return;
-        }
+        int position = sortPosition(sortKey);
         if (position > 0 && position <= columns.size()) {
             LineageModelUtils.addColumnUsages(result, ColumnUsageType.ORDER_BY,
                     columns.get(position - 1).getSources());
+        }
+    }
+
+    private void addSelectSortUsage(OracleParser.QueryTermContext term, int position) {
+        OracleParser.SelectClauseContext select = selectClause(term);
+        if (select == null || position <= 0) {
+            return;
+        }
+        List<OracleParser.SelectItemContext> items = select.selectItemList().selectItem();
+        if (position > items.size()) {
+            return;
+        }
+        for (int offset = 0; offset < position; offset++) {
+            if (!(items.get(offset) instanceof OracleParser.SelectExpressionContext)) {
+                // A wildcard can change every following projection position.
+                return;
+            }
+        }
+        OracleParser.ExpressionContext expression =
+                ((OracleParser.SelectExpressionContext) items.get(position - 1)).expression();
+        LineageModelUtils.addColumnUsages(result, ColumnUsageType.ORDER_BY,
+                projectionSources(sourceColumns(expression), expression));
+    }
+
+    private static int sortPosition(String key) {
+        try {
+            return Integer.parseInt(key);
+        } catch (NumberFormatException ignored) {
+            return 0;
         }
     }
 
