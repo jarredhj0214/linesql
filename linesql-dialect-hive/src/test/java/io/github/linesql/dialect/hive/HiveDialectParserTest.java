@@ -51,6 +51,52 @@ public class HiveDialectParserTest {
     }
 
     @Test
+    public void resolvesHiveOrderPositionsAcrossConstantsAndUnnamedExpressions() {
+        String select = "SELECT 0, o.amount + o.fee, o.id FROM app.orders o ";
+        LineageResult order = LineSql.parse(select + "ORDER BY 2, 1, 3", SqlDialect.HIVE);
+        assertEquals(Arrays.asList("ORDER_BY:app.orders.amount", "ORDER_BY:app.orders.fee", "ORDER_BY:app.orders.id"),
+                order.getColumnUsages().stream().map(HiveDialectParserTest::columnUsageName)
+                        .collect(Collectors.toList()));
+        LineageResult localSort = LineSql.parse(select + "SORT BY 2", SqlDialect.HIVE);
+        assertTrue(localSort.getColumnUsages().isEmpty());
+    }
+
+    @Test
+    public void respectsHiveSessionSettingsForOrderPositions() {
+        String select = "SELECT id, amount FROM app.orders ORDER BY 2";
+        String sql = select + "; SET hive.orderby.position.alias=false; " + select
+                + "; SET hive.groupby.orderby.position.alias=true; " + select;
+        List<List<String>> usageByQuery = LineSql.parseScript(sql, SqlDialect.HIVE, new ParseContext()).stream()
+                .filter(result -> result.getStatementType() == StatementType.SELECT)
+                .map(result -> result.getColumnUsages().stream().map(HiveDialectParserTest::columnUsageName)
+                        .collect(Collectors.toList())).collect(Collectors.toList());
+        assertEquals(Arrays.asList(Collections.singletonList("ORDER_BY:app.orders.amount"),
+                Collections.emptyList(), Collections.singletonList("ORDER_BY:app.orders.amount")), usageByQuery);
+    }
+
+    @Test
+    public void enablesHiveGroupPositionsOnlyWithAGroupingSetting() {
+        String select = "SELECT o.team, SUM(o.amount) FROM app.orders o GROUP BY 1";
+        String groupingSets = "SELECT COUNT(*) FROM app.orders o GROUP BY GROUPING SETS ((1))";
+        String sql = select + "; SET hive.groupby.position.alias=true; " + select + "; " + groupingSets
+                + "; SET hive.groupby.position.alias=false; SET hive.groupby.orderby.position.alias=true; " + select;
+        List<List<String>> usageByQuery = LineSql.parseScript(sql, SqlDialect.HIVE, new ParseContext()).stream()
+                .filter(result -> result.getStatementType() == StatementType.SELECT)
+                .map(result -> result.getColumnUsages().stream().map(HiveDialectParserTest::columnUsageName)
+                        .collect(Collectors.toList())).collect(Collectors.toList());
+        assertEquals(Arrays.asList(Collections.emptyList(), Collections.singletonList("GROUP_BY:app.orders.team"),
+                Collections.emptyList(), Collections.singletonList("GROUP_BY:app.orders.team")), usageByQuery);
+    }
+
+    @Test
+    public void leavesHiveWildcardOrderingPositionsUnboundEvenWithKnownColumns() {
+        ParseContext schemas = new ParseContext();
+        schemas.getTableColumns().put("app.orders", new LinkedHashSet<>(Arrays.asList("id", "amount")));
+        LineageResult result = LineSql.parse("SELECT o.id, o.* FROM app.orders o ORDER BY 1", SqlDialect.HIVE, schemas);
+        assertTrue(result.getColumnUsages().isEmpty());
+    }
+
+    @Test
     public void resolvesHiveDerivedWildcardFromItsVisiblePhysicalSource() {
         LineageResult wildcard = LineSql.parse("WITH stage AS (SELECT * FROM app.orders) "
                 + "SELECT s.amount FROM stage s", SqlDialect.HIVE);
