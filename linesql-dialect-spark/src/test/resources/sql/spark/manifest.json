@@ -2809,7 +2809,7 @@
       "expectedDiagnostics": [
         "COLUMN_LINEAGE_NOT_IMPLEMENTED"
       ],
-      "description": "PIVOT query source table lineage with column lineage degradation"
+      "description": "An unknown physical input order preserves PIVOT table lineage and the wildcard warning"
     },
     {
       "id": "pivot_column_lineage",
@@ -2827,13 +2827,13 @@
           ]
         },
         {
-          "target": "small_total",
+          "target": "small",
           "sources": [
             "ods.orders.amount"
           ]
         },
         {
-          "target": "large_total",
+          "target": "large",
           "sources": [
             "ods.orders.amount"
           ]

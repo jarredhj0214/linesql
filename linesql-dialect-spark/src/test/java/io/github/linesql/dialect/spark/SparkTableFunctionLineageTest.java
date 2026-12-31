@@ -5,9 +5,80 @@ import io.github.linesql.core.model.*;
 import org.junit.Test;
 
 import java.util.Arrays;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.stream.Collectors;
 import static org.junit.Assert.*;
 
 public class SparkTableFunctionLineageTest {
+    @Test
+    public void expandsPivotStarThroughAnOrderedCte() {
+        String sql = "WITH source_rows AS (SELECT account_id, bucket, amount, event_id FROM sales.orders), "
+                + "matrix AS (SELECT * FROM source_rows PIVOT "
+                + "(SUM(amount) AS total, COUNT(event_id) AS events FOR bucket IN ('a', 'b' AS last))) "
+                + "SELECT * FROM matrix";
+        LineageResult result = LineSql.parse(sql, SqlDialect.SPARK);
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertPivotColumns(result, Arrays.asList("account_id", "a_total", "a_events", "last_total", "last_events"),
+                Arrays.asList("account_id", "amount", "event_id", "amount", "event_id"));
+    }
+
+    @Test
+    public void bindsNumericSingleAggregatePivotOutputsByInsertPosition() {
+        String sql = "INSERT INTO sales.monthly (user_key, previous_total, current_total) SELECT * "
+                + "FROM (SELECT account_id, bucket, amount FROM sales.orders) x "
+                + "PIVOT (SUM(amount) AS total FOR bucket IN (1, 2 AS last))";
+        LineageResult result = LineSql.parse(sql, SqlDialect.SPARK);
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertPivotColumns(result, Arrays.asList("user_key", "previous_total", "current_total"),
+                Arrays.asList("account_id", "amount", "amount"));
+    }
+
+    @Test
+    public void usesVerifiedPhysicalOrderAndPreservesIncompletePivotSources() {
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("sales.orders",
+                new LinkedHashSet<>(Arrays.asList("bucket", "account_id", "amount", "event_id")));
+        String sql = "SELECT * FROM sales.orders PIVOT (SUM(amount) FOR bucket IN ('a'))";
+        LineageResult known = new SparkDialectParser().parse(sql, ParseOptions.defaults(), context);
+        assertPivotColumns(known, Arrays.asList("account_id", "event_id", "a"),
+                Arrays.asList("account_id", "event_id", "amount"));
+        assertTrue(known.getColumnUsages().stream().anyMatch(usage -> usage.getType() == ColumnUsageType.GROUP_BY
+                && "bucket".equals(usage.getColumn().getName())));
+
+        LineageResult unresolved = LineSql.parse("SELECT a FROM (SELECT o.account_id, o.bucket, unknown AS amount "
+                + "FROM sales.orders o JOIN sales.payments p ON o.account_id = p.account_id) stage "
+                + "PIVOT (SUM(amount) FOR bucket IN ('a'))", SqlDialect.SPARK);
+        assertEquals(1, unresolved.getColumnLineage().size());
+        assertEquals(ColumnSourceStatus.UNRESOLVED, unresolved.getColumnLineage().get(0).getSourceStatus());
+        assertTrue(unresolved.getDiagnostics().stream()
+                .anyMatch(diagnostic -> "COLUMN_LINEAGE_PARTIAL".equals(diagnostic.getCode())));
+    }
+
+    @Test
+    public void preservesRealPivotLabelsAndKeepsUnknownLayoutsUnresolved() {
+        String source = " FROM (SELECT account_id, bucket, amount FROM sales.orders) x "
+                + "PIVOT (SUM(amount) AS total FOR bucket IN ('a', 'b'))";
+        LineageResult result = LineSql.parse("SELECT a, a_total, bucket" + source, SqlDialect.SPARK);
+        assertPivotColumns(result, Arrays.asList("a"), Arrays.asList("amount"));
+        assertEquals(Arrays.asList("a_total", "bucket"), result.getUnresolvedColumns().stream()
+                .map(column -> column.getTarget().getName()).collect(Collectors.toList()));
+        LineageResult unknown = LineSql.parse("SELECT *" + source.replace("account_id, bucket, amount", "*"),
+                SqlDialect.SPARK);
+        assertTrue(unknown.getColumnLineage().isEmpty());
+        assertTrue(unknown.getDiagnostics().stream()
+                .anyMatch(diagnostic -> "COLUMN_LINEAGE_NOT_IMPLEMENTED".equals(diagnostic.getCode())));
+    }
+
+    private void assertPivotColumns(LineageResult result, List<String> outputs, List<String> sources) {
+        assertEquals(outputs, result.getColumnLineage().stream()
+                .map(column -> column.getTarget().getName()).collect(Collectors.toList()));
+        assertEquals(sources, result.getColumnLineage().stream()
+                .map(column -> column.getSources().get(0).getName()).collect(Collectors.toList()));
+        assertTrue(result.getColumnLineage().stream().allMatch(column -> column.getSources().size() == 1
+                && new TableRef(null, "sales", "orders").equals(column.getSources().get(0).getTable())));
+    }
+
     @Test
     public void preservesConstantLateralViewOutputColumns() {
         for (String selected : new String[]{"group_name", "item.group_name"}) {

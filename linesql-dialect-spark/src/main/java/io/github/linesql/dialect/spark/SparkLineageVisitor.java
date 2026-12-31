@@ -83,6 +83,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     private boolean suppressColumnLineage;
     private boolean suppressMissingColumnLineageDiagnostic;
     private boolean suppressStarColumnLineage;
+    private Map<String, List<ColumnRef>> orderedPivotColumns;
     private boolean groupingAnalytics;
     private ParseContext context;
 
@@ -2491,6 +2492,10 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         lateralViewOutputs.clear();
         lateralStructFields.clear();
         pipeAssignedColumns.clear();
+        if (orderedPivotColumns != null) {
+            orderedPivotColumns = null;
+            suppressStarColumnLineage = false;
+        }
         usingJoinKeys = Collections.emptyMap();
         directUsingStarKeys = Collections.emptyList();
         visibleRelations.clear();
@@ -2758,22 +2763,140 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     @Override
     public Void visitPivotClause(SqlBaseParser.PivotClauseContext ctx) {
         suppressStarColumnLineage = true;
-        for (SqlBaseParser.NamedExpressionContext namedExpression : ctx.aggregates.namedExpression()) {
-            Projection projection = projection(namedExpression);
-            if (projection == null) {
-                continue;
-            }
-            for (SqlBaseParser.PivotValueContext pivotValue : ctx.pivotValues) {
-                String valueName = pivotValueName(pivotValue);
-                if (valueName == null) {
+        List<SqlBaseParser.NamedExpressionContext> aggregates = ctx.aggregates.namedExpression();
+        List<String> values = new ArrayList<>();
+        for (SqlBaseParser.PivotValueContext pivotValue : ctx.pivotValues) {
+            values.add(pivotValueName(pivotValue));
+        }
+        orderedPivotColumns = collectOrderedPivotColumns(ctx, aggregates, values);
+        if (orderedPivotColumns == null) {
+            for (SqlBaseParser.NamedExpressionContext aggregate : aggregates) {
+                Projection projection = projection(aggregate, -1, true);
+                if (projection == null || (aggregates.size() > 1 && aggregate.name == null)) {
                     continue;
                 }
-                addGeneratedColumn(null, valueName, projection.sourceColumns);
-                addGeneratedColumn(null, valueName + "_" + projection.targetColumn, projection.sourceColumns);
+                for (String value : values) {
+                    if (value != null) {
+                        addGeneratedColumn(null, pivotOutputName(value, projection, aggregates.size()),
+                                projection.sourceColumns);
+                    }
+                }
             }
         }
         refreshColumnLineage();
         return visitChildren(ctx);
+    }
+
+    private Map<String, List<ColumnRef>> collectOrderedPivotColumns(SqlBaseParser.PivotClauseContext ctx,
+            List<SqlBaseParser.NamedExpressionContext> aggregates, List<String> values) {
+        if (!isStandalonePivot(ctx) || values.contains(null) || visibleRelations.size() != 1) {
+            return null;
+        }
+        VisibleRelation input = visibleRelations.get(0);
+        Map<String, List<ColumnRef>> columns = orderedPivotInput(input);
+        if (columns == null) {
+            return null;
+        }
+        Set<String> consumed = new LinkedHashSet<>();
+        List<SourceColumn> keys = new ArrayList<>();
+        for (SqlBaseParser.ErrorCapturingIdentifierContext key : ctx.pivotColumn().identifiers) {
+            String name = cleanIdentifier(key.getText());
+            if (caseInsensitiveColumnRefs(columns, name) == null) {
+                return null;
+            }
+            consumed.add(name.toLowerCase(Locale.ROOT));
+            keys.add(new SourceColumn(null, name));
+        }
+        List<Projection> measures = new ArrayList<>();
+        List<List<ColumnRef>> sources = new ArrayList<>();
+        for (SqlBaseParser.NamedExpressionContext aggregate : aggregates) {
+            Projection measure = projection(aggregate, -1, true);
+            if (measure == null || (aggregates.size() > 1 && aggregate.name == null)
+                    || containsSubquery(aggregate.expression())) {
+                return null;
+            }
+            for (SourceColumn raw : measure.sourceColumns) {
+                SourceColumn source = scopedSourceColumn(raw);
+                if (source.path.size() != 1 || (source.qualifier != null
+                        && !source.qualifier.equalsIgnoreCase(input.qualifier))
+                        || caseInsensitiveColumnRefs(columns, source.name) == null) {
+                    return null;
+                }
+                consumed.add(source.name.toLowerCase(Locale.ROOT));
+            }
+            List<ColumnRef> refs = columnRefs(measure);
+            if (refs == null) {
+                return null;
+            }
+            measures.add(measure);
+            sources.add(ColumnSources.complete(refs));
+        }
+        columns.keySet().removeIf(name -> consumed.contains(name.toLowerCase(Locale.ROOT)));
+        for (String value : values) {
+            for (int i = 0; i < measures.size(); i++) {
+                String name = pivotOutputName(value, measures.get(i), measures.size());
+                if (caseInsensitiveColumnRefs(columns, name) != null) {
+                    return null;
+                }
+                columns.put(name, sources.get(i));
+            }
+        }
+        addColumnUsages(ColumnUsageType.GROUP_BY, keys);
+        return columns;
+    }
+
+    private static String pivotOutputName(String value, Projection measure, int count) {
+        return count == 1 ? value : value + "_" + measure.targetColumn;
+    }
+
+    private Map<String, List<ColumnRef>> orderedPivotInput(VisibleRelation input) {
+        Map<String, List<ColumnRef>> columns = new LinkedHashMap<>();
+        if (input.table != null) {
+            Set<String> schema = context == null ? null : context.getTableColumns().get(relationKey(input.table));
+            if (!(schema instanceof LinkedHashSet) || schema.isEmpty()) {
+                return null;
+            }
+            for (String column : schema) {
+                if (caseInsensitiveColumnRefs(columns, column) != null) {
+                    return null;
+                }
+                columns.put(column, ColumnSources.complete(singletonColumnRef(input.table, column)));
+            }
+        } else {
+            List<ColumnLineage> inputs = derivedOutputPositions.get(derivedColumnLineage.get(input.derivedName));
+            if (inputs == null) {
+                return null;
+            }
+            for (ColumnLineage column : inputs) {
+                String name = column.getTarget().getName();
+                if ("*".equals(name) || caseInsensitiveColumnRefs(columns, name) != null) {
+                    return null;
+                }
+                columns.put(name, column.getSources());
+            }
+        }
+        return columns;
+    }
+
+    private static boolean isStandalonePivot(SqlBaseParser.PivotClauseContext pivot) {
+        ParseTree parent = pivot.getParent();
+        if (parent instanceof SqlBaseParser.RelationExtensionContext
+                && parent.getParent() instanceof SqlBaseParser.RelationContext) {
+            SqlBaseParser.RelationContext relation = (SqlBaseParser.RelationContext) parent.getParent();
+            if (relation.relationExtension().size() != 1) {
+                return false;
+            }
+            parent = relation.getParent();
+        }
+        if (!(parent instanceof SqlBaseParser.FromClauseContext)
+                || !(parent.getParent() instanceof SqlBaseParser.RegularQuerySpecificationContext)
+                || pivot.errorCapturingIdentifier() != null) {
+            return false;
+        }
+        SqlBaseParser.FromClauseContext from = (SqlBaseParser.FromClauseContext) parent;
+        SqlBaseParser.RegularQuerySpecificationContext query = (SqlBaseParser.RegularQuerySpecificationContext) from.getParent();
+        return from.relation().size() == 1 && from.lateralView().isEmpty() && query.lateralView().isEmpty()
+                && from.unpivotClause() == null;
     }
 
     @Override
@@ -3488,7 +3611,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             if (projection.star) {
                 int before = columnLineage.size();
                 firstStar = Math.min(firstStar, before);
-                if (!suppressStarColumnLineage) {
+                if (!suppressStarColumnLineage || (orderedPivotColumns != null && projection.starQualifier == null)) {
                     addStarColumnLineage(columnLineage, targetTable, projection);
                 }
                 if (positionalStar && columnLineage.size() == before) {
@@ -3652,6 +3775,12 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
 
     private List<ColumnLineage> starColumnLineage(TableRef targetTable, Projection projection) {
         List<ColumnLineage> lineages = new ArrayList<>();
+        if (orderedPivotColumns != null && projection.starQualifier == null) {
+            for (Map.Entry<String, List<ColumnRef>> column : orderedPivotColumns.entrySet()) {
+                addDerivedStarColumn(lineages, targetTable, projection, column.getKey(), column.getValue());
+            }
+            return lineages;
+        }
         List<StarSource> sources = starSources(projection.starQualifier);
         if (expandWildcardInSchemaOrder && sources.size() == 1) {
             TableRef table = sources.get(0).table;
@@ -4031,8 +4160,12 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             return cleanIdentifier(ctx.errorCapturingIdentifier().getText());
         }
         String text = ctx.expression().getText();
-        if (text.length() >= 2
-                && ((text.startsWith("'") && text.endsWith("'")) || (text.startsWith("\"") && text.endsWith("\"")))) {
+        if (text.matches("[+-]?[0-9]+")) {
+            return new java.math.BigInteger(text).toString();
+        }
+        if (ctx.expression().getStart() == ctx.expression().getStop() && text.length() >= 2
+                && ((text.startsWith("'") && text.endsWith("'")) || (text.startsWith("\"") && text.endsWith("\"")))
+                && !text.contains("\\")) {
             return text.substring(1, text.length() - 1);
         }
         return null;
@@ -4291,6 +4424,18 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
                 continue;
             }
             SourceColumn sourceColumn = scopedSourceColumn(rawSourceColumn);
+            if (orderedPivotColumns != null && sourceColumn.qualifier == null) {
+                List<ColumnRef> pivotRefs = caseInsensitiveColumnRefs(orderedPivotColumns, sourceColumn.name);
+                if (pivotRefs == null) {
+                    pivotRefs = nestedRootColumnRefs(orderedPivotColumns, sourceColumn.name);
+                }
+                if (pivotRefs == null) {
+                    return null;
+                }
+                incomplete |= ColumnSources.isIncomplete(pivotRefs);
+                refs.addAll(pivotRefs);
+                continue;
+            }
             List<ColumnRef> usingRefs = sourceColumn.qualifier == null
                     ? usingJoinKeys.get(sourceColumn.name.toLowerCase(Locale.ROOT)) : null;
             if (usingRefs != null) {
