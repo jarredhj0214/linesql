@@ -38,6 +38,38 @@ import static org.junit.Assert.assertTrue;
 
 public class SparkDialectParserTest {
     @Test
+    public void preservesProjectionsAndOrderingInsideParenthesizedQueries() {
+        String query = "SELECT o.amount AS revenue, 1 AS marker FROM demo.orders o ORDER BY o.amount";
+        for (String sql : Arrays.asList("(" + query + ")", "((" + query + "))")) {
+            LineageResult result = LineSql.parse(sql, SqlDialect.SPARK);
+            assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+            assertEquals(Arrays.asList("revenue", "marker"), result.getColumnLineage().stream()
+                    .map(column -> column.getTarget().getName()).collect(Collectors.toList()));
+            ColumnLineage revenue = result.getColumnLineage().get(0);
+            assertEquals(ColumnSourceStatus.RESOLVED, revenue.getSourceStatus());
+            assertEquals(new TableRef(null, "demo", "orders"), revenue.getSources().get(0).getTable());
+            assertEquals("amount", revenue.getSources().get(0).getName());
+            assertEquals(ColumnSourceStatus.SOURCE_FREE, result.getColumnLineage().get(1).getSourceStatus());
+            assertTrue(result.getColumnUsages().stream().anyMatch(usage -> usage.getType() == ColumnUsageType.ORDER_BY
+                    && "amount".equals(usage.getColumn().getName())));
+        }
+    }
+
+    @Test
+    public void bindsUnnamedParenthesizedInsertProjectionsByPosition() {
+        String sql = "INSERT INTO demo.summary (gross, marker) ((SELECT o.amount + o.fee, 7 FROM demo.orders o))";
+        LineageResult result = LineSql.parse(sql, SqlDialect.SPARK);
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        List<ColumnLineage> columns = result.getColumnLineage();
+        assertEquals(Arrays.asList("gross", "marker"), columns.stream()
+                .map(column -> column.getTarget().getName()).collect(Collectors.toList()));
+        assertEquals(Arrays.asList("amount", "fee"), columns.get(0).getSources().stream()
+                .map(column -> column.getName()).collect(Collectors.toList()));
+        assertEquals(new TableRef(null, "demo", "summary"), columns.get(0).getTarget().getTable());
+        assertEquals(ColumnSourceStatus.SOURCE_FREE, columns.get(1).getSourceStatus());
+    }
+
+    @Test
     public void doesNotBindInsertValuesWhenAnyRowHasTheWrongWidth() {
         String prefix = "INSERT INTO mart.events PARTITION (day='2026-01-01') (id, marker) VALUES ";
         for (String rows : Arrays.asList("(1, 'a'), (2)", "(1), (2, 'b')", "(1, 'a', 7), (2, 'b')")) {

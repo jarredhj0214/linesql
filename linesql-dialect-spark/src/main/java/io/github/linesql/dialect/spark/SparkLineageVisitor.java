@@ -1351,11 +1351,15 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
 
     @Override
     public Void visitQuery(SqlBaseParser.QueryContext ctx) {
-        queryDepth++;
+        int previousDepth = queryDepth;
+        // Parenthesizing a query term keeps the same output scope.
+        if (previousDepth == 0 || !(ctx.getParent() instanceof SqlBaseParser.SubqueryContext)) {
+            queryDepth++;
+        }
         try {
             return visitChildren(ctx);
         } finally {
-            queryDepth--;
+            queryDepth = previousDepth;
         }
     }
 
@@ -3578,20 +3582,23 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     }
 
     private static SqlBaseParser.RegularQuerySpecificationContext topLevelQuerySpecification(SqlBaseParser.QueryContext query) {
-        if (!(query.queryTerm() instanceof SqlBaseParser.QueryTermDefaultContext)) {
-            return null;
+        while (query.queryTerm() instanceof SqlBaseParser.QueryTermDefaultContext) {
+            SqlBaseParser.QueryPrimaryContext primary =
+                    ((SqlBaseParser.QueryTermDefaultContext) query.queryTerm()).queryPrimary();
+            if (primary instanceof SqlBaseParser.SubqueryContext) {
+                query = ((SqlBaseParser.SubqueryContext) primary).query();
+                continue;
+            }
+            if (primary instanceof SqlBaseParser.QueryPrimaryDefaultContext) {
+                SqlBaseParser.QuerySpecificationContext specification =
+                        ((SqlBaseParser.QueryPrimaryDefaultContext) primary).querySpecification();
+                if (specification instanceof SqlBaseParser.RegularQuerySpecificationContext) {
+                    return (SqlBaseParser.RegularQuerySpecificationContext) specification;
+                }
+            }
+            break;
         }
-        SqlBaseParser.QueryPrimaryContext primary =
-                ((SqlBaseParser.QueryTermDefaultContext) query.queryTerm()).queryPrimary();
-        if (!(primary instanceof SqlBaseParser.QueryPrimaryDefaultContext)) {
-            return null;
-        }
-        SqlBaseParser.QuerySpecificationContext specification =
-                ((SqlBaseParser.QueryPrimaryDefaultContext) primary).querySpecification();
-        if (!(specification instanceof SqlBaseParser.RegularQuerySpecificationContext)) {
-            return null;
-        }
-        return (SqlBaseParser.RegularQuerySpecificationContext) specification;
+        return null;
     }
 
     private static List<ColumnLineage> mergeSetColumnLineage(LineageResult left, LineageResult right) {
