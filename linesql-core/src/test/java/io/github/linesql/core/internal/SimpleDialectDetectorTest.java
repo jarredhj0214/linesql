@@ -36,6 +36,11 @@ public class SimpleDialectDetectorTest {
                 + "'GROUP_CONCAT(label SEPARATOR '','')' FROM lake.app.events").contains(SqlDialect.STARROCKS));
         assertFalse(detector.detect(projection + "FROM app.events /* FROM lake.app.events */")
                 .contains(SqlDialect.STARROCKS));
+
+        assertFalse(detector.detect("SELECT GROUP_CONCAT(label ORDER BY rank_value SEPARATOR ','), "
+                + "EXTRACT(YEAR FROM app.events.event_time) FROM app.events").contains(SqlDialect.STARROCKS));
+        assertFalse(detector.detect("SELECT GROUP_CONCAT(label ORDER BY rank_value), "
+                + "GROUP_CONCAT(label SEPARATOR ',') FROM lake.app.events").contains(SqlDialect.STARROCKS));
     }
 
     @Test

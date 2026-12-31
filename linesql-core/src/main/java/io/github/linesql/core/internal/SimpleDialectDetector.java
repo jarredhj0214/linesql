@@ -6,8 +6,10 @@ import io.github.linesql.core.spi.DialectDetector;
 import io.github.linesql.core.util.MySqlExecutableComments;
 import io.github.linesql.core.util.OracleQuotedLiterals;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Deque;
 import java.util.List;
 import java.util.Locale;
 import java.util.regex.Matcher;
@@ -763,12 +765,13 @@ public class SimpleDialectDetector implements DialectDetector {
     private static final Pattern STARROCKS_GROUP_CONCAT_CALL = Pattern.compile("(?<![\\w.$])group_concat\\s*\\(");
     private static final String QUOTED_FUNCTION_TOKEN = SINGLE_QUOTED_STRING + "|" + QUOTED_IDENTIFIER.pattern();
     private static final Pattern GROUP_CONCAT_CALL_OR_QUOTE = Pattern.compile(
-            STARROCKS_GROUP_CONCAT_CALL.pattern() + "|" + QUOTED_FUNCTION_TOKEN);
-    private static final Pattern GROUP_CONCAT_SEPARATOR_CLAUSE = Pattern.compile(
-            "[();]|\\bseparator\\s*" + SINGLE_QUOTED_STRING + "|" + QUOTED_FUNCTION_TOKEN);
-    private static final Pattern CATALOG_QUALIFIED_RELATION = Pattern.compile(
-            "\\b(?:from|join)\\s+" + SQL_IDENTIFIER + "(?:\\s*\\.\\s*" + SQL_IDENTIFIER + "){2}"
-                    + "(?!\\s*[.(])(?=[\\s,);]|$)");
+            "(?<call>" + STARROCKS_GROUP_CONCAT_CALL.pattern() + ")|" + QUOTED_FUNCTION_TOKEN);
+    private static final Pattern GROUP_CONCAT_CLAUSE_TOKENS = Pattern.compile(
+            "[();]|(?<ordering>\\border\\s+by\\b)|(?<separator>\\bseparator\\s*" + SINGLE_QUOTED_STRING
+                    + ")|" + QUOTED_FUNCTION_TOKEN);
+    private static final Pattern CATALOG_QUERY_TOKENS = Pattern.compile(
+            "[();]|\\bselect\\b|\\b(?:from|join)\\s+" + SQL_IDENTIFIER
+                    + "(?:\\s*\\.\\s*" + SQL_IDENTIFIER + "){2}(?!\\s*[.(])(?=[\\s,);]|$)");
     private static final Pattern AGGREGATE_ORDER_BY_CLAUSE = Pattern.compile("[();]|\\border\\s+by\\b");
     private static final Pattern STARROCKS_BRACKET_JOIN_HINT = Pattern.compile(
             "\\bjoin\\s+\\[\\s*(?:broadcast|shuffle|bucket|colocate)\\s*\\]\\s+"
@@ -1414,10 +1417,8 @@ public class SimpleDialectDetector implements DialectDetector {
                 && (STARROCKS_UNNEST_JOIN.matcher(unquotedSyntax).find() || STARROCKS_COMMA_UNNEST.matcher(unquotedSyntax).find())
                 && hasTopLevelFunctionClause(unquotedSyntax, STARROCKS_GROUP_CONCAT_CALL, AGGREGATE_ORDER_BY_CLAUSE, null)) {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.99, "StarRocks ordered GROUP_CONCAT with UNNEST"));
-        } else if (unquotedSyntax.contains("group_concat")
-                && CATALOG_QUALIFIED_RELATION.matcher(identifierPlaceholderSyntax).find()
-                && hasTopLevelFunctionClause(unquotedSyntax, STARROCKS_GROUP_CONCAT_CALL, AGGREGATE_ORDER_BY_CLAUSE, null)
-                && hasTopLevelFunctionClause(normalized, GROUP_CONCAT_CALL_OR_QUOTE, GROUP_CONCAT_SEPARATOR_CLAUSE, null)) {
+        } else if (unquotedSyntax.contains("group_concat") && hasCatalogTableInSelect(identifierPlaceholderSyntax)
+                && hasOrderedGroupConcatWithSeparator(normalized)) {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.99, "StarRocks ordered GROUP_CONCAT over a catalog table"));
         } else if (commaLimit && STARROCKS_VARCHAR_CAST.matcher(unquotedSyntax).find()) {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.98, "StarRocks VARCHAR cast and comma LIMIT"));
@@ -1785,9 +1786,6 @@ public class SimpleDialectDetector implements DialectDetector {
     private static boolean hasTopLevelFunctionClause(String sql, Pattern call, Pattern tokens, Pattern requiredType) {
         Matcher calls = call.matcher(sql);
         while (calls.find()) {
-            if (startsQuotedFunctionToken(sql.charAt(calls.start()))) {
-                continue;
-            }
             Matcher structure = tokens.matcher(sql).region(calls.end(), sql.length());
             int depth = 1;
             int clauseStart = -1;
@@ -1806,7 +1804,7 @@ public class SimpleDialectDetector implements DialectDetector {
                         }
                         break;
                     }
-                } else if (!startsQuotedFunctionToken(token)) {
+                } else {
                     int last = structure.end() - 1;
                     boolean opensColumns = sql.charAt(last) == '(';
                     if (depth == 1) {
@@ -1821,8 +1819,67 @@ public class SimpleDialectDetector implements DialectDetector {
         return false;
     }
 
-    private static boolean startsQuotedFunctionToken(char character) {
-        return character == '\'' || character == '"' || character == '`' || character == '[';
+    private static boolean hasCatalogTableInSelect(String sql) {
+        Deque<Boolean> enclosingSelects = new ArrayDeque<>();
+        boolean inSelect = false;
+        Matcher tokens = CATALOG_QUERY_TOKENS.matcher(sql);
+        while (tokens.find()) {
+            String token = tokens.group();
+            switch (token) {
+                case "(":
+                    enclosingSelects.push(inSelect);
+                    inSelect = false;
+                    break;
+                case ")":
+                    inSelect = !enclosingSelects.isEmpty() && enclosingSelects.pop();
+                    break;
+                case ";":
+                    enclosingSelects.clear();
+                    inSelect = false;
+                    break;
+                case "select":
+                    inSelect = true;
+                    break;
+                default:
+                    if (inSelect) {
+                        return true;
+                    }
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasOrderedGroupConcatWithSeparator(String sql) {
+        Matcher calls = GROUP_CONCAT_CALL_OR_QUOTE.matcher(sql);
+        while (calls.find()) {
+            if (calls.group("call") == null) {
+                continue;
+            }
+            Matcher tokens = GROUP_CONCAT_CLAUSE_TOKENS.matcher(sql).region(calls.end(), sql.length());
+            int depth = 1;
+            boolean ordered = false;
+            boolean hasSeparator = false;
+            while (tokens.find()) {
+                char token = sql.charAt(tokens.start());
+                if (token == ';') {
+                    break;
+                }
+                if (token == '(') {
+                    depth++;
+                } else if (token == ')') {
+                    if (--depth == 0) {
+                        if (ordered && hasSeparator) {
+                            return true;
+                        }
+                        break;
+                    }
+                } else if (depth == 1) {
+                    ordered |= tokens.group("ordering") != null;
+                    hasSeparator |= tokens.group("separator") != null;
+                }
+            }
+        }
+        return false;
     }
 
     private static boolean hasSparkJsonTableSignal(String sql) {
