@@ -1900,6 +1900,52 @@ public class StarRocksDialectParserTest {
     }
 
     @Test
+    public void doesNotBindAnAmbiguousOrderByAliasToTheFirstProjection() {
+        String query = "SELECT o.amount AS sort_key, o.fee AS sort_key "
+                + "FROM sales.orders o ORDER BY sort_key, o.id";
+        LineageResult strict = parser.parse(query, ParseOptions.defaults(), new ParseContext());
+        assertEquals(list("ORDER_BY:sales.orders.id"), strict.getColumnUsages().stream()
+                .map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList()));
+        assertColumnLineage(list("sort_key <- sales.orders.amount", "sort_key <- sales.orders.fee"), strict);
+        assertEquals(list("COLUMN_LINEAGE_ORDER_BY_UNRESOLVED"), strict.getDiagnostics().stream()
+                .map(diagnostic -> diagnostic.getCode()).collect(Collectors.toList()));
+
+        List<LineageResult> script = LineSql.parseScript("SET enable_strict_order_by = false; " + query
+                        + "; SET enable_strict_order_by = DEFAULT; " + query,
+                SqlDialect.STARROCKS, new ParseContext());
+        String hint = "SELECT /*+ SET_VAR(enable_strict_order_by=false) */";
+        LineageResult hinted = LineSql.parse(query.replace("SELECT", hint));
+        assertEquals(SqlDialect.STARROCKS, hinted.getDialect());
+        for (LineageResult legacy : Arrays.asList(script.get(1), hinted)) {
+            assertEquals(list("ORDER_BY:sales.orders.amount", "ORDER_BY:sales.orders.id"), legacy.getColumnUsages().stream()
+                    .map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList()));
+            assertTrue(legacy.getDiagnostics().toString(), legacy.getDiagnostics().isEmpty());
+        }
+        assertEquals(list("ORDER_BY:sales.orders.id"), script.get(3).getColumnUsages().stream()
+                .map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList()));
+    }
+
+    @Test
+    public void ignoresOrderSettingsInCommentsAndOtherHintValues() {
+        String projection = " o.amount AS sort_key, o.fee AS sort_key FROM sales.orders o ORDER BY sort_key";
+        for (String prefix : list("SELECT -- /*+ SET_VAR(enable_strict_order_by=false) */\n",
+                "SELECT /*+ SET_VAR(other_option='enable_strict_order_by=false,') */")) {
+            LineageResult result = LineSql.parse(prefix + projection, SqlDialect.STARROCKS);
+            assertTrue(prefix, result.getColumnUsages().isEmpty());
+            assertEquals(list("COLUMN_LINEAGE_ORDER_BY_UNRESOLVED"), result.getDiagnostics().stream()
+                    .map(diagnostic -> diagnostic.getCode()).collect(Collectors.toList()));
+        }
+    }
+
+    @Test
+    public void deduplicatesRepeatedOrderByAliasesForTheSameExpression() {
+        LineageResult result = parser.parse("SELECT o.amount AS sort_key, o.amount AS sort_key "
+                        + "FROM sales.orders o ORDER BY sort_key", ParseOptions.defaults(), new ParseContext());
+        assertEquals(list("ORDER_BY:sales.orders.amount"), result.getColumnUsages().stream()
+                .map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList()));
+    }
+
+    @Test
     public void resolvesOrderByOrdinalFromTheSelectedExpression() {
         LineageResult result = parser.parse(
                 "SELECT 1 AS marker, o.amount + o.fee AS total, o.id FROM sales.orders o ORDER BY 2 DESC, 1",
