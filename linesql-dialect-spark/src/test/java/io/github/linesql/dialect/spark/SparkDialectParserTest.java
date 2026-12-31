@@ -250,6 +250,43 @@ public class SparkDialectParserTest {
     }
 
     @Test
+    public void resolvesRepeatedDirectUnionOutputsThroughDerivedRelations() {
+        String union = "SELECT id, amount, amount FROM app.live "
+                + "UNION ALL SELECT id, net, net FROM app.archive";
+        SparkDialectParser parser = new SparkDialectParser();
+        ParseContext schemas = new ParseContext();
+        schemas.getTableColumns().put("app.live", new LinkedHashSet<>(Arrays.asList("id", "amount")));
+        schemas.getTableColumns().put("app.archive", new LinkedHashSet<>(Arrays.asList("id", "net")));
+        schemas.getTableColumns().put("app.labels", new LinkedHashSet<>(Arrays.asList("id", "name")));
+
+        for (String sql : Arrays.asList("SELECT u.amount FROM (" + union + ") u",
+                "WITH u AS (" + union + ") SELECT amount FROM u LEFT JOIN app.labels d ON u.id = d.id")) {
+            LineageResult result = parser.parse(sql, ParseOptions.defaults(), schemas);
+            assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+            assertEquals(1, result.getColumnLineage().size());
+            ColumnLineage amount = result.getColumnLineage().get(0);
+            assertEquals(ColumnSourceStatus.RESOLVED, amount.getSourceStatus());
+            assertEquals(Arrays.asList("app.live.amount", "app.archive.net"),
+                    amount.getSources().stream().map(SparkDialectParserTest::columnName).collect(Collectors.toList()));
+        }
+    }
+
+    @Test
+    public void leavesDistinctOrUnprovenUnionOutputsUnresolved() {
+        SparkDialectParser parser = new SparkDialectParser();
+        for (String union : Arrays.asList(
+                "SELECT amount, tax AS amount FROM app.live UNION ALL SELECT tax, amount FROM app.live",
+                "SELECT amount, amount FROM app.live UNION ALL SELECT amount, tax FROM app.live",
+                "SELECT amount, amount FROM app.live UNION ALL SELECT * FROM app.archive",
+                "SELECT amount, amount FROM app.live UNION ALL SELECT amount, amount, tax FROM app.live")) {
+            LineageResult result = parser.parse("SELECT u.amount FROM (" + union + ") u",
+                    ParseOptions.defaults(), new ParseContext());
+            assertTrue(union, result.getColumnLineage().stream()
+                    .noneMatch(column -> column.getSourceStatus() == ColumnSourceStatus.RESOLVED));
+        }
+    }
+
+    @Test
     public void preservesBothPositionsOfARepeatedDirectProjectionInInsertSelectStar() {
         String sql = "INSERT INTO mart.summary (first_amount, second_amount) "
                 + "WITH d AS (SELECT o.amount, o.amount FROM app.orders o) SELECT * FROM d";
