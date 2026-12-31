@@ -3993,12 +3993,17 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             return lineages;
         }
         List<StarSource> sources = starSources(projection.starQualifier);
-        if (expandWildcardInSchemaOrder && sources.size() == 1) {
-            TableRef table = sources.get(0).table;
+        if (sources.size() == 1) {
+            StarSource source = sources.get(0);
+            TableRef table = expandWildcardInSchemaOrder ? source.table : null;
+            if (table == null && projection.starQualifier != null && source.columns != null) {
+                table = tableBehindDerivedWildcard(source.columns);
+            }
             Set<String> schema = table == null || context == null ? null
                     : context.getTableColumns().get(relationKey(table));
             // Membership alone does not establish the engine's column order.
-            if (schema instanceof LinkedHashSet && !schema.isEmpty() && !projection.hasNestedStarExclusion) {
+            if (schema instanceof LinkedHashSet && !schema.isEmpty() && !projection.hasNestedStarExclusion
+                    && schema.stream().noneMatch(column -> column == null || column.isEmpty() || "*".equals(column))) {
                 for (String column : schema) {
                     if (!projection.excludedStarColumns.contains(column.toLowerCase(Locale.ROOT))) {
                         lineages.add(columnLineage(targetTable, column,
@@ -4027,6 +4032,21 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             }
         }
         return lineages;
+    }
+
+    private TableRef tableBehindDerivedWildcard(Map<String, List<ColumnRef>> columns) {
+        List<ColumnLineage> positions = derivedOutputPositions.get(columns);
+        if (positions == null || positions.size() != 1 || derivedStarExclusions.containsKey(columns)) {
+            return null;
+        }
+        ColumnLineage position = positions.get(0);
+        List<ColumnRef> sources = position.getSources();
+        String expression = position.getExpression();
+        if (!"*".equals(position.getTarget().getName()) || expression == null || !expression.endsWith("*")
+                || sources.size() != 1 || ColumnSources.isIncomplete(sources) || !"*".equals(sources.get(0).getName())) {
+            return null;
+        }
+        return sources.get(0).getTable();
     }
 
     private void addDerivedStarColumn(List<ColumnLineage> lineages, TableRef target, Projection projection,
