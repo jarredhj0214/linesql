@@ -2800,12 +2800,26 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             return Collections.emptyMap();
         }
         Map<String, List<SourceColumn>> fields = namedStructFieldSources(lambda.expression());
+        if (fields.isEmpty()) {
+            return fields;
+        }
+        String element = cleanIdentifier(lambda.identifier(0).getText()).toLowerCase(Locale.ROOT);
         List<SourceColumn> arraySources = sourceColumns(input);
+        Map<String, List<SourceColumn>> elementFields = new LinkedHashMap<>();
+        inlineFieldSources(Collections.singletonList(input)).forEach((name, sources) ->
+                elementFields.put(name.toLowerCase(Locale.ROOT), sources));
         Map<String, List<SourceColumn>> mapped = new LinkedHashMap<>();
         for (Map.Entry<String, List<SourceColumn>> field : fields.entrySet()) {
             Set<SourceColumn> sources = new LinkedHashSet<>();
             for (SourceColumn source : field.getValue()) {
-                if (!source.path.isEmpty() && parameters.contains(source.path.get(0).toLowerCase(Locale.ROOT))) {
+                String root = source.path.isEmpty() ? "" : source.path.get(0).toLowerCase(Locale.ROOT);
+                if (source.path.size() > 1 && element.equals(root) && !elementFields.isEmpty()) {
+                    List<SourceColumn> nested = elementFields.get(source.path.get(1).toLowerCase(Locale.ROOT));
+                    if (nested == null) {
+                        return Collections.emptyMap();
+                    }
+                    sources.addAll(nested);
+                } else if (parameters.contains(root)) {
                     sources.addAll(arraySources);
                 } else {
                     sources.add(source);

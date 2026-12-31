@@ -97,6 +97,22 @@ public class SparkTableFunctionLineageTest {
     }
 
     @Test
+    public void usesOnlyTheReferencedFieldFromAKnownInlineStructArray() {
+        String sql = "WITH staged AS (SELECT INLINE(TRANSFORM(ARRAY("
+                + "NAMED_STRUCT('amount', o.net, 'tag', o.label), "
+                + "NAMED_STRUCT('amount', o.gross, 'tag', o.description)), "
+                + "entry -> NAMED_STRUCT('paid', entry.amount + o.tax, 'label', entry.tag))) "
+                + "FROM sales.orders o) SELECT paid, label FROM staged";
+        LineageResult result = LineSql.parse(sql, SqlDialect.SPARK);
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        List<ColumnLineage> columns = result.getColumnLineage();
+        assertEquals(Arrays.asList("net", "gross", "tax"), columns.get(0).getSources().stream()
+                .map(ColumnRef::getName).collect(Collectors.toList()));
+        assertEquals(Arrays.asList("label", "description"), columns.get(1).getSources().stream()
+                .map(ColumnRef::getName).collect(Collectors.toList()));
+    }
+
+    @Test
     public void keepsInlineTransformSourcesThroughDeclaredOutputPositions() {
         String sql = "INSERT INTO mart.summary (net_value, marker) SELECT "
                 + "INLINE(TRANSFORM(o.items, x -> NAMED_STRUCT('amount', x.amount, 'state', 'ok'))) "
