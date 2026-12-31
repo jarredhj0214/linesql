@@ -26,6 +26,7 @@ public class DialectConsensusTest {
         assertTrue(result.getReferencedColumns().isEmpty());
         assertEquals("n", result.getOutputColumns().get(0).getName());
         assertTrue(result.getDiagnostics().stream().anyMatch(d -> "DIALECT_AMBIGUOUS".equals(d.getCode())));
+        assertEquals("SPARK_PARSE_ERROR", result.getDiagnostics().get(0).getCode());
     }
 
     @Test
@@ -45,7 +46,11 @@ public class DialectConsensusTest {
         LineageResult result = parser.parseScript("select unsupported(id) as n from events").get(0);
         assertTrue(result.getColumnLineage().isEmpty());
         assertFalse(result.getReferencedColumns().isEmpty());
-        assertTrue(result.getDiagnostics().stream().anyMatch(d -> "DIALECT_AMBIGUOUS".equals(d.getCode())));
+        assertEquals(SqlDialect.UNKNOWN, result.getDialect());
+        assertEquals("events", result.getInputTables().get(0).getName());
+        assertEquals("DIALECT_AMBIGUOUS", result.getDiagnostics().get(0).getCode());
+        assertEquals(DiagnosticSeverity.ERROR, result.getDiagnostics().get(0).getSeverity());
+        assertTrue(result.getDiagnostics().stream().noneMatch(d -> "SPARK_PARSE_ERROR".equals(d.getCode())));
     }
 
     @Test
