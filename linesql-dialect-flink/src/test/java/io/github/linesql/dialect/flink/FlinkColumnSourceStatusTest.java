@@ -105,6 +105,23 @@ public class FlinkColumnSourceStatusTest {
                 "marker", ColumnSourceStatus.UNRESOLVED);
     }
 
+    @Test
+    public void timestampUnitsDoNotBecomeColumnSources() {
+        LineageResult result = parse("SELECT TIMESTAMPDIFF(MINUTE, o.started_at, o.finished_at) AS elapsed, "
+                + "TIMESTAMPADD(hour, o.duration, o.started_at) AS expires_at, "
+                + "TIMESTAMPDIFF(DAY, TIMESTAMP '2024-01-01 00:00:00', "
+                + "TIMESTAMP '2024-01-02 00:00:00') AS constant_delta, "
+                + "SUM(MINUTE) AS recorded_minutes, TIMESTAMPADD(SQL_TSI_MINUTE, o.minute, o.started_at) AS adjusted, "
+                + "TIMESTAMPDIFF(MICROSECOND, o.started_at, o.finished_at) AS elapsed_micros "
+                + "FROM app.orders o");
+        assertColumn(result, "elapsed", ColumnSourceStatus.RESOLVED, "started_at", "finished_at");
+        assertColumn(result, "expires_at", ColumnSourceStatus.RESOLVED, "duration", "started_at");
+        assertColumn(result, "constant_delta", ColumnSourceStatus.SOURCE_FREE);
+        assertColumn(result, "recorded_minutes", ColumnSourceStatus.RESOLVED, "MINUTE");
+        assertColumn(result, "adjusted", ColumnSourceStatus.RESOLVED, "minute", "started_at");
+        assertColumn(result, "elapsed_micros", ColumnSourceStatus.RESOLVED, "started_at", "finished_at");
+    }
+
     private static LineageResult parse(String sql) {
         return new FlinkDialectParser().parse(sql, ParseOptions.defaults(), new ParseContext());
     }

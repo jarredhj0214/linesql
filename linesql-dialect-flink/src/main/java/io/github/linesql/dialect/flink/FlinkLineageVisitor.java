@@ -17,6 +17,7 @@ import org.antlr.v4.runtime.tree.ParseTree;
 
 import java.util.AbstractMap;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
@@ -28,6 +29,12 @@ import java.util.Objects;
 import java.util.Set;
 
 class FlinkLineageVisitor extends FlinkParserBaseVisitor<Void> {
+    private static final List<String> TIMESTAMP_UNITS = Arrays.asList(
+            "SECOND", "MINUTE", "HOUR", "DAY", "WEEK", "MONTH", "QUARTER", "YEAR",
+            "NANOSECOND", "MICROSECOND", "FRAC_SECOND", "SQL_TSI_FRAC_SECOND", "SQL_TSI_MICROSECOND",
+            "SQL_TSI_SECOND", "SQL_TSI_MINUTE", "SQL_TSI_HOUR", "SQL_TSI_DAY", "SQL_TSI_WEEK",
+            "SQL_TSI_MONTH", "SQL_TSI_QUARTER", "SQL_TSI_YEAR");
+
     private final LineageResult result;
     private final Set<ParseTree> incompleteScalarExpressions = new LinkedHashSet<>();
     private final List<SourceColumn> referenceCandidates = new ArrayList<>();
@@ -3991,6 +3998,19 @@ class FlinkLineageVisitor extends FlinkParserBaseVisitor<Void> {
 
     private void collectSourceColumns(ParseTree tree, Set<SourceColumn> columns,
                                       boolean inputScopeForWindows) {
+        if (tree instanceof FlinkParser.ExpressionListContext
+                && tree.getParent() instanceof FlinkParser.FunctionCallContext) {
+            FlinkParser.FunctionCallContext call = (FlinkParser.FunctionCallContext) tree.getParent();
+            String name = call.functionName().getText();
+            List<FlinkParser.ExpressionContext> arguments = ((FlinkParser.ExpressionListContext) tree).expression();
+            if (("TIMESTAMPADD".equalsIgnoreCase(name) || "TIMESTAMPDIFF".equalsIgnoreCase(name))
+                    && call.setQuantifier() == null && arguments.size() == 3
+                    && TIMESTAMP_UNITS.contains(arguments.get(0).getText().toUpperCase(Locale.ROOT))) {
+                collectSourceColumns(arguments.get(1), columns, inputScopeForWindows);
+                collectSourceColumns(arguments.get(2), columns, inputScopeForWindows);
+                return;
+            }
+        }
         if (tree instanceof FlinkParser.OverClauseContext) {
             FlinkParser.OverClauseContext over = (FlinkParser.OverClauseContext) tree;
             collectWindowSourceColumns(over, columns, inputScopeForWindows);
