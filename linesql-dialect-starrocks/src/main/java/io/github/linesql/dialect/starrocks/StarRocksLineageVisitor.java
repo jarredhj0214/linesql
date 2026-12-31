@@ -37,9 +37,15 @@ import java.util.stream.Collectors;
 
 class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
     private static final String GROUPING_ALIAS_SETTING = "enable_groupby_use_output_alias";
-    private static final Pattern GROUPING_ALIAS_HINT = Pattern.compile(
-            "(?i)/\\*\\+\\s*SET_VAR\\s*\\([^)]*?\\b" + GROUPING_ALIAS_SETTING
-                    + "\\s*=\\s*(['\"]?)(true|false|on|off|1|0)\\b\\1\\s*(?=[,)])");
+    private static final String STRICT_ORDER_SETTING = "enable_strict_order_by";
+    private static final Pattern QUERY_SETTING_HINT = Pattern.compile(
+            "(/\\*\\+\\s*SET_VAR\\s*\\()|--[^\\r\\n]*|#[^\\r\\n]*|(?s:/\\*.*?(?:\\*/|$))",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern QUERY_SETTING_OPTION = Pattern.compile(
+            "\\s*+([a-z_][\\w$]*)\\s*+=\\s*+('(?:''|\\\\.|[^'\\\\])*'"
+                    + "|\"(?:\"\"|\\\\.|[^\"\\\\])*\"|[^\\s'\\\",();]++)\\s*+([,)])",
+            Pattern.CASE_INSENSITIVE);
+
     private final LineageResult result;
     private final List<SourceColumn> referenceCandidates = new ArrayList<>();
     private final List<String> outputColumnNames = new ArrayList<>();
@@ -1636,13 +1642,13 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         if (context != null && set.GLOBAL() == null) {
             String scope = set.identifier() == null ? "" : cleanIdentifier(set.identifier());
             if (scope.isEmpty() || "session".equalsIgnoreCase(scope) || "local".equalsIgnoreCase(scope)) {
-                updateGroupingAliasSetting(set.setAssignment());
+                updateBooleanQuerySettings(set.setAssignment());
             }
         }
         return null;
     }
 
-    private void updateGroupingAliasSetting(List<StarRocksParser.SetAssignmentContext> assignments) {
+    private void updateBooleanQuerySettings(List<StarRocksParser.SetAssignmentContext> assignments) {
         Map<String, String> settings = context.getSessionStringVariables(SqlDialect.STARROCKS);
         for (StarRocksParser.SetAssignmentContext assignment : assignments) {
             StarRocksParser.IdentifierContext variable = assignment.identifier();
@@ -1654,7 +1660,8 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
                 }
                 variable = parts.get(parts.size() - 1);
             }
-            if (variable == null || !GROUPING_ALIAS_SETTING.equalsIgnoreCase(cleanIdentifier(variable))) {
+            String key = variable == null ? "" : cleanIdentifier(variable).toLowerCase(Locale.ROOT);
+            if (!GROUPING_ALIAS_SETTING.equals(key) && !STRICT_ORDER_SETTING.equals(key)) {
                 continue;
             }
             String value = assignment.expression().getText();
@@ -1663,14 +1670,14 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             }
             value = value.toLowerCase(Locale.ROOT);
             if ("default".equals(value)) {
-                settings.remove(GROUPING_ALIAS_SETTING);
+                settings.remove(key);
             } else if (value.matches("true|false|on|off|1|0")) {
-                settings.put(GROUPING_ALIAS_SETTING, Boolean.toString(enablesGroupingAlias(value)));
+                settings.put(key, Boolean.toString(isTrueSetting(value)));
             }
         }
     }
 
-    private static boolean enablesGroupingAlias(String value) {
+    private static boolean isTrueSetting(String value) {
         return "true".equalsIgnoreCase(value) || "on".equalsIgnoreCase(value) || "1".equals(value);
     }
 
@@ -2447,17 +2454,61 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
     }
 
     private boolean prefersGroupingAlias(StarRocksParser.SelectClauseContext select) {
-        int start = select.getStart().getStopIndex() + 1;
-        int end = select.selectItemList().getStart().getStartIndex() - 1;
-        if (start <= end) {
-            String prefix = select.getStart().getInputStream().getText(Interval.of(start, end));
-            Matcher matcher = GROUPING_ALIAS_HINT.matcher(prefix);
-            if (matcher.find()) {
-                return enablesGroupingAlias(matcher.group(2));
+        return booleanQuerySetting(select, GROUPING_ALIAS_SETTING, false);
+    }
+
+    private boolean booleanQuerySetting(StarRocksParser.SelectClauseContext select, String setting,
+                                        boolean defaultValue) {
+        if (select != null) {
+            int start = select.getStart().getStopIndex() + 1;
+            int end = select.selectItemList().getStart().getStartIndex() - 1;
+            if (start <= end) {
+                String prefix = select.getStart().getInputStream().getText(Interval.of(start, end));
+                String hinted = booleanQueryHint(prefix, setting);
+                if (hinted != null) {
+                    return isTrueSetting(hinted);
+                }
             }
         }
-        return context != null && "true".equals(context.getSessionStringVariables(SqlDialect.STARROCKS)
-                .get(GROUPING_ALIAS_SETTING));
+        String value = context == null ? null : context.getSessionStringVariables(SqlDialect.STARROCKS).get(setting);
+        return value == null ? defaultValue : isTrueSetting(value);
+    }
+
+    private static String booleanQueryHint(String prefix, String setting) {
+        Matcher hints = QUERY_SETTING_HINT.matcher(prefix);
+        Matcher option = QUERY_SETTING_OPTION.matcher(prefix);
+        while (hints.find()) {
+            if (hints.group(1) == null) {
+                continue;
+            }
+            int end = prefix.indexOf("*/", hints.end());
+            if (end < 0) {
+                return null;
+            }
+            String match = null;
+            int start = hints.end();
+            while (option.region(start, end).lookingAt()) {
+                if (setting.equalsIgnoreCase(option.group(1))) {
+                    String value = option.group(2);
+                    if (value.startsWith("'") || value.startsWith("\"")) {
+                        value = stringLiteralValue(value);
+                    }
+                    value = value.toLowerCase(Locale.ROOT);
+                    if (value.matches("true|false|on|off|1|0")) {
+                        match = value;
+                    }
+                }
+                if (")".equals(option.group(3))) {
+                    if (match != null) {
+                        return match;
+                    }
+                    break;
+                }
+                start = option.end();
+            }
+            hints.region(end + 2, prefix.length());
+        }
+        return null;
     }
 
     private List<ColumnRef> knownGroupingInput(String name) {
@@ -2534,6 +2585,9 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
                 ? ((StarRocksParser.QueryContext) ctx.getParent()).queryTerm() : null;
         StarRocksParser.QueryTermContext unwrappedTerm = term == null ? null : unwrapQueryTerm(term);
         boolean setQuery = unwrappedTerm instanceof StarRocksParser.SetOperationContext;
+        StarRocksParser.SelectClauseContext select = selectClause(unwrappedTerm);
+        boolean strictOrder = !setQuery && !ctx.sortItem().isEmpty()
+                && booleanQuerySetting(select, STRICT_ORDER_SETTING, true);
         if (ctx.orderByAll() != null && term != null) {
             if (!setQuery) {
                 refreshColumnLineage();
@@ -2556,9 +2610,10 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             } else {
                 int ordinal = term == null ? -1 : projectionOrdinal(sortItem.expression());
                 if (ordinal >= 0) {
-                    addProjectionUsage(selectClause(unwrapQueryTerm(term)), ordinal, ColumnUsageType.ORDER_BY);
+                    addProjectionUsage(select, ordinal, ColumnUsageType.ORDER_BY);
                 } else {
-                    addColumnUsages(ColumnUsageType.ORDER_BY, sourceColumns(sortItem.expression()));
+                    List<ColumnRef> refs = columnUsageRefs(sourceColumns(sortItem.expression()), true, strictOrder);
+                    LineageModelUtils.addColumnUsages(result, ColumnUsageType.ORDER_BY, refs);
                 }
             }
         }
@@ -2893,7 +2948,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
     }
 
     private void addColumnUsages(ColumnUsageType type, List<SourceColumn> sourceColumns, boolean allowProjectionAliases) {
-        LineageModelUtils.addColumnUsages(result, type, columnUsageRefs(sourceColumns, allowProjectionAliases));
+        LineageModelUtils.addColumnUsages(result, type, columnUsageRefs(sourceColumns, allowProjectionAliases, false));
     }
 
     private void addExternalColumnUsages(ColumnUsageType type, List<SourceColumn> sourceColumns, String sourcePrefix) {
@@ -3107,10 +3162,11 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         }
     }
 
-    private List<ColumnRef> columnUsageRefs(List<SourceColumn> sourceColumns, boolean allowProjectionAliases) {
+    private List<ColumnRef> columnUsageRefs(List<SourceColumn> sourceColumns, boolean allowProjectionAliases,
+                                            boolean strictOrder) {
         List<ColumnRef> refs = new ArrayList<>();
         for (SourceColumn sourceColumn : sourceColumns) {
-            List<ColumnRef> projectionRefs = allowProjectionAliases ? projectionAliasColumnRefs(sourceColumn) : null;
+            List<ColumnRef> projectionRefs = allowProjectionAliases ? projectionAliasColumnRefs(sourceColumn, strictOrder) : null;
             if (projectionRefs != null) {
                 refs.addAll(projectionRefs);
                 continue;
@@ -3125,16 +3181,31 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         return refs;
     }
 
-    private List<ColumnRef> projectionAliasColumnRefs(SourceColumn sourceColumn) {
+    private List<ColumnRef> projectionAliasColumnRefs(SourceColumn sourceColumn, boolean strictOrder) {
         if (sourceColumn.resolvedRef != null || sourceColumn.qualifier != null) {
             return null;
         }
+        Projection selected = null;
         for (Projection projection : projections) {
-            if (projection.targetColumn.equalsIgnoreCase(sourceColumn.name)) {
+            if (!projection.targetColumn.equalsIgnoreCase(sourceColumn.name)) {
+                continue;
+            }
+            if (!strictOrder) {
                 return columnRefs(projection.sourceColumns, new LinkedHashSet<String>());
             }
+            if (selected != null && (!selected.targetColumn.equals(projection.targetColumn)
+                    || !selected.expression.equals(projection.expression))) {
+                // The name is present in the ORDER BY output scope but identifies multiple expressions.
+                String code = "COLUMN_LINEAGE_ORDER_BY_UNRESOLVED";
+                if (result.getDiagnostics().stream().noneMatch(diagnostic -> code.equals(diagnostic.getCode()))) {
+                    result.getDiagnostics().add(Diagnostic.warning(code,
+                            "An ORDER BY name matches multiple StarRocks output expressions."));
+                }
+                return Collections.emptyList();
+            }
+            selected = projection;
         }
-        return null;
+        return selected == null ? null : columnRefs(selected.sourceColumns, new LinkedHashSet<String>());
     }
 
     private void collectJoinColumnUsages(StarRocksParser.JoinCriteriaContext ctx) {

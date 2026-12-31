@@ -287,9 +287,9 @@ public class SimpleDialectDetector implements DialectDetector {
     private static final Pattern SHARED_VECTOR_OPERATOR = Pattern.compile("<[-#]>");
     private static final Pattern STARROCKS_RECURSION_SETTINGS = Pattern.compile(
             "\\bset\\s+(?:(?:global|session)\\s+)?(?:enable_recursive_cte|recursive_cte_max_depth)\\s*=");
-    private static final Pattern STARROCKS_GROUPING_ALIAS_SETTING = Pattern.compile(
+    private static final Pattern STARROCKS_ALIAS_RESOLUTION_SETTING = Pattern.compile(
             "^\\s*set\\s+(?:(?:global|session|local)\\s+|@@\\s*(?:(?:global|session|local)\\s*\\.\\s*)?)?"
-                    + "(?:`enable_groupby_use_output_alias`|enable_groupby_use_output_alias)\\s*=");
+                    + "(`?)(?:enable_groupby_use_output_alias|enable_strict_order_by)\\1\\s*=");
     private static final Pattern MYSQL_RECURSION_SETTING = Pattern.compile(
             "\\bset\\s+(?:(?:global|session)\\s+)?cte_max_recursion_depth\\s*=");
     private static final Pattern ORACLE_RECURSIVE_CTE_OPTIONS = Pattern.compile(
@@ -1313,8 +1313,8 @@ public class SimpleDialectDetector implements DialectDetector {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.99, "StarRocks statement variable hint"));
         } else if (STARROCKS_RECURSION_SETTINGS.matcher(unquotedSyntax).find()) {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.99, "StarRocks recursive CTE settings"));
-        } else if (STARROCKS_GROUPING_ALIAS_SETTING.matcher(normalized).find()) {
-            candidates.add(candidate(SqlDialect.STARROCKS, 0.99, "StarRocks grouping alias setting"));
+        } else if (STARROCKS_ALIAS_RESOLUTION_SETTING.matcher(normalized).find()) {
+            candidates.add(candidate(SqlDialect.STARROCKS, 0.99, "StarRocks alias resolution setting"));
         } else if (unquotedSyntax.contains("array_agg") && unquotedSyntax.contains("interval")
                 && ORDERED_ARRAY_AGG.matcher(unquotedSyntax).find()
                 && MYSQL_STYLE_DATE_INTERVAL.matcher(identifierPlaceholderSyntax).find()) {
@@ -1988,7 +1988,7 @@ public class SimpleDialectDetector implements DialectDetector {
                 String key = option.group(1);
                 nativeOption |= "query_timeout".equals(key) || "insert_timeout".equals(key)
                         || "query_mem_limit".equals(key) || "dynamic_overwrite".equals(key)
-                        || "enable_groupby_use_output_alias".equals(key);
+                        || "enable_groupby_use_output_alias".equals(key) || "enable_strict_order_by".equals(key);
                 if (")".equals(option.group(2))) {
                     if (nativeOption) {
                         return true;
