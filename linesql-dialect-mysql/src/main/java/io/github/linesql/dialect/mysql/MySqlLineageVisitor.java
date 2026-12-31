@@ -2592,7 +2592,10 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
             List<ColumnRef> derivedRefs = derivedColumnRefs(sourceColumn);
             if (derivedRefs == null && sourceColumn.qualifier == null && currentDmlTarget == null && !physicalJoin
                     && visibleRelations.size() > 1 && visibleRelationCount == visibleRelations.size()) {
-                derivedRefs = knownMixedInputColumnRefs(sourceColumn.name);
+                derivedRefs = knownInputColumnRefs(sourceColumn);
+                if (derivedRefs == null) {
+                    derivedRefs = knownMixedInputColumnRefs(sourceColumn.name);
+                }
             }
             if (derivedRefs != null) {
                 incomplete |= ColumnSources.isIncomplete(derivedRefs);

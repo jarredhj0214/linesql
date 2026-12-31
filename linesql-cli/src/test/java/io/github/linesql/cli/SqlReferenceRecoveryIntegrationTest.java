@@ -61,6 +61,22 @@ public class SqlReferenceRecoveryIntegrationTest {
     }
 
     @Test
+    public void resolvesAnUnqualifiedProjectionAcrossKnownMysqlCompatibleDerivedInputs() {
+        String sql = "WITH l AS (SELECT id,amount FROM app.orders), r AS (SELECT id,fee FROM app.fees) "
+                + "SELECT SUM(amount) AS total, id AS ambiguous_id FROM l JOIN r ON l.id=r.id GROUP BY id";
+        for (SqlDialect dialect : Arrays.asList(SqlDialect.MYSQL, SqlDialect.OCEANBASE)) {
+            LineageResult result = LineSql.parse(sql, dialect);
+            assertEquals(1, result.getColumnLineage().size());
+            assertEquals(ColumnSourceStatus.RESOLVED, result.getColumnLineage().get(0).getSourceStatus());
+            assertEquals("total", result.getColumnLineage().get(0).getTarget().getName());
+            assertEquals("amount", result.getColumnLineage().get(0).getSources().get(0).getName());
+            assertEquals(1, result.getUnresolvedColumns().size());
+            assertEquals("ambiguous_id", result.getUnresolvedColumns().get(0).getTarget().getName());
+            assertEquals(ColumnSourceStatus.UNRESOLVED, result.getUnresolvedColumns().get(0).getSourceStatus());
+        }
+    }
+
+    @Test
     public void preservesOrderedUnionWildcardLineageInMysqlAndOceanBase() {
         String query = "WITH combined AS (SELECT a.* FROM (SELECT event_id FROM app.live) a "
                 + "UNION ALL SELECT b.* FROM (SELECT old_id FROM app.archived) b) SELECT c.event_id FROM combined c";
