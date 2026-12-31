@@ -95,9 +95,17 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
 
     @Override
     public Void visitTableQueryPrimary(MySqlParser.TableQueryPrimaryContext ctx) {
-        TableRef table = tableRef(ctx.multipartIdentifier());
-        addInputTable(table, true);
-        projections.add(starProjection(null, "*", 0));
+        addReadRelation(rawTableRef(ctx.multipartIdentifier()), null);
+        Map<String, List<ColumnRef>> columns = knownWildcardColumns(new SourceColumn(null, "*"));
+        if (columns == null) {
+            projections.add(starProjection(null, "*", 0));
+        } else {
+            int ordinal = 0;
+            for (String name : columns.keySet()) {
+                projections.add(new Projection(Collections.singletonList(new SourceColumn(null, name)),
+                        name, name, null, ordinal++));
+            }
+        }
         refreshColumnLineage();
         return null;
     }
@@ -1528,21 +1536,24 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
     @Override
     public Void visitTableName(MySqlParser.TableNameContext ctx) {
         TableRef table = rawTableRef(ctx.multipartIdentifier());
-        if (isDualPseudoTable(table)) {
-            return null;
+        if (!isDualPseudoTable(table)) {
+            addReadRelation(table, ctx.tableAlias());
         }
-        if (isCteReference(table)) {
-            addDerivedReference(table.getName(), ctx.tableAlias());
-            return null;
-        }
-        table = qualifyTable(table);
-        String temporaryRelationName = temporaryRelationName(table);
-        if (temporaryRelationName != null) {
-            addTemporaryRelationReference(temporaryRelationName, ctx.tableAlias());
-            return null;
-        }
-        addInputTable(table, ctx.tableAlias(), true);
         return null;
+    }
+
+    private void addReadRelation(TableRef table, MySqlParser.TableAliasContext alias) {
+        if (isCteReference(table)) {
+            addDerivedReference(table.getName(), alias);
+            return;
+        }
+        TableRef qualified = qualifyTable(table);
+        String temporaryRelationName = temporaryRelationName(qualified);
+        if (temporaryRelationName != null) {
+            addTemporaryRelationReference(temporaryRelationName, alias);
+            return;
+        }
+        addInputTable(qualified, alias, true);
     }
 
     @Override
@@ -1848,6 +1859,8 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
                     LineageModelUtils.addSetOrderByUsage(result, "column_" + (position - 1));
                 } else if (position > 0 && setQuery) {
                     addSetOrdinalUsage(term, position);
+                } else if (position > 0 && primary instanceof MySqlParser.TableQueryPrimaryContext) {
+                    addTableQueryOrdinalUsage(position);
                 } else if (position > 0 && primary instanceof MySqlParser.QueryPrimaryDefaultContext) {
                     MySqlParser.SelectClauseContext select =
                             ((MySqlParser.QueryPrimaryDefaultContext) primary).querySpecification().selectClause();
@@ -1891,6 +1904,13 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
             }
         }
         return -1;
+    }
+
+    private void addTableQueryOrdinalUsage(int position) {
+        if (position <= projections.size() && projections.stream().noneMatch(Projection::wildcard)) {
+            LineageModelUtils.addColumnUsages(result, ColumnUsageType.ORDER_BY,
+                    projectionSources(projections.get(position - 1)));
+        }
     }
 
     private void addSelectOrdinalUsage(ColumnUsageType type, MySqlParser.SelectClauseContext select, int position) {
