@@ -185,7 +185,7 @@ Automatic detection recognizes MySQL-compatible insert modifiers, scheduled even
 
 MySQL projection lineage distinguishes source-free expressions, unresolved outputs, and partial lineage. Named CTE outputs and positional INSERT mappings retain these states. Standalone wildcard results retain their aggregate output shape. Scalar subqueries preserve incomplete source status and any known physical sources in the enclosing projection. Complete physical schemas and known derived projections disambiguate bare names in joins when exactly one input owns the column. Duplicate names and incomplete input shapes keep the source unresolved.
 
-MySQL and OceanBase MySQL mode can expand an aliased CTE or derived-table wildcard using ordered columns from a directly visible physical source. When the wildcard width is unknown, aliases before the wildcard keep their original sources and affected aliases stay unresolved.
+MySQL and OceanBase MySQL mode can expand an aliased CTE or derived-table wildcard using ordered columns from a directly visible physical source. When the wildcard width is unknown, aliases before the wildcard keep their original sources and affected aliases stay unresolved. For a binary UNION, each wildcard can use the declared order of its derived projection or an ordered physical schema. Branch outputs are paired only after both widths are established and equal.
 
 MySQL `HANDLER` binds a physical table under the declared handle for subsequent reads. Without an explicit alias, the handle uses the unqualified table name and keeps its original database through later `USE` statements. `CLOSE` ends the binding, and a later open can reuse the name.
 

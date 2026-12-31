@@ -29,6 +29,7 @@ import java.util.Set;
 
 class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
     private boolean preserveDerivedPositions;
+    private boolean insideSetBranch;
     private final LineageResult result;
     private final Set<ParseTree> incompleteScalarExpressions = new LinkedHashSet<>();
     private final List<SourceColumn> referenceCandidates = new ArrayList<>();
@@ -1411,8 +1412,10 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
 
     @Override
     public Void visitSetOperation(MySqlParser.SetOperationContext ctx) {
-        LineageResult leftResult = lineageForQueryTerm(ctx.left);
-        LineageResult rightResult = lineageForQueryTerm(ctx.right);
+        MySqlLineageVisitor leftVisitor = analyzeQueryTerm(ctx.left);
+        MySqlLineageVisitor rightVisitor = analyzeQueryTerm(ctx.right);
+        LineageResult leftResult = leftVisitor.result;
+        LineageResult rightResult = rightVisitor.result;
         for (TableRef table : leftResult.getInputTables()) {
             addInputTable(table, false);
         }
@@ -1421,8 +1424,84 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
         }
         LineageModelUtils.mergeColumnUsages(result, leftResult);
         LineageModelUtils.mergeColumnUsages(result, rightResult);
+        if (!insideSetBranch && ctx.UNION() != null && (hasWildcardOutput(leftResult) || hasWildcardOutput(rightResult))) {
+            List<ColumnLineage> left = leftVisitor.expandedSetBranch(ctx.left);
+            List<ColumnLineage> right = rightVisitor.expandedSetBranch(ctx.right);
+            if (left != null && right != null && left.size() == right.size() && hasUniqueOutputNames(left)) {
+                leftResult.setColumnLineage(left);
+                rightResult.setColumnLineage(right);
+            }
+        }
         result.setColumnLineage(LineageModelUtils.mergeSetColumnLineage(leftResult, rightResult));
         return null;
+    }
+
+    private static boolean hasWildcardOutput(LineageResult branch) {
+        return branch.getColumnLineage().stream().anyMatch(column -> "*".equals(column.getTarget().getName()));
+    }
+
+    private static boolean hasUniqueOutputNames(List<ColumnLineage> columns) {
+        Set<String> names = new LinkedHashSet<>();
+        for (ColumnLineage column : columns) {
+            if (!names.add(column.getTarget().getName().toLowerCase(Locale.ROOT))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private List<ColumnLineage> expandedSetBranch(MySqlParser.QueryTermContext term) {
+        MySqlParser.QueryTermContext unwrapped = unwrapSetBranch(term);
+        if (!(unwrapped instanceof MySqlParser.QueryTermDefaultContext)) {
+            return null;
+        }
+        MySqlParser.QueryPrimaryContext primary = ((MySqlParser.QueryTermDefaultContext) unwrapped).queryPrimary();
+        if (!(primary instanceof MySqlParser.QueryPrimaryDefaultContext)) {
+            return null;
+        }
+        List<MySqlParser.SelectItemContext> items = ((MySqlParser.QueryPrimaryDefaultContext) primary)
+                .querySpecification().selectClause().selectItemList().selectItem();
+        List<ColumnLineage> projections = result.getColumnLineage();
+        if (items.size() != projections.size()) {
+            return null;
+        }
+        List<ColumnLineage> expanded = new ArrayList<>();
+        for (int i = 0; i < items.size(); i++) {
+            ColumnLineage projection = projections.get(i);
+            if (items.get(i) instanceof MySqlParser.SelectExpressionContext) {
+                expanded.add(projection);
+                continue;
+            }
+            Map<String, List<ColumnRef>> derived = knownWildcardColumns(items.get(i));
+            if (derived != null) {
+                for (Map.Entry<String, List<ColumnRef>> column : derived.entrySet()) {
+                    expanded.add(LineageModelUtils.columnLineage(null, column.getKey(), column.getValue(), projection.getExpression()));
+                }
+                continue;
+            }
+            List<ColumnRef> sources = projection.getSources();
+            if (!"*".equals(projection.getTarget().getName()) || sources.size() != 1
+                    || ColumnSources.isIncomplete(sources) || context == null) {
+                return null;
+            }
+            ColumnRef source = sources.get(0);
+            if (source.getTable() == null || !"*".equals(source.getName())) {
+                return null;
+            }
+            Set<String> schema = context.getTableColumns().get(relationKey(source.getTable()));
+            if (!(schema instanceof LinkedHashSet) || schema.isEmpty()) {
+                return null;
+            }
+            Set<String> names = new LinkedHashSet<>();
+            for (String column : schema) {
+                if (column == null || column.isEmpty() || "*".equals(column) || !names.add(column.toLowerCase(Locale.ROOT))) {
+                    return null;
+                }
+                List<ColumnRef> ref = ColumnSources.complete(Collections.singletonList(new ColumnRef(source.getTable(), column)));
+                expanded.add(LineageModelUtils.columnLineage(null, column, ref, projection.getExpression()));
+            }
+        }
+        return expanded;
     }
 
     @Override
@@ -2157,8 +2236,13 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
     }
 
     private LineageResult lineageForQueryTerm(MySqlParser.QueryTermContext queryTerm) {
+        return analyzeQueryTerm(queryTerm).result;
+    }
+
+    private MySqlLineageVisitor analyzeQueryTerm(MySqlParser.QueryTermContext queryTerm) {
         LineageResult queryResult = new LineageResult();
         MySqlLineageVisitor queryVisitor = new MySqlLineageVisitor(queryResult, routineParameters);
+        queryVisitor.insideSetBranch = true;
         queryVisitor.setContext(context);
         queryVisitor.cteNames.addAll(cteNames);
         queryVisitor.tableAliases.putAll(tableAliases);
@@ -2173,7 +2257,7 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
         }
         queryVisitor.visit(queryTerm);
         queryVisitor.finalizeResult();
-        return queryResult;
+        return queryVisitor;
     }
 
     private void addColumnUsages(ColumnUsageType type, List<SourceColumn> sourceColumns) {

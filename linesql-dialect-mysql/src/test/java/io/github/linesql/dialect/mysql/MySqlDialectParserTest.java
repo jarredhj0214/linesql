@@ -1,6 +1,8 @@
 package io.github.linesql.dialect.mysql;
 
 import io.github.linesql.core.model.DiagnosticSeverity;
+import io.github.linesql.core.model.ColumnRef;
+import io.github.linesql.core.model.ColumnSourceStatus;
 import io.github.linesql.core.model.TableRef;
 import io.github.linesql.core.model.ColumnUsageType;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -33,6 +35,66 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 public class MySqlDialectParserTest {
+
+    @Test
+    public void alignsOrderedPhysicalWildcardsThroughAUnionCte() {
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("app.live", new LinkedHashSet<>(Arrays.asList("event_id", "amount")));
+        context.getTableColumns().put("app.archived", new LinkedHashSet<>(Arrays.asList("old_id", "old_total")));
+        String sql = "WITH combined AS (SELECT a.* FROM app.live a UNION ALL SELECT b.* FROM app.archived b) "
+                + "SELECT c.event_id, COUNT(c.event_id) AS event_count FROM combined c "
+                + "JOIN app.accounts d ON c.event_id=d.id GROUP BY c.event_id";
+
+        LineageResult result = LineSql.parse(sql, SqlDialect.MYSQL, context);
+
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertEquals(2, result.getColumnLineage().size());
+        for (int i = 0; i < 2; i++) {
+            List<ColumnRef> sources = result.getColumnLineage().get(i).getSources();
+            assertEquals(2, sources.size());
+            assertEquals(new TableRef(null, "app", "live"), sources.get(0).getTable());
+            assertEquals("event_id", sources.get(0).getName());
+            assertEquals(new TableRef(null, "app", "archived"), sources.get(1).getTable());
+            assertEquals("old_id", sources.get(1).getName());
+        }
+    }
+
+    @Test
+    public void alignsWildcardsOverExplicitDerivedProjectionsInAUnionCte() {
+        String sql = "WITH combined AS (SELECT a.* FROM (SELECT event_id, amount FROM app.live) a "
+                + "UNION ALL SELECT b.* FROM (SELECT old_id, old_total FROM app.archived) b) "
+                + "SELECT c.event_id, COUNT(c.event_id) AS event_count FROM combined c "
+                + "JOIN app.accounts d ON c.event_id=d.id GROUP BY c.event_id";
+
+        LineageResult result = LineSql.parse(sql, SqlDialect.MYSQL);
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertEquals(2, result.getColumnLineage().size());
+        for (int i = 0; i < 2; i++) {
+            List<ColumnRef> sources = result.getColumnLineage().get(i).getSources();
+            assertEquals(2, sources.size());
+            assertEquals(new TableRef(null, "app", "live"), sources.get(0).getTable());
+            assertEquals("event_id", sources.get(0).getName());
+            assertEquals(new TableRef(null, "app", "archived"), sources.get(1).getTable());
+            assertEquals("old_id", sources.get(1).getName());
+        }
+    }
+
+    @Test
+    public void leavesAUnionColumnUnresolvedIfEitherWildcardWidthIsUnverified() {
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("app.live", new LinkedHashSet<>(Arrays.asList("event_id", "amount")));
+        String sql = "WITH combined AS (SELECT * FROM app.live UNION ALL SELECT * FROM app.archived) "
+                + "SELECT c.event_id FROM combined c";
+
+        LineageResult result = LineSql.parse(sql, SqlDialect.MYSQL, context);
+        assertTrue(result.getColumnLineage().isEmpty());
+        assertEquals(ColumnSourceStatus.UNRESOLVED, result.getUnresolvedColumns().get(0).getSourceStatus());
+
+        context.getTableColumns().put("app.archived", new LinkedHashSet<>(Collections.singletonList("old_id")));
+        LineageResult mismatched = LineSql.parse(sql, SqlDialect.MYSQL, context);
+        assertTrue(mismatched.getColumnLineage().isEmpty());
+        assertEquals(ColumnSourceStatus.UNRESOLVED, mismatched.getUnresolvedColumns().get(0).getSourceStatus());
+    }
 
     @Test
     public void usesUnqualifiedMySqlHandlerNameForQualifiedOpen() {
