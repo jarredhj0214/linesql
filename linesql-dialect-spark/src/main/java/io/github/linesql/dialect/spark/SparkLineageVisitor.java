@@ -77,7 +77,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     private boolean expandWildcardInSchemaOrder;
     private boolean correlatedScope;
     private SqlBaseParser.SelectClauseContext positionalInsertSelect;
-    private boolean inlineInsertWidthMismatch;
+    private boolean insertProjectionWidthMismatch;
     private int pipeOutputProjectionStart = -1;
     private int pipeAliasSequence;
     private boolean pipeRetainsInputColumns;
@@ -1604,6 +1604,17 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         if (queryDepth > 1 || result.getStatementType() == StatementType.INSERT && insertTargetColumns.isEmpty()) {
             return visitChildren(ctx);
         }
+        if (result.getStatementType() == StatementType.INSERT) {
+            int targetWidth = insertTargetColumns.size();
+            for (SqlBaseParser.ExpressionContext row : table.expression()) {
+                int rowWidth = inlineTableFields(row).size();
+                if (rowWidth != targetWidth) {
+                    insertProjectionWidthMismatch = true;
+                    addInsertTargetWidthMismatch(rowWidth, targetWidth);
+                    break;
+                }
+            }
+        }
         List<String> aliases = tableAliasColumnNames(table.tableAlias());
         List<List<SourceColumn>> columns = inlineTableSources(table);
         for (int i = 0; i < columns.size(); i++) {
@@ -1862,7 +1873,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         boolean orderedInlineWrite = ctx == positionalInsertSelect && inlineFields.size() == 1
                 && !insertTargetColumns.isEmpty();
         if (orderedInlineWrite && width != insertTargetColumns.size()) {
-            inlineInsertWidthMismatch = true;
+            insertProjectionWidthMismatch = true;
             addInsertTargetWidthMismatch(width, insertTargetColumns.size());
         }
         int inlinePositionOffset = 0;
@@ -3790,7 +3801,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
                 columnLineage.add(lineage);
             }
         }
-        if (inlineInsertWidthMismatch && targetTable != null) {
+        if (insertProjectionWidthMismatch && targetTable != null) {
             bindKnownInsertPrefix(targetTable, columnLineage, unresolvedPositions, 0);
             return;
         }

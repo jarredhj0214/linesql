@@ -129,7 +129,7 @@ LineSQL keeps one public dialect when syntax differences are mostly connector op
 | DDL affected table | PARTIAL | COVERED | N/A | N/A | P2 |
 | Spark extensions | PARTIAL | PARTIAL | PARTIAL | PARTIAL | P1 |
 
-Spark pipe `SET` resolves replacement expressions in order and preserves original values when a column is qualified by its existing table alias. Spark inline `VALUES` maps explicit INSERT targets by position. The parser records `QUALIFY` window dependencies through direct expressions and projection aliases.
+Spark pipe `SET` resolves replacement expressions in order and preserves original values when a column is qualified by its existing table alias. Spark inline `VALUES` maps explicit INSERT targets by position when every row matches the target width. A row with a different width leaves the destination positions unresolved. The parser records `QUALIFY` window dependencies through direct expressions and projection aliases.
 
 Spark can bind a single physical-table wildcard to explicit CTE and derived-table column aliases when `ParseContext` supplies the complete schema in column order as a `LinkedHashSet`.
 
