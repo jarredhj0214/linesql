@@ -1,4 +1,4 @@
-select user_id, small_total, large_total
+select user_id, small, large
 from (
   select user_id, category, amount
   from ods.orders
