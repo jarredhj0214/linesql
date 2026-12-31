@@ -307,6 +307,35 @@ public class SparkDialectParserTest {
     }
 
     @Test
+    public void bindsOrderingThroughAQualifiedJoinWildcard() {
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("demo.orders", new LinkedHashSet<>(Arrays.asList("id", "amount")));
+        SparkDialectParser parser = new SparkDialectParser();
+        for (String join : Arrays.asList("ON o.id = t.id", "USING (id)")) {
+            String sql = "SELECT o.*, t.label FROM demo.orders o JOIN demo.tags t " + join + " ORDER BY 2";
+            LineageResult result = parser.parse(sql, ParseOptions.defaults(), context);
+            List<ColumnUsage> ordering = result.getColumnUsages().stream()
+                    .filter(usage -> usage.getType() == ColumnUsageType.ORDER_BY).collect(Collectors.toList());
+            assertEquals(sql, 1, ordering.size());
+            assertEquals("orders", ordering.get(0).getColumn().getTable().getName());
+            assertEquals("amount", ordering.get(0).getColumn().getName());
+        }
+    }
+
+    @Test
+    public void leavesAmbiguousJoinWildcardOffsetsUnbound() {
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("demo.orders", new LinkedHashSet<>(Arrays.asList("id", "amount")));
+        context.getTableColumns().put("demo.tags", new LinkedHashSet<>(Arrays.asList("id", "label")));
+        SparkDialectParser parser = new SparkDialectParser();
+        for (String sql : Arrays.asList("SELECT * FROM demo.orders o JOIN demo.tags t USING (id) ORDER BY 2",
+                "SELECT o.* FROM demo.orders o JOIN demo.tags o ON 1=1 ORDER BY 2")) {
+            LineageResult result = parser.parse(sql, ParseOptions.defaults(), context);
+            assertFalse(sql, result.getColumnUsages().stream().anyMatch(usage -> usage.getType() == ColumnUsageType.ORDER_BY));
+        }
+    }
+
+    @Test
     public void stopsOrderingOffsetsAtTheFirstUnknownWildcard() {
         SparkDialectParser parser = new SparkDialectParser();
         ParseContext context = new ParseContext();

@@ -2501,24 +2501,47 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
                 continue;
             }
             if (suppressStarColumnLineage || !lateralViewOutputs.isEmpty() || !unknownLateralViewAliases.isEmpty()
-                    || visibleRelations.size() != 1 || visibleRelations.get(0).table == null) {
+                    || visibleRelations.isEmpty()) {
                 break;
             }
             List<StarSource> sources = starSources(projection.starQualifier);
             if (sources.size() != 1 || sources.get(0).table == null) {
                 break;
             }
-            List<String> columns = orderedSchemaStarColumns(sources.get(0).table, projection);
+            TableRef table = sources.get(0).table;
+            TableRef visibleTable = visibleRelations.size() == 1 ? visibleRelations.get(0).table
+                    : uniqueVisibleTableForStar(projection.starQualifier);
+            if (!table.equals(visibleTable)) {
+                break;
+            }
+            List<String> columns = orderedSchemaStarColumns(table, projection);
             if (columns == null) {
                 // An unknown width makes any projected position after this star unknown.
                 break;
             }
             if (position < columns.size()) {
-                return singletonColumnRef(sources.get(0).table, columns.get(position));
+                return singletonColumnRef(table, columns.get(position));
             }
             position -= columns.size();
         }
         return Collections.emptyList();
+    }
+
+    private TableRef uniqueVisibleTableForStar(String qualifier) {
+        if (qualifier == null || visibleRelationCount != visibleRelations.size()) {
+            return null;
+        }
+        TableRef table = null;
+        for (VisibleRelation relation : visibleRelations) {
+            if (!qualifier.equalsIgnoreCase(relation.qualifier)) {
+                continue;
+            }
+            if (table != null || relation.table == null) {
+                return null;
+            }
+            table = relation.table;
+        }
+        return table;
     }
 
     private boolean hasFixedOrderByPositions(SqlBaseParser.RegularQuerySpecificationContext query) {
