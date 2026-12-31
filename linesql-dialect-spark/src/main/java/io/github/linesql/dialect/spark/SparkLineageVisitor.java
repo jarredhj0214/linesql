@@ -2553,10 +2553,22 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
                 break;
             }
             List<StarSource> sources = starSources(projection.starQualifier);
-            if (sources.size() != 1 || sources.get(0).table == null) {
+            if (sources.size() != 1) {
                 break;
             }
-            TableRef table = sources.get(0).table;
+            StarSource source = sources.get(0);
+            if (source.columns != null) {
+                List<ColumnLineage> columns = orderedDerivedStarColumns(source, projection);
+                if (columns == null) {
+                    break;
+                }
+                if (position < columns.size()) {
+                    return columns.get(position).getSources();
+                }
+                position -= columns.size();
+                continue;
+            }
+            TableRef table = source.table;
             TableRef visibleTable = visibleRelations.size() == 1 ? visibleRelations.get(0).table
                     : uniqueVisibleTableForStar(projection.starQualifier);
             if (!table.equals(visibleTable)) {
@@ -2573,6 +2585,40 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             position -= columns.size();
         }
         return Collections.emptyList();
+    }
+
+    private List<ColumnLineage> orderedDerivedStarColumns(StarSource source, Projection projection) {
+        if (projection.hasNestedStarExclusion || visibleRelationCount != visibleRelations.size()) {
+            return null;
+        }
+        String qualifier = projection.starQualifier;
+        VisibleRelation owner = null;
+        for (VisibleRelation relation : visibleRelations) {
+            if (qualifier == null || qualifier.equalsIgnoreCase(relation.qualifier)) {
+                if (owner != null || relation.derivedName == null) {
+                    return null;
+                }
+                owner = relation;
+            }
+        }
+        if (owner == null || derivedColumnLineage.get(owner.derivedName) != source.columns) {
+            return null;
+        }
+        List<ColumnLineage> positions = derivedOutputPositions.get(source.columns);
+        if (positions == null) {
+            return null;
+        }
+        List<ColumnLineage> included = new ArrayList<>(positions.size());
+        for (ColumnLineage column : positions) {
+            String name = column.getTarget().getName();
+            if ("*".equals(name) || column.getExpression() == null && ColumnSources.isIncomplete(column.getSources())) {
+                return null;
+            }
+            if (!projection.excludedStarColumns.contains(name.toLowerCase(Locale.ROOT))) {
+                included.add(column);
+            }
+        }
+        return included;
     }
 
     private TableRef uniqueVisibleTableForStar(String qualifier) {
