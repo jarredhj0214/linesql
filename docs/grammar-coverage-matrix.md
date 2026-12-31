@@ -135,7 +135,7 @@ Spark can bind a single physical-table wildcard to explicit CTE and derived-tabl
 
 If a wildcard has unknown width within an explicitly renamed CTE or derived table, Spark preserves the positions before it. Referencing an alias at or after the wildcard returns `COLUMN_LINEAGE_PARTIAL`. A constant in the resolved prefix remains a source-free output.
 
-Ordered schemas also let Spark expand set-operation wildcards and bind branch and INSERT outputs by position. When a branch has an unknown-width wildcard, Spark retains proven edges and reports partial lineage where positions are uncertain. If multiple derived inputs use the same qualifier, Spark resolves uniquely named columns and keeps duplicate names unresolved.
+Ordered schemas also let Spark expand set-operation wildcards and bind branch and INSERT outputs by position. For a scalar INSERT projection without a target column list, Spark uses the ordered target schema only when the projection width matches. A width mismatch retains the observed sources and reports partial lineage. When a branch has an unknown-width wildcard, Spark retains proven edges and reports partial lineage where positions are uncertain. If multiple derived inputs use the same qualifier, Spark resolves uniquely named columns and keeps duplicate names unresolved.
 
 For a bare column in a mixed join, Spark uses complete physical schemas and known derived projections to find the sole owner. Resolved, source-free, partial, and unresolved states carry through that lookup.
 
