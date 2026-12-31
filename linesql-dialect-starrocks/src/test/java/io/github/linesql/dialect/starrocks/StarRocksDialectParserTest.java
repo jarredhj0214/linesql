@@ -37,6 +37,35 @@ import static org.junit.Assert.assertTrue;
 
 public class StarRocksDialectParserTest {
     @Test
+    public void retainsUnnamedAggregatesAndConstantsInStandaloneSelects() {
+        LineageResult result = new StarRocksDialectParser().parse(
+                "SELECT COUNT(*), SUM(o.amount), 7 FROM sales.orders o",
+                ParseOptions.defaults(), new ParseContext());
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        List<ColumnLineage> columns = result.getColumnLineage();
+        assertEquals(3, columns.size());
+        assertEquals("COUNT(*)", columns.get(0).getTarget().getName());
+        assertEquals(ColumnSourceStatus.SOURCE_FREE, columns.get(0).getSourceStatus());
+        assertEquals("SUM(o.amount)", columns.get(1).getTarget().getName());
+        assertEquals(ColumnSourceStatus.RESOLVED, columns.get(1).getSourceStatus());
+        assertEquals("amount", columns.get(1).getSources().get(0).getName());
+        assertEquals("7", columns.get(2).getTarget().getName());
+        assertEquals(ColumnSourceStatus.SOURCE_FREE, columns.get(2).getSourceStatus());
+    }
+
+    @Test
+    public void keepsAnUnnamedAggregateWithAnUnknownColumnUnresolved() {
+        LineageResult result = new StarRocksDialectParser().parse(
+                "SELECT SUM(unknown_amount) FROM sales.orders o JOIN sales.payments p ON o.id=p.order_id",
+                ParseOptions.defaults(), new ParseContext());
+        assertEquals(1, result.getUnresolvedColumns().size());
+        assertEquals("SUM(unknown_amount)", result.getUnresolvedColumns().get(0).getTarget().getName());
+        assertEquals(ColumnSourceStatus.UNRESOLVED, result.getUnresolvedColumns().get(0).getSourceStatus());
+        assertTrue(result.getDiagnostics().stream()
+                .anyMatch(diagnostic -> "COLUMN_LINEAGE_PARTIAL".equals(diagnostic.getCode())));
+    }
+
+    @Test
     public void resolvesStringProjectionAliasesThroughCtesAndWrites() {
         String sql = "INSERT INTO app.report (billing_total, marker) "
                 + "WITH pricing AS (SELECT amount + fee AS \"Order Total\", 1 'customer\\'s flag' FROM app.orders) "
