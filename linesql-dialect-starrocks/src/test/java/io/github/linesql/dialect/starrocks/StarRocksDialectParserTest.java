@@ -112,6 +112,33 @@ public class StarRocksDialectParserTest {
     }
 
     @Test
+    public void preservesSourcesInAParenthesizedCommaJoin() {
+        String sql = "SELECT a.id, b.net_amount, c.customer_name FROM (sales.orders a, sales.amounts b) "
+                + "JOIN sales.customers c ON a.customer_id = c.id WHERE b.currency = 'USD'";
+        LineageResult result = LineSql.parse(sql, SqlDialect.STARROCKS);
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertEquals(list("sales.orders", "sales.amounts", "sales.customers"), tableNames(result.getInputTables()));
+        assertColumnLineage(list("id <- sales.orders.id", "net_amount <- sales.amounts.net_amount",
+                "customer_name <- sales.customers.customer_name"), result);
+        assertEquals(list("JOIN_ON:sales.orders.customer_id", "JOIN_ON:sales.customers.id", "WHERE:sales.amounts.currency"),
+                result.getColumnUsages().stream().map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList()));
+    }
+
+    @Test
+    public void expandsParenthesizedCommaJoinWildcardsInRelationOrder() {
+        ParseContext schemas = new ParseContext();
+        schemas.getTableColumns().put("sales.orders", new LinkedHashSet<>(list("id", "customer_id")));
+        schemas.getTableColumns().put("sales.amounts", new LinkedHashSet<>(list("net_amount", "currency")));
+        LineageResult result = LineSql.parse("SELECT * EXCLUDE (customer_id) FROM (sales.orders a, sales.amounts b) "
+                + "ORDER BY 2", SqlDialect.STARROCKS, schemas);
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertColumnLineage(list("id <- sales.orders.id", "net_amount <- sales.amounts.net_amount",
+                "currency <- sales.amounts.currency"), result);
+        assertEquals(list("ORDER_BY:sales.amounts.net_amount"), result.getColumnUsages().stream()
+                .map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList()));
+    }
+
+    @Test
     public void resolvesJoinPredicatesAgainstInputsInsteadOfOutputAliases() {
         ParseContext context = new ParseContext();
         context.getTableColumns().put("sales.orders", new LinkedHashSet<>(Arrays.asList("ref", "amount")));
