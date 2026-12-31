@@ -38,6 +38,38 @@ import static org.junit.Assert.assertTrue;
 
 public class StarRocksDialectParserTest {
     @Test
+    public void usesKnownInputNamesBeforeStarRocksGroupingAliases() {
+        ParseContext schemas = new ParseContext();
+        schemas.getTableColumns().put("sales.orders", new LinkedHashSet<>(Arrays.asList("status", "amount")));
+        String sql = "SELECT SUM(o.amount) AS status FROM sales.orders o "
+                + "GROUP BY status HAVING status > 0 ORDER BY status";
+        LineageResult result = LineSql.parse(sql, SqlDialect.STARROCKS, schemas);
+        assertEquals(Arrays.asList("GROUP_BY:sales.orders.status", "HAVING:sales.orders.status",
+                        "ORDER_BY:sales.orders.amount"),
+                result.getColumnUsages().stream().map(StarRocksDialectParserTest::columnUsageName)
+                        .collect(Collectors.toList()));
+    }
+
+    @Test
+    public void respectsSessionAndStatementStarRocksGroupingAliasSettings() {
+        ParseContext schemas = new ParseContext();
+        schemas.getTableColumns().put("sales.orders", new LinkedHashSet<>(Arrays.asList("status", "amount")));
+        String plain = "SELECT o.amount AS status FROM sales.orders o GROUP BY status";
+        String hinted = "SELECT /*+ SET_VAR(enable_groupby_use_output_alias=true) */ "
+                + "o.amount AS status FROM sales.orders o GROUP BY status";
+        String aggregate = "SELECT SUM(o.amount) AS status FROM sales.orders o GROUP BY status";
+        String script = plain + "; SET @@session.enable_groupby_use_output_alias = true; "
+                + plain + "; " + aggregate + "; " + hinted.replace("alias=true", "alias='false'") + "; " + plain
+                + "; SET enable_groupby_use_output_alias = false; " + plain + "; " + hinted + "; " + plain + ";";
+        assertEquals(Arrays.asList("status", "amount", "status", "status", "amount", "status", "amount", "status"),
+                LineSql.parseScript(script, SqlDialect.STARROCKS, schemas).stream()
+                        .filter(result -> result.getStatementType() == StatementType.SELECT)
+                        .flatMap(result -> result.getColumnUsages().stream())
+                        .filter(usage -> usage.getType() == ColumnUsageType.GROUP_BY)
+                        .map(usage -> usage.getColumn().getName()).collect(Collectors.toList()));
+    }
+
+    @Test
     public void resolvesWhereAgainstInputsAndOrderByAgainstOutputAliases() {
         for (String sql : Arrays.asList(
                 "SELECT o.amount AS status FROM sales.orders o WHERE status > 0 ORDER BY status",
