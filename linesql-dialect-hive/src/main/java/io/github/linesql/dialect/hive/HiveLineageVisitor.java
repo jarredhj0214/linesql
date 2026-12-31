@@ -7,6 +7,7 @@ import io.github.linesql.core.model.ColumnUsageType;
 import io.github.linesql.core.model.Diagnostic;
 import io.github.linesql.core.model.LineageResult;
 import io.github.linesql.core.model.ParseContext;
+import io.github.linesql.core.model.SqlDialect;
 import io.github.linesql.core.model.StatementType;
 import io.github.linesql.core.model.TableRef;
 import io.github.linesql.core.util.LineageModelUtils;
@@ -23,8 +24,16 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
+    private static final String ORDER_BY_POSITION_SETTING = "hive.orderby.position.alias";
+    private static final String GROUP_BY_POSITION_SETTING = "hive.groupby.position.alias";
+    private static final String LEGACY_POSITION_SETTING = "hive.groupby.orderby.position.alias";
+    private static final Pattern POSITION_ASSIGNMENT = Pattern.compile(
+            "SET(hive\\.(?:groupby\\.orderby|groupby|orderby)\\.position\\.alias)=(true|false)", Pattern.CASE_INSENSITIVE);
+
     private boolean preserveDerivedPositions;
     private final LineageResult result;
     private final Set<ParseTree> incompleteScalarExpressions = new LinkedHashSet<>();
@@ -742,6 +751,13 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
     @Override
     public Void visitSetStmt(HiveParser.SetStmtContext ctx) {
         result.setStatementType(StatementType.CONTROL);
+        if (context != null) {
+            Matcher assignment = POSITION_ASSIGNMENT.matcher(ctx.getText());
+            if (assignment.matches()) {
+                context.getSessionStringVariables(SqlDialect.HIVE).put(
+                        assignment.group(1).toLowerCase(Locale.ROOT), assignment.group(2).toLowerCase(Locale.ROOT));
+            }
+        }
         return null;
     }
 
@@ -1302,8 +1318,15 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
 
     @Override
     public Void visitGroupByClause(HiveParser.GroupByClauseContext ctx) {
+        boolean positional = usesPositions(GROUP_BY_POSITION_SETTING, false) && ctx.legacyGroupByModifier() == null
+                && ctx.groupByItem().stream().allMatch(item -> item.expression() != null);
+        HiveParser.SelectClauseContext select = ((HiveParser.QuerySpecificationContext) ctx.getParent()).selectClause();
         for (HiveParser.GroupByItemContext item : ctx.groupByItem()) {
-            addColumnUsages(ColumnUsageType.GROUP_BY, sourceColumns(item));
+            if (positional && item.expression().getText().matches("[0-9]+")) {
+                addSelectPositionUsage(select, sortOrdinal(item.expression().getText()), ColumnUsageType.GROUP_BY);
+            } else {
+                addColumnUsages(ColumnUsageType.GROUP_BY, sourceColumns(item));
+            }
         }
         return visitChildren(ctx);
     }
@@ -1398,18 +1421,17 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
     @Override
     public Void visitQueryOrganization(HiveParser.QueryOrganizationContext ctx) {
         HiveParser.QueryTermContext term = ctx.getParent() instanceof HiveParser.QueryContext
-                ? ((HiveParser.QueryContext) ctx.getParent()).queryTerm() : null;
-        boolean setQuery = term != null && unwrapQueryTerm(term) instanceof HiveParser.SetOperationContext;
+                ? unwrapQueryTerm(((HiveParser.QueryContext) ctx.getParent()).queryTerm()) : null;
+        boolean setQuery = term instanceof HiveParser.SetOperationContext;
+        HiveParser.SelectClauseContext select = setQuery ? null : explicitSelect(term);
         for (HiveParser.SortItemContext sortItem : ctx.sortItem()) {
-            if (setQuery) {
-                String key = sortItem.expression().getText();
-                int ordinal = ctx.sortByItems.contains(sortItem) ? -1 : sortOrdinal(key);
-                List<ColumnLineage> lineages = result.getColumnLineage();
-                if (ordinal >= 0 && ordinal < lineages.size() && lineages.size() == setOutputWidth(term)) {
-                    LineageModelUtils.addColumnUsages(result, ColumnUsageType.ORDER_BY, lineages.get(ordinal).getSources());
-                } else if (ordinal < 0) {
-                    LineageModelUtils.addSetOrderByUsage(result, cleanIdentifier(key));
+            String key = sortItem.expression().getText();
+            if (!ctx.sortByItems.contains(sortItem) && key.matches("[0-9]+")) {
+                if (usesPositions(ORDER_BY_POSITION_SETTING, true)) {
+                    addOrderPositionUsage(term, select, sortOrdinal(key), setQuery);
                 }
+            } else if (setQuery) {
+                LineageModelUtils.addSetOrderByUsage(result, cleanIdentifier(key));
             } else {
                 addColumnUsages(ColumnUsageType.ORDER_BY, sourceColumns(sortItem.expression()));
             }
@@ -1668,6 +1690,43 @@ class HiveLineageVisitor extends HiveParserBaseVisitor<Void> {
             }
         }
         return select;
+    }
+
+    private boolean usesPositions(String setting, boolean defaultValue) {
+        if (context == null) {
+            return defaultValue;
+        }
+        Map<String, String> settings = context.getSessionStringVariables(SqlDialect.HIVE);
+        String value = settings.get(setting);
+        return "true".equalsIgnoreCase(settings.get(LEGACY_POSITION_SETTING))
+                || (value == null ? defaultValue : "true".equalsIgnoreCase(value));
+    }
+
+    private void addOrderPositionUsage(HiveParser.QueryTermContext term, HiveParser.SelectClauseContext select,
+                                       int ordinal, boolean setQuery) {
+        if (ordinal < 0) {
+            return;
+        }
+        if (setQuery) {
+            List<ColumnLineage> lineages = result.getColumnLineage();
+            if (ordinal < lineages.size() && lineages.size() == setOutputWidth(term)) {
+                LineageModelUtils.addColumnUsages(result, ColumnUsageType.ORDER_BY, lineages.get(ordinal).getSources());
+            }
+        } else {
+            addSelectPositionUsage(select, ordinal, ColumnUsageType.ORDER_BY);
+        }
+    }
+
+    private void addSelectPositionUsage(HiveParser.SelectClauseContext select, int ordinal, ColumnUsageType usage) {
+        if (select == null || select.selectItemList() == null || ordinal < 0
+                || ordinal >= select.selectItemList().selectItem().size()) {
+            return;
+        }
+        HiveParser.SelectItemContext item = select.selectItemList().selectItem(ordinal);
+        if (item instanceof HiveParser.SelectExpressionContext) {
+            HiveParser.ExpressionContext expression = ((HiveParser.SelectExpressionContext) item).expression();
+            addColumnUsages(usage, sourceColumns(expression), false);
+        }
     }
 
     private static int sortOrdinal(String key) {

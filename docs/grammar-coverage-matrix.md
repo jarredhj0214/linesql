@@ -344,6 +344,8 @@ writes, schema changes, and the Iceberg and Paimon fixtures.
 
 ### Hive
 
+[Hive projection positions](https://hive.apache.org/docs/latest/user/configuration-properties/#hiveorderbypositionalias) follow the Hive 2.2 and later defaults. `ORDER BY` positions are enabled by default, and ordinary `GROUP BY` positions require an explicit setting. `SORT BY` numeric expressions stay literals, and an `ORDER BY` position with a select-list wildcard stays unbound. The Hive 2.3.9 analyzer verified these behaviors on synthetic statements.
+
 | Domain | Grammar status | Table lineage | Column lineage | Column usage | Priority |
 | --- | --- | --- | --- | --- | --- |
 | Statement dispatch | PARTIAL | COVERED | PARTIAL | PARTIAL | P0 |
