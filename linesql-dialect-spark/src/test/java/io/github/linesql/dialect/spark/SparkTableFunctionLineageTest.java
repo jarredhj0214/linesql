@@ -80,6 +80,37 @@ public class SparkTableFunctionLineageTest {
     }
 
     @Test
+    public void resolvesInlineTransformedStructFieldsAndCapturedColumns() {
+        String sql = "WITH shaped AS (SELECT o.id, INLINE(TRANSFORM(o.items, x -> NAMED_STRUCT("
+                + "'amount', x.amount + o.tax, 'state', 'ok', 'tag', o.tag))), o.batch FROM sales.orders o) "
+                + "SELECT id, amount, state, tag, batch FROM shaped";
+        LineageResult result = LineSql.parse(sql, SqlDialect.SPARK);
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        List<ColumnLineage> columns = result.getColumnLineage();
+        assertEquals(Arrays.asList("id", "amount", "state", "tag", "batch"), columns.stream()
+                .map(column -> column.getTarget().getName()).collect(Collectors.toList()));
+        assertEquals(Arrays.asList("items", "tax"), columns.get(1).getSources().stream()
+                .map(ColumnRef::getName).collect(Collectors.toList()));
+        assertEquals(ColumnSourceStatus.SOURCE_FREE, columns.get(2).getSourceStatus());
+        assertEquals("tag", columns.get(3).getSources().get(0).getName());
+        assertEquals("batch", columns.get(4).getSources().get(0).getName());
+    }
+
+    @Test
+    public void keepsInlineTransformSourcesThroughDeclaredOutputPositions() {
+        String sql = "INSERT INTO mart.summary (net_value, marker) SELECT "
+                + "INLINE(TRANSFORM(o.items, x -> NAMED_STRUCT('amount', x.amount, 'state', 'ok'))) "
+                + "AS (derived_amount, derived_marker) FROM sales.orders o";
+        LineageResult result = LineSql.parse(sql, SqlDialect.SPARK);
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        List<ColumnLineage> columns = result.getColumnLineage();
+        assertEquals(Arrays.asList("net_value", "marker"), columns.stream()
+                .map(column -> column.getTarget().getName()).collect(Collectors.toList()));
+        assertEquals("items", columns.get(0).getSources().get(0).getName());
+        assertEquals(ColumnSourceStatus.SOURCE_FREE, columns.get(1).getSourceStatus());
+    }
+
+    @Test
     public void preservesConstantLateralViewOutputColumns() {
         for (String selected : new String[]{"group_name", "item.group_name"}) {
             LineageResult result = LineSql.parse("SELECT " + selected + " LATERAL VIEW explode(split('A,B', ',')) item AS group_name", SqlDialect.SPARK);

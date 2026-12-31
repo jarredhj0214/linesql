@@ -1839,15 +1839,24 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             return visitChildren(ctx);
         }
         List<SqlBaseParser.NamedExpressionContext> expressions = ctx.namedExpressionSeq().namedExpression();
+        int inlinePositionOffset = 0;
         for (int i = 0; i < expressions.size(); i++) {
             SqlBaseParser.NamedExpressionContext namedExpression = expressions.get(i);
+            int position = i + inlinePositionOffset;
+            if (insertTargetColumns.isEmpty() || expressions.size() == 1) {
+                int width = collectInlineProjections(namedExpression, position);
+                if (width > 0) {
+                    inlinePositionOffset += width - 1;
+                    continue;
+                }
+            }
             selectExpressionCount++;
             boolean positional = preserveProjectionPositions
-                    || (ctx == positionalInsertSelect && i < insertTargetColumns.size());
+                    || (ctx == positionalInsertSelect && position < insertTargetColumns.size());
             if (!containsSubquery(namedExpression.expression())) {
                 referenceCandidates.addAll(sourceColumns(namedExpression.expression()));
             }
-            Projection projection = projection(namedExpression, i,
+            Projection projection = projection(namedExpression, position,
                     positional || result.getStatementType() == StatementType.SELECT);
             if (namedExpression.identifierList() != null) {
                 outputColumnNames.addAll(identifierNames(namedExpression.identifierList()));
@@ -1863,7 +1872,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
                     projectionWindowReferences.put(projection, windowReferences);
                 }
             } else if (namedExpression.identifierList() != null) {
-                List<Projection> multiAliasProjections = multiAliasProjections(namedExpression, i);
+                List<Projection> multiAliasProjections = multiAliasProjections(namedExpression, position);
                 if (!multiAliasProjections.isEmpty()) {
                     projections.addAll(multiAliasProjections);
                 } else {
@@ -1876,6 +1885,44 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             collectInlineWindowUsages(namedExpression.expression());
         }
         return null;
+    }
+
+    private int collectInlineProjections(SqlBaseParser.NamedExpressionContext item, int position) {
+        SqlBaseParser.ExpressionContext expression = item.expression();
+        String first = expression.getStart().getText();
+        if (!"inline".equalsIgnoreCase(first) && !"inline_outer".equalsIgnoreCase(first)) {
+            return 0;
+        }
+        SqlBaseParser.FunctionCallContext inline = directFunctionCall(expression);
+        if (inline == null || !expression.getText().equals(inline.getText()) || inline.argument.size() != 1
+                || containsSubquery(expression)
+                || !("inline".equalsIgnoreCase(inline.functionName().getText())
+                     || "inline_outer".equalsIgnoreCase(inline.functionName().getText()))
+                || inline.argument.get(0).expression() == null) {
+            return 0;
+        }
+        Map<String, List<SourceColumn>> fields = inlineFieldSources(
+                Collections.singletonList(inline.argument.get(0).expression()));
+        if (fields.isEmpty() || (!insertTargetColumns.isEmpty() && insertTargetColumns.size() != fields.size())) {
+            return 0;
+        }
+        List<String> aliases = identifierNames(item.identifierList());
+        if (item.name != null) {
+            aliases = Collections.singletonList(cleanIdentifier(item.name.getText()));
+        }
+        if (!aliases.isEmpty() && aliases.size() != fields.size()) {
+            return 0;
+        }
+        referenceCandidates.addAll(sourceColumns(expression));
+        selectExpressionCount += fields.size();
+        int fieldIndex = 0;
+        for (Map.Entry<String, List<SourceColumn>> field : fields.entrySet()) {
+            String name = aliases.isEmpty() ? field.getKey() : aliases.get(fieldIndex);
+            outputColumnNames.add(name);
+            projections.add(new Projection(field.getValue(), name, expression.getText(), position + fieldIndex));
+            fieldIndex++;
+        }
+        return fields.size();
     }
 
     private Projection withScalarSubquerySources(Projection projection, SqlBaseParser.NamedExpressionContext ctx) {
@@ -2703,13 +2750,18 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             return Collections.emptyMap();
         }
         SqlBaseParser.ExpressionContext collection = expressions.get(0);
-        SqlBaseParser.FunctionCallContext array = directFunctionCall(collection);
-        if (array == null || !collection.getText().equals(array.getText())
-                || !"array".equalsIgnoreCase(array.functionName().getText())) {
+        SqlBaseParser.FunctionCallContext function = directFunctionCall(collection);
+        if (function == null || !collection.getText().equals(function.getText())) {
+            return Collections.emptyMap();
+        }
+        if ("transform".equalsIgnoreCase(function.functionName().getText())) {
+            return transformedStructFieldSources(function);
+        }
+        if (!"array".equalsIgnoreCase(function.functionName().getText())) {
             return Collections.emptyMap();
         }
         Map<String, List<SourceColumn>> fields = new LinkedHashMap<>();
-        for (SqlBaseParser.FunctionArgumentContext row : array.argument) {
+        for (SqlBaseParser.FunctionArgumentContext row : function.argument) {
             Map<String, List<SourceColumn>> rowFields = namedStructFieldSources(row.expression());
             if (rowFields.isEmpty()) {
                 return Collections.emptyMap();
@@ -2723,6 +2775,45 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             }
         }
         return fields;
+    }
+
+    private static Map<String, List<SourceColumn>> transformedStructFieldSources(
+            SqlBaseParser.FunctionCallContext transform) {
+        if (transform.argument.size() != 2) {
+            return Collections.emptyMap();
+        }
+        SqlBaseParser.ExpressionContext input = transform.argument.get(0).expression();
+        ParseTree body = transform.argument.get(1).expression();
+        while (body != null && body.getChildCount() == 1 && !(body instanceof SqlBaseParser.LambdaContext)) {
+            body = body.getChild(0);
+        }
+        if (input == null || !(body instanceof SqlBaseParser.LambdaContext)
+                || containsSubquery(input) || containsSubquery(body)) {
+            return Collections.emptyMap();
+        }
+        SqlBaseParser.LambdaContext lambda = (SqlBaseParser.LambdaContext) body;
+        Set<String> parameters = new LinkedHashSet<>();
+        for (SqlBaseParser.IdentifierContext identifier : lambda.identifier()) {
+            parameters.add(cleanIdentifier(identifier.getText()).toLowerCase(Locale.ROOT));
+        }
+        if (parameters.isEmpty() || parameters.size() > 2 || parameters.size() != lambda.identifier().size()) {
+            return Collections.emptyMap();
+        }
+        Map<String, List<SourceColumn>> fields = namedStructFieldSources(lambda.expression());
+        List<SourceColumn> arraySources = sourceColumns(input);
+        Map<String, List<SourceColumn>> mapped = new LinkedHashMap<>();
+        for (Map.Entry<String, List<SourceColumn>> field : fields.entrySet()) {
+            Set<SourceColumn> sources = new LinkedHashSet<>();
+            for (SourceColumn source : field.getValue()) {
+                if (!source.path.isEmpty() && parameters.contains(source.path.get(0).toLowerCase(Locale.ROOT))) {
+                    sources.addAll(arraySources);
+                } else {
+                    sources.add(source);
+                }
+            }
+            mapped.put(field.getKey(), new ArrayList<>(sources));
+        }
+        return mapped;
     }
 
     private static Map<String, List<SourceColumn>> namedStructFieldSources(SqlBaseParser.ExpressionContext row) {
