@@ -1191,6 +1191,19 @@ public class LineSqlAutoDetectionIntegrationTest {
     }
 
     @Test
+    public void detectsStarRocksGroupConcatOverACatalogQualifiedTable() {
+        LineageResult result = LineSql.parse("WITH data AS (SELECT e.label, e.rank_value "
+                + "FROM lake.app.events e) SELECT GROUP_CONCAT(TRIM(label) ORDER BY rank_value "
+                + "SEPARATOR ';') AS labels FROM data");
+        assertEquals(SqlDialect.STARROCKS, result.getDialect());
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertEquals("lake", result.getInputTables().get(0).getCatalog());
+        assertEquals("events", result.getInputTables().get(0).getName());
+        assertTrue(result.getColumnLineage().get(0).getSources().stream()
+                .anyMatch(source -> "label".equals(source.getName())));
+    }
+
+    @Test
     public void detectsStarRocksOrderedGroupConcatWithUnnest() {
         String from = " FROM app.events e%s UNNEST(e.tags) u(label)";
         for (String join : new String[] { ",", " CROSS JOIN" }) {
