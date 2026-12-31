@@ -29,6 +29,26 @@ import static org.junit.Assert.assertTrue;
 
 public class OracleDialectParserTest {
     @Test
+    public void resolvesPositionalSelectOrderingThroughConstantsAndUnnamedExpressions() {
+        LineageResult result = new OracleDialectParser().parse("SELECT 0, t.amount + t.fee, t.id AS identifier "
+                + "FROM app.orders t ORDER BY 2 DESC, 1, identifier", ParseOptions.defaults(), new ParseContext());
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertEquals(Arrays.asList("ORDER_BY:app.orders.amount", "ORDER_BY:app.orders.fee", "ORDER_BY:app.orders.id"),
+                result.getColumnUsages().stream().map(OracleDialectParserTest::columnUsageName)
+                        .collect(Collectors.toList()));
+    }
+
+    @Test
+    public void stopsPositionalSelectOrderingAtAnUnexpandedWildcard() {
+        LineageResult result = new OracleDialectParser().parse("SELECT t.amount, t.*, t.fee FROM app.orders t "
+                + "ORDER BY 1, 3, 20", ParseOptions.defaults(), new ParseContext());
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertEquals(Collections.singletonList("ORDER_BY:app.orders.amount"),
+                result.getColumnUsages().stream().map(OracleDialectParserTest::columnUsageName)
+                        .collect(Collectors.toList()));
+    }
+
+    @Test
     public void bindsOracleFiltersAndJoinPredicatesToInputColumns() {
         LineageResult filter = LineSql.parse("SELECT amount AS status FROM app.orders "
                 + "WHERE status > 0 ORDER BY status", SqlDialect.ORACLE);

@@ -23,10 +23,13 @@ import static org.junit.Assert.assertTrue;
 public class IndependentSqlAnalysisTest {
     @Test
     public void preservesAgreedOutputLineageWhenFallbackDialectsDisagreeOnOrderByOrdinalUsage() {
-        String date = "SUBSTR(CAST(create_time AS VARCHAR), 1, 10)";
-        String sql = "SELECT " + date + " AS \"创建日期\", activity_code AS \"活动代码\", "
-                + "COUNT(DISTINCT user_id) AS \"用户数\" FROM app.events WHERE dt = '2026-01-01' "
-                + "GROUP BY " + date + ", activity_code ORDER BY 1 DESC";
+        String sql = ambiguousAggregationOrderedBy("-(-1)");
+        LineageResult starRocks = LineSql.parse(sql, SqlDialect.STARROCKS);
+        LineageResult oracle = LineSql.parse(sql, SqlDialect.ORACLE);
+        assertTrue(starRocks.getDiagnostics().toString(), starRocks.getDiagnostics().isEmpty());
+        assertTrue(oracle.getDiagnostics().toString(), oracle.getDiagnostics().isEmpty());
+        assertTrue(starRocks.getColumnUsages().stream().anyMatch(u -> u.getType() == ColumnUsageType.ORDER_BY));
+        assertFalse(oracle.getColumnUsages().stream().anyMatch(u -> u.getType() == ColumnUsageType.ORDER_BY));
         LineageResult result = LineSql.parse(sql);
 
         assertEquals(SqlDialect.UNKNOWN, result.getDialect());
@@ -38,6 +41,22 @@ public class IndependentSqlAnalysisTest {
         assertFalse(result.getColumnUsages().stream().anyMatch(u -> u.getType() == ColumnUsageType.ORDER_BY));
         assertTrue(result.getDiagnostics().stream().anyMatch(d -> "DIALECT_AMBIGUOUS_SHARED_LINEAGE".equals(d.getCode())));
         assertFalse(result.getDiagnostics().stream().anyMatch(d -> d.getSeverity() == DiagnosticSeverity.ERROR));
+    }
+
+    @Test
+    public void preservesOrderingWhenFallbackDialectsAgreeOnThePosition() {
+        LineageResult result = LineSql.parse(ambiguousAggregationOrderedBy("1"));
+        assertEquals(SqlDialect.UNKNOWN, result.getDialect());
+        assertTrue(result.getColumnUsages().stream().anyMatch(u -> u.getType() == ColumnUsageType.ORDER_BY
+                && "create_time".equals(u.getColumn().getName())));
+        assertTrue(result.getDiagnostics().stream().anyMatch(d -> "DIALECT_AMBIGUOUS_SHARED_LINEAGE".equals(d.getCode())));
+    }
+
+    private static String ambiguousAggregationOrderedBy(String position) {
+        String date = "SUBSTR(CAST(create_time AS VARCHAR), 1, 10)";
+        return "SELECT " + date + " AS \"创建日期\", activity_code AS \"活动代码\", "
+                + "COUNT(DISTINCT user_id) AS \"用户数\" FROM app.events WHERE dt = '2026-01-01' "
+                + "GROUP BY " + date + ", activity_code ORDER BY " + position + " DESC";
     }
 
     @Test
