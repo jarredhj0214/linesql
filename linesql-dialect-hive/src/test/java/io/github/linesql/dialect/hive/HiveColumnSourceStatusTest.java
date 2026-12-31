@@ -78,6 +78,36 @@ public class HiveColumnSourceStatusTest {
         assertTrue(hasPartialDiagnostic(result));
     }
 
+    @Test
+    public void resolvesUniqueColumnsAcrossKnownDerivedJoinInputs() {
+        String ctes = "WITH stage AS (SELECT o.category AS kind, o.amount FROM app.orders o), "
+                + "markers AS (SELECT 1 AS marker UNION ALL SELECT 2 AS marker) ";
+        LineageResult select = parse(ctes
+                + "SELECT kind, SUM(amount) AS revenue, marker FROM stage CROSS JOIN markers GROUP BY kind, marker");
+        assertColumn(select, "kind", ColumnSourceStatus.RESOLVED, "category");
+        assertColumn(select, "revenue", ColumnSourceStatus.RESOLVED, "amount");
+        assertColumn(select, "marker", ColumnSourceStatus.SOURCE_FREE);
+        assertFalse(hasPartialDiagnostic(select));
+
+        LineageResult insert = parse(ctes + "INSERT INTO app.summary (write_kind, write_marker) "
+                + "SELECT kind, marker FROM stage CROSS JOIN markers");
+        ColumnLineage kind = assertColumn(insert, "write_kind", ColumnSourceStatus.RESOLVED, "category");
+        assertEquals(new TableRef(null, "app", "summary"), kind.getTarget().getTable());
+        assertColumn(insert, "write_marker", ColumnSourceStatus.SOURCE_FREE);
+        assertFalse(hasPartialDiagnostic(insert));
+    }
+
+    @Test
+    public void leavesAmbiguousAndUnknownDerivedJoinInputsUnresolved() {
+        String left = "SELECT kind FROM (SELECT o.category AS kind FROM app.orders o) l CROSS JOIN ";
+        for (String right : Arrays.asList("(SELECT t.label AS kind FROM app.tags t) r",
+                "(SELECT t.* FROM app.tags t) r")) {
+            LineageResult result = parse(left + right);
+            assertColumn(result, "kind", ColumnSourceStatus.UNRESOLVED);
+            assertTrue(hasPartialDiagnostic(result));
+        }
+    }
+
     private static LineageResult parse(String sql) {
         return new HiveDialectParser().parse(sql, ParseOptions.defaults(), new ParseContext());
     }
