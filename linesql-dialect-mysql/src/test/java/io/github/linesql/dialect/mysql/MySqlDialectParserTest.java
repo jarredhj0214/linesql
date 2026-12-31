@@ -37,6 +37,48 @@ import static org.junit.Assert.assertTrue;
 public class MySqlDialectParserTest {
 
     @Test
+    public void resolvesNamedTableOrderingAgainstThePhysicalInput() {
+        LineageResult standalone = LineSql.parse("TABLE app.orders ORDER BY metric", SqlDialect.MYSQL);
+        assertEquals(Collections.singletonList(new TableRef(null, "app", "orders")), standalone.getInputTables());
+        assertEquals(Collections.singletonList("ORDER_BY:app.orders.metric"),
+                standalone.getColumnUsages().stream().map(MySqlDialectParserTest::columnUsageName)
+                        .collect(Collectors.toList()));
+
+        LineageResult write = LineSql.parse("INSERT INTO app.copied (id, metric) TABLE app.orders ORDER BY metric",
+                SqlDialect.MYSQL);
+        assertEquals(Collections.singletonList(new TableRef(null, "app", "copied")), write.getOutputTables());
+        assertEquals(Collections.singletonList("ORDER_BY:app.orders.metric"),
+                write.getColumnUsages().stream().map(MySqlDialectParserTest::columnUsageName)
+                        .collect(Collectors.toList()));
+    }
+
+    @Test
+    public void tracesTableQueriesThroughCteColumnAliasesAndWrites() {
+        String cte = "WITH recent (name, score) AS (SELECT category, metric FROM app.orders) ";
+        TableRef source = new TableRef(null, "app", "orders");
+        LineageResult query = LineSql.parse(cte + "TABLE recent ORDER BY score", SqlDialect.MYSQL);
+        assertEquals(Collections.singletonList(source), query.getInputTables());
+        assertEquals(Collections.singletonList("ORDER_BY:app.orders.metric"),
+                query.getColumnUsages().stream().map(MySqlDialectParserTest::columnUsageName)
+                        .collect(Collectors.toList()));
+        assertEquals(Arrays.asList("name", "score"), query.getColumnLineage().stream()
+                .map(column -> column.getTarget().getName()).collect(Collectors.toList()));
+        LineageResult positional = LineSql.parse(cte + "TABLE recent ORDER BY (2)", SqlDialect.MYSQL);
+        assertEquals(Collections.singletonList("ORDER_BY:app.orders.metric"),
+                positional.getColumnUsages().stream().map(MySqlDialectParserTest::columnUsageName)
+                        .collect(Collectors.toList()));
+
+        LineageResult write = LineSql.parse("INSERT INTO app.copied (description, value) " + cte
+                + "TABLE recent ORDER BY score", SqlDialect.MYSQL);
+        assertEquals(Collections.singletonList(source), write.getInputTables());
+        assertEquals(Collections.singletonList(new TableRef(null, "app", "copied")), write.getOutputTables());
+        assertEquals(Arrays.asList("description", "value"), write.getColumnLineage().stream()
+                .map(column -> column.getTarget().getName()).collect(Collectors.toList()));
+        assertEquals(Arrays.asList("category", "metric"), write.getColumnLineage().stream()
+                .map(column -> column.getSources().get(0).getName()).collect(Collectors.toList()));
+    }
+
+    @Test
     public void resolvesMySqlWrappedOrderingAndGroupingPositions() {
         LineageResult order = LineSql.parse("SELECT o.amount, o.fee FROM app.orders o ORDER BY ((1)), +(2)",
                 SqlDialect.MYSQL);
