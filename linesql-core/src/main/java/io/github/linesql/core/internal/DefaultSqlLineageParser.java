@@ -283,6 +283,11 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
                 List<ColumnRef> fields = commonFields(common.getReferencedColumns(), accepted, false);
                 List<ColumnRef> outputs = commonFields(common.getOutputColumns(), accepted, true);
                 if (!tables.isEmpty() || !fields.isEmpty() || !outputs.isEmpty()) {
+                    // The rejected primary parser did not determine syntax validity when
+                    // accepted alternatives agree on the physical read scope.
+                    if (!tables.isEmpty() && accepted.values().stream().allMatch(trial -> trial.getInputTables().equals(tables))) {
+                        result.getDiagnostics().removeIf(diagnostic -> "SPARK_PARSE_ERROR".equals(diagnostic.getCode()));
+                    }
                     result.setStatementType(StatementType.SELECT);
                     result.setDialect(SqlDialect.UNKNOWN);
                     result.setDialectConfidence(0.0);

@@ -27,8 +27,9 @@ public class SqlReferenceRecoveryIntegrationTest {
         LineageResult result = LineSql.parse(query);
         assertEquals(SqlDialect.UNKNOWN, result.getDialect());
         assertEquals(StatementType.SELECT, result.getStatementType());
-        assertTrue(result.getDiagnostics().stream().anyMatch(d -> d.getSeverity() == DiagnosticSeverity.ERROR
-                && d.getCode().equals("DIALECT_AMBIGUOUS")));
+        assertEquals("DIALECT_AMBIGUOUS", result.getDiagnostics().get(0).getCode());
+        assertEquals(DiagnosticSeverity.ERROR, result.getDiagnostics().get(0).getSeverity());
+        assertTrue(result.getDiagnostics().stream().noneMatch(d -> "SPARK_PARSE_ERROR".equals(d.getCode())));
         assertEquals(1, result.getColumnLineage().size());
         ColumnLineage agreed = result.getColumnLineage().get(0);
         assertEquals("id", agreed.getTarget().getName());
