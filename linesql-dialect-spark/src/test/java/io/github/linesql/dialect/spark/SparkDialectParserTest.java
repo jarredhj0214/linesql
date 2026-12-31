@@ -38,6 +38,32 @@ import static org.junit.Assert.assertTrue;
 
 public class SparkDialectParserTest {
     @Test
+    public void doesNotBindInsertValuesWhenAnyRowHasTheWrongWidth() {
+        String prefix = "INSERT INTO mart.events PARTITION (day='2026-01-01') (id, marker) VALUES ";
+        for (String rows : Arrays.asList("(1, 'a'), (2)", "(1), (2, 'b')", "(1, 'a', 7), (2, 'b')")) {
+            LineageResult result = new SparkDialectParser().parse(prefix + rows, ParseOptions.defaults(), new ParseContext());
+            assertTrue(rows, result.getDiagnostics().stream()
+                    .anyMatch(d -> "COLUMN_LINEAGE_INSERT_TARGET_WIDTH_MISMATCH".equals(d.getCode())));
+            assertEquals(Arrays.asList("id", "marker"), result.getUnresolvedColumns().stream()
+                    .map(column -> column.getTarget().getName()).collect(Collectors.toList()));
+            assertTrue(result.getColumnLineage().stream().noneMatch(column -> column.getSourceStatus()
+                    == ColumnSourceStatus.SOURCE_FREE));
+        }
+    }
+
+    @Test
+    public void bindsAllExplicitValuesColumnsWhenEveryRowHasTheExpectedWidth() {
+        LineageResult result = new SparkDialectParser().parse(
+                "INSERT INTO mart.events PARTITION (day='2026-01-01') (id, marker) VALUES (1, 'a'), (2, 'b')",
+                ParseOptions.defaults(), new ParseContext());
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertEquals(Arrays.asList("id", "marker"), result.getColumnLineage().stream()
+                .map(column -> column.getTarget().getName()).collect(Collectors.toList()));
+        assertTrue(result.getColumnLineage().stream().allMatch(column -> column.getSourceStatus()
+                == ColumnSourceStatus.SOURCE_FREE));
+    }
+
+    @Test
     public void reportsAffectedPersistentViewAndKeepsTemporaryDropScopedToTheSession() {
         LineageResult persistent = LineSql.parse("DROP VIEW IF EXISTS sales.active_orders", SqlDialect.SPARK);
         assertEquals(StatementType.DROP_VIEW, persistent.getStatementType());
