@@ -24,6 +24,21 @@ public class SimpleDialectDetectorTest {
     }
 
     @Test
+    public void requiresARealGroupConcatSeparatorAndCatalogTableForStarRocks() {
+        String projection = "SELECT GROUP_CONCAT(TRIM(label) ORDER BY rank_value SEPARATOR ';(') ";
+        assertFirst(SqlDialect.STARROCKS, projection + "FROM `lake`.`app`.`events`");
+        assertFalse(detector.detect(projection + "FROM app.events").contains(SqlDialect.STARROCKS));
+        assertFalse(detector.detect("SELECT GROUP_CONCAT(label ORDER BY separator) "
+                + "FROM lake.app.events").contains(SqlDialect.STARROCKS));
+        assertFalse(detector.detect("SELECT 'GROUP_CONCAT(label ORDER BY rank_value SEPARATOR '','')' "
+                + "FROM lake.app.events").contains(SqlDialect.STARROCKS));
+        assertFalse(detector.detect("SELECT GROUP_CONCAT(label ORDER BY rank_value), "
+                + "'GROUP_CONCAT(label SEPARATOR '','')' FROM lake.app.events").contains(SqlDialect.STARROCKS));
+        assertFalse(detector.detect(projection + "FROM app.events /* FROM lake.app.events */")
+                .contains(SqlDialect.STARROCKS));
+    }
+
+    @Test
     public void detectsDialectWithLongQuotedTokens() {
         String payload = String.join("", Collections.nCopies(16000, "a"));
         String escapedQuotes = String.join("", Collections.nCopies(8000, "''"));

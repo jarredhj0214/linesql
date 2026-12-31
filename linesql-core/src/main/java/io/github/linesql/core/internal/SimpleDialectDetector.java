@@ -761,6 +761,14 @@ public class SimpleDialectDetector implements DialectDetector {
             "\\b(?:from|join)\\s+(?:lateral\\s+)?unnest\\s*\\(");
     private static final Pattern STARROCKS_COMMA_UNNEST = Pattern.compile(",\\s*unnest\\s*\\(");
     private static final Pattern STARROCKS_GROUP_CONCAT_CALL = Pattern.compile("(?<![\\w.$])group_concat\\s*\\(");
+    private static final String QUOTED_FUNCTION_TOKEN = SINGLE_QUOTED_STRING + "|" + QUOTED_IDENTIFIER.pattern();
+    private static final Pattern GROUP_CONCAT_CALL_OR_QUOTE = Pattern.compile(
+            STARROCKS_GROUP_CONCAT_CALL.pattern() + "|" + QUOTED_FUNCTION_TOKEN);
+    private static final Pattern GROUP_CONCAT_SEPARATOR_CLAUSE = Pattern.compile(
+            "[();]|\\bseparator\\s*" + SINGLE_QUOTED_STRING + "|" + QUOTED_FUNCTION_TOKEN);
+    private static final Pattern CATALOG_QUALIFIED_RELATION = Pattern.compile(
+            "\\b(?:from|join)\\s+" + SQL_IDENTIFIER + "(?:\\s*\\.\\s*" + SQL_IDENTIFIER + "){2}"
+                    + "(?!\\s*[.(])(?=[\\s,);]|$)");
     private static final Pattern AGGREGATE_ORDER_BY_CLAUSE = Pattern.compile("[();]|\\border\\s+by\\b");
     private static final Pattern STARROCKS_BRACKET_JOIN_HINT = Pattern.compile(
             "\\bjoin\\s+\\[\\s*(?:broadcast|shuffle|bucket|colocate)\\s*\\]\\s+"
@@ -1406,6 +1414,11 @@ public class SimpleDialectDetector implements DialectDetector {
                 && (STARROCKS_UNNEST_JOIN.matcher(unquotedSyntax).find() || STARROCKS_COMMA_UNNEST.matcher(unquotedSyntax).find())
                 && hasTopLevelFunctionClause(unquotedSyntax, STARROCKS_GROUP_CONCAT_CALL, AGGREGATE_ORDER_BY_CLAUSE, null)) {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.99, "StarRocks ordered GROUP_CONCAT with UNNEST"));
+        } else if (unquotedSyntax.contains("group_concat")
+                && CATALOG_QUALIFIED_RELATION.matcher(identifierPlaceholderSyntax).find()
+                && hasTopLevelFunctionClause(unquotedSyntax, STARROCKS_GROUP_CONCAT_CALL, AGGREGATE_ORDER_BY_CLAUSE, null)
+                && hasTopLevelFunctionClause(normalized, GROUP_CONCAT_CALL_OR_QUOTE, GROUP_CONCAT_SEPARATOR_CLAUSE, null)) {
+            candidates.add(candidate(SqlDialect.STARROCKS, 0.99, "StarRocks ordered GROUP_CONCAT over a catalog table"));
         } else if (commaLimit && STARROCKS_VARCHAR_CAST.matcher(unquotedSyntax).find()) {
             candidates.add(candidate(SqlDialect.STARROCKS, 0.98, "StarRocks VARCHAR cast and comma LIMIT"));
         } else if (relationSyntax.indexOf('[') >= 0 && unquotedSyntax.contains("array_join")
@@ -1772,6 +1785,9 @@ public class SimpleDialectDetector implements DialectDetector {
     private static boolean hasTopLevelFunctionClause(String sql, Pattern call, Pattern tokens, Pattern requiredType) {
         Matcher calls = call.matcher(sql);
         while (calls.find()) {
+            if (startsQuotedFunctionToken(sql.charAt(calls.start()))) {
+                continue;
+            }
             Matcher structure = tokens.matcher(sql).region(calls.end(), sql.length());
             int depth = 1;
             int clauseStart = -1;
@@ -1790,7 +1806,7 @@ public class SimpleDialectDetector implements DialectDetector {
                         }
                         break;
                     }
-                } else {
+                } else if (!startsQuotedFunctionToken(token)) {
                     int last = structure.end() - 1;
                     boolean opensColumns = sql.charAt(last) == '(';
                     if (depth == 1) {
@@ -1803,6 +1819,10 @@ public class SimpleDialectDetector implements DialectDetector {
             }
         }
         return false;
+    }
+
+    private static boolean startsQuotedFunctionToken(char character) {
+        return character == '\'' || character == '"' || character == '`' || character == '[';
     }
 
     private static boolean hasSparkJsonTableSignal(String sql) {
