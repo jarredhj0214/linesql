@@ -2350,6 +2350,15 @@ class SqlServerLineageVisitor extends SqlServerParserBaseVisitor<Void> {
 
     private void addColumnUsages(ColumnUsageType type, List<SourceColumn> sourceColumns) {
         List<ColumnRef> refs = columnRefs(sourceColumns);
+        if (refs == null && (type == ColumnUsageType.WHERE || type == ColumnUsageType.JOIN_ON)) {
+            refs = new ArrayList<>();
+            for (SourceColumn source : sourceColumns) {
+                List<ColumnRef> known = columnRefs(Collections.singletonList(source));
+                if (known != null) {
+                    refs.addAll(known);
+                }
+            }
+        }
         if (refs != null) {
             LineageModelUtils.addColumnUsages(result, type, refs);
         }
