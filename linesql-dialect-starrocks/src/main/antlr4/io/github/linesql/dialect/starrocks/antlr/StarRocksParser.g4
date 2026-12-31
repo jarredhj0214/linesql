@@ -182,6 +182,7 @@ relationPrimary
     | LPAREN VALUES valuesClause (COMMA valuesClause)* RPAREN tableAlias #inlineValues
     | ASSERT_ROWS? LPAREN query RPAREN tableAlias                                 #aliasedQuery
     | LPAREN relation RPAREN tableAlias                              #aliasedRelation
+    | LPAREN relation (COMMA relation)+ RPAREN                       #parenthesizedRelationList
     | LATERAL LPAREN query RPAREN tableAlias                         #lateralQuery
     ;
 
