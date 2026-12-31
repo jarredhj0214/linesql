@@ -751,6 +751,42 @@ public class SparkDialectParserTest {
     }
 
     @Test
+    public void bindsSparkOrderingPositionsAfterDerivedWildcards() {
+        String cte = "WITH stage (revenue, charge) AS (SELECT amount, fee FROM app.events) ";
+        LineageResult read = LineSql.parse(cte + "SELECT * FROM stage ORDER BY (2)", SqlDialect.SPARK);
+        assertEquals(Collections.singletonList("app.events.fee"),
+                read.getColumnUsages().stream().filter(usage -> usage.getType() == ColumnUsageType.ORDER_BY)
+                        .map(usage -> columnName(usage.getColumn())).collect(Collectors.toList()));
+
+        LineageResult joined = LineSql.parse("SELECT d.*, r.status FROM "
+                + "(SELECT event_id AS id, amount FROM app.events) d "
+                + "JOIN app.ratings r ON d.id = r.id ORDER BY 2, 3", SqlDialect.SPARK);
+        assertEquals(Arrays.asList("app.events.amount", "app.ratings.status"),
+                joined.getColumnUsages().stream().filter(usage -> usage.getType() == ColumnUsageType.ORDER_BY)
+                        .map(usage -> columnName(usage.getColumn())).collect(Collectors.toList()));
+
+        LineageResult duplicateNames = LineSql.parse("SELECT d.* FROM "
+                + "(SELECT amount AS metric, fee AS metric FROM app.events) d ORDER BY 2", SqlDialect.SPARK);
+        assertEquals(Collections.singletonList("app.events.fee"),
+                duplicateNames.getColumnUsages().stream().filter(usage -> usage.getType() == ColumnUsageType.ORDER_BY)
+                        .map(usage -> columnName(usage.getColumn())).collect(Collectors.toList()));
+    }
+
+    @Test
+    public void avoidsSparkDerivedOrdinalBindingWhenTheWildcardWidthOrOwnerIsUnknown() {
+        for (String sql : Arrays.asList(
+                "SELECT d.*, r.status FROM (SELECT * FROM app.events) d JOIN app.ratings r "
+                        + "ON d.id = r.id ORDER BY 2",
+                "WITH stage (a, b) AS (SELECT * FROM app.events) SELECT stage.*, r.status FROM stage "
+                        + "JOIN app.ratings r ON stage.a = r.id ORDER BY 3",
+                "WITH stage AS (SELECT amount, fee FROM app.events) SELECT stage.* FROM stage renamed ORDER BY 2",
+                "SELECT missing.* FROM (SELECT amount, fee FROM app.events) d ORDER BY 2")) {
+            LineageResult result = LineSql.parse(sql, SqlDialect.SPARK);
+            assertTrue(result.getColumnUsages().stream().noneMatch(usage -> usage.getType() == ColumnUsageType.ORDER_BY));
+        }
+    }
+
+    @Test
     public void recognizesHiveGroupingIdWhenDerivedInputsCannotExposeIt() {
         LineageResult result = LineSql.parse("SELECT region, lpad(bin(grouping__id & 3), 2, '0') AS mask, "
                         + "COUNT(*) AS hits FROM (SELECT region FROM app.events) d "

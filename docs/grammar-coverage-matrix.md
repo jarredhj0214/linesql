@@ -137,6 +137,8 @@ If a wildcard has unknown width within an explicitly renamed CTE or derived tabl
 
 Ordered schemas also let Spark expand set-operation wildcards and bind branch and INSERT outputs by position. For a scalar INSERT projection without a target column list, Spark uses the ordered target schema only when the projection width matches. A width mismatch retains the observed sources and reports partial lineage. When a branch has an unknown-width wildcard, Spark retains proven edges and reports partial lineage where positions are uncertain. If multiple derived inputs use the same qualifier, Spark resolves uniquely named columns and keeps duplicate names unresolved.
 
+Spark `ORDER BY` positions follow a wildcard over a single derived relation or a uniquely qualified derived relation in a join. Binding uses the known output positions, including repeated output names and explicit CTE column aliases. The wildcard width and visible relation must both be verified before resolving the sort position.
+
 Spark expands a qualified derived wildcard such as `d.*` when the derived projection is a single unchanged physical wildcard and the context supplies the source columns in schema order.
 
 Spark `NATURAL JOIN` resolves equality-key usage and merged key lineage for flat two-input joins when both column sets are known. Unqualified wildcards over two derived inputs with known output positions place shared keys first in left input order, then the remaining columns from each side. The four natural join types and case-sensitive intersection of output names were checked on Spark 3.3.2. [Spark JOIN syntax](https://archive.apache.org/dist/spark/docs/3.3.2/sql-ref-syntax-qry-select-join.html)
