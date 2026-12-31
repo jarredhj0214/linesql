@@ -41,6 +41,21 @@ public class IndependentSqlAnalysisTest {
     }
 
     @Test
+    public void agreesOnUnnamedGroupConcatAcrossCompatibleDialects() {
+        String sql = "SELECT GROUP_CONCAT(t.label), t.id FROM app.tags t GROUP BY t.id";
+        for (SqlDialect dialect : Arrays.asList(SqlDialect.STARROCKS, SqlDialect.MYSQL, SqlDialect.OCEANBASE)) {
+            LineageResult result = LineSql.parse(sql, dialect);
+            assertEquals(new TableRef(null, "app", "tags"), result.getInputTables().get(0));
+            assertEquals(2, result.getColumnLineage().size());
+            assertEquals("GROUP_CONCAT(t.label)", result.getColumnLineage().get(0).getTarget().getName());
+            assertEquals("label", result.getColumnLineage().get(0).getSources().get(0).getName());
+            assertEquals("id", result.getColumnLineage().get(1).getSources().get(0).getName());
+            assertFalse(result.getDiagnostics().toString(),
+                    result.getDiagnostics().stream().anyMatch(d -> d.getSeverity() == DiagnosticSeverity.ERROR));
+        }
+    }
+
+    @Test
     public void autodetectsStarRocksOrderedArrayAggregationWithColumnInterval() {
         String sql = "WITH events AS (SELECT id, DATE_ADD(event_date, INTERVAL e.day_offset DAY) AS shifted_date "
                 + "FROM app.events e) SELECT ARRAY_AGG(id ORDER BY shifted_date) AS ids FROM events";

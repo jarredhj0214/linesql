@@ -37,6 +37,22 @@ public class MySqlColumnSourceStatusTest {
     }
 
     @Test
+    public void retainsUnnamedAggregatesAndSourceFreeProjectionsInReads() {
+        LineageResult result = parse("SELECT COUNT(*), GROUP_CONCAT(o.label), 7 FROM app.orders o");
+        assertColumn(result, "COUNT(*)", ColumnSourceStatus.SOURCE_FREE);
+        assertColumn(result, "GROUP_CONCAT(o.label)", ColumnSourceStatus.RESOLVED, "label");
+        assertColumn(result, "7", ColumnSourceStatus.SOURCE_FREE);
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+    }
+
+    @Test
+    public void preservesMissingSourcesInAnUnnamedReadAggregate() {
+        LineageResult result = parse("SELECT SUM(amount) FROM app.orders o JOIN app.payments p ON o.id = p.order_id");
+        assertColumn(result, "SUM(amount)", ColumnSourceStatus.UNRESOLVED);
+        assertTrue(hasPartialDiagnostic(result));
+    }
+
+    @Test
     public void preservesSourcesThroughDerivedAliasesAndInsertPositions() {
         LineageResult derived = parse("SELECT d.flag, d.missing, d.total, d.order_key FROM (" + PROJECTION + ") d");
         assertColumn(derived, "flag", ColumnSourceStatus.SOURCE_FREE);

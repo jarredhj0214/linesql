@@ -1733,7 +1733,9 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
                 if (!containsSubquery(selected.expression())) {
                     referenceCandidates.addAll(sourceColumns(selected.expression()));
                 }
-                Projection projection = projection(selected, i, ctx == positionalWriteSelect && i < insertTargetColumns.size());
+                boolean preserveExpressionName = result.getStatementType() == StatementType.SELECT
+                        || (ctx == positionalWriteSelect && i < insertTargetColumns.size());
+                Projection projection = projection(selected, i, preserveExpressionName);
                 outputColumnNames.add(projection == null ? selected.expression().getText() : projection.targetColumn);
                 if (projection == null && ctx == positionalOutputSelect) {
                     MySqlParser.ExpressionContext expression = selected.expression();
@@ -3176,14 +3178,14 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
         return ((MySqlParser.QueryPrimaryDefaultContext) primary).querySpecification();
     }
 
-    private Projection projection(MySqlParser.SelectExpressionContext ctx, int ordinal, boolean positionalWrite) {
+    private Projection projection(MySqlParser.SelectExpressionContext ctx, int ordinal, boolean preserveExpressionName) {
         String expression = ctx.expression().getText();
         List<SourceColumn> sourceColumns = sourceColumns(ctx.expression());
         addNamedWindowSourceColumns(ctx.expression(), sourceColumns);
         String directColumn = sourceColumns.size() == 1 && isDirectColumnExpression(expression, sourceColumns.get(0))
                 ? unqualifiedName(sourceColumns.get(0).name)
                 : null;
-        if (sourceColumns.isEmpty() && ctx.alias == null && !positionalWrite) {
+        if (sourceColumns.isEmpty() && ctx.alias == null && !preserveExpressionName) {
             if (containsSystemVariable(ctx.expression())) {
                 return new Projection(sourceColumns, expression, expression, ctx.expression(), ordinal);
             }
@@ -3192,7 +3194,7 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
         String targetColumn = directColumn;
         if (ctx.alias != null) {
             targetColumn = cleanIdentifier(ctx.alias);
-        } else if (positionalWrite && targetColumn == null) {
+        } else if (preserveExpressionName && targetColumn == null) {
             targetColumn = expression;
         }
         if (targetColumn == null) {
