@@ -3404,6 +3404,15 @@ class PostgreSqlLineageVisitor extends PostgreSqlParserBaseVisitor<Void> {
         List<ColumnRef> refs = type == ColumnUsageType.GROUP_BY || type == ColumnUsageType.ORDER_BY
                 ? outputAwareColumnRefs(sourceColumns, type == ColumnUsageType.ORDER_BY)
                 : columnRefs(sourceColumns);
+        if (refs == null && (type == ColumnUsageType.WHERE || type == ColumnUsageType.JOIN_ON)) {
+            refs = new ArrayList<>();
+            for (SourceColumn source : sourceColumns) {
+                List<ColumnRef> known = columnRefs(Collections.singletonList(source));
+                if (known != null) {
+                    refs.addAll(known);
+                }
+            }
+        }
         if (refs != null) {
             LineageModelUtils.addColumnUsages(result, type, refs);
         }
