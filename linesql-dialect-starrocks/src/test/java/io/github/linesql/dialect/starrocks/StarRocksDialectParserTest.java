@@ -37,6 +37,33 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public class StarRocksDialectParserTest {
+
+    @Test
+    public void resolvesWrappedOrderingAndGroupingPositions() {
+        for (String position : Arrays.asList("(1)", "((1))", "+(1)", "-(-1)")) {
+            LineageResult result = LineSql.parse("SELECT team AS label, SUM(amount) FROM app.events GROUP BY "
+                    + position + " ORDER BY " + position, SqlDialect.STARROCKS);
+            for (ColumnUsageType type : Arrays.asList(ColumnUsageType.GROUP_BY, ColumnUsageType.ORDER_BY)) {
+                assertEquals(position + " " + type, Arrays.asList("team"), result.getColumnUsages().stream()
+                        .filter(usage -> usage.getType() == type).map(usage -> usage.getColumn().getName())
+                        .collect(Collectors.toList()));
+            }
+        }
+    }
+
+    @Test
+    public void distinguishesSetOrderingPositionsFromConstantExpressions() {
+        String query = "SELECT amount FROM app.events UNION ALL SELECT total FROM app.archive ORDER BY ";
+        LineageResult wrapped = LineSql.parse(query + "(+1)", SqlDialect.STARROCKS);
+        assertEquals(new HashSet<>(Arrays.asList("amount", "total")), wrapped.getColumnUsages().stream()
+                .filter(usage -> usage.getType() == ColumnUsageType.ORDER_BY)
+                .map(usage -> usage.getColumn().getName()).collect(Collectors.toSet()));
+        for (String constant : Arrays.asList("(1+0)", "(1.0)", "(-1)", "(2)")) {
+            LineageResult result = LineSql.parse(query + constant, SqlDialect.STARROCKS);
+            assertFalse(constant, result.getColumnUsages().stream().anyMatch(usage -> usage.getType() == ColumnUsageType.ORDER_BY));
+        }
+    }
+
     @Test
     public void usesKnownInputNamesBeforeStarRocksGroupingAliases() {
         ParseContext schemas = new ParseContext();

@@ -2399,7 +2399,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         StarRocksParser.SelectClauseContext select =
                 ((StarRocksParser.QuerySpecificationContext) ctx.getParent()).selectClause();
         for (StarRocksParser.GroupingElementContext element : ctx.groupingElement()) {
-            int ordinal = element.expression() == null ? -1 : projectionOrdinal(element.expression().getText());
+            int ordinal = projectionOrdinal(element.expression());
             if (ordinal >= 0) {
                 addProjectionUsage(select, ordinal, ColumnUsageType.GROUP_BY);
             } else {
@@ -2545,7 +2545,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         for (StarRocksParser.SortItemContext sortItem : ctx.sortItem()) {
             if (setQuery) {
                 String key = sortItem.expression().getText();
-                int ordinal = projectionOrdinal(key);
+                int ordinal = projectionOrdinal(sortItem.expression());
                 List<ColumnLineage> lineages = result.getColumnLineage();
                 int knownPrefix = knownSetOutputPrefixes.getOrDefault(unwrappedTerm, 0);
                 if (ordinal >= 0 && ordinal < knownPrefix && ordinal < lineages.size()) {
@@ -2554,7 +2554,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
                     LineageModelUtils.addSetOrderByUsage(result, cleanIdentifier(key));
                 }
             } else {
-                int ordinal = term == null ? -1 : projectionOrdinal(sortItem.expression().getText());
+                int ordinal = term == null ? -1 : projectionOrdinal(sortItem.expression());
                 if (ordinal >= 0) {
                     addProjectionUsage(selectClause(unwrapQueryTerm(term)), ordinal, ColumnUsageType.ORDER_BY);
                 } else {
@@ -2609,12 +2609,35 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         }
     }
 
-    private static int projectionOrdinal(String expression) {
-        try {
-            return Integer.parseInt(expression) - 1;
-        } catch (NumberFormatException ignored) {
-            return -1;
+    private static int projectionOrdinal(ParseTree expression) {
+        ParseTree node = expression;
+        boolean negative = false;
+        while (node != null) {
+            if (node instanceof StarRocksParser.NumberLiteralContext) {
+                try {
+                    int ordinal = Integer.parseInt(node.getText());
+                    return !negative && ordinal > 0 ? ordinal - 1 : -1;
+                } catch (NumberFormatException ignored) {
+                    return -1;
+                }
+            }
+            if (node instanceof StarRocksParser.ParenthesizedExpressionContext) {
+                node = ((StarRocksParser.ParenthesizedExpressionContext) node).expression();
+            } else if (node instanceof StarRocksParser.UnaryExpressionContext) {
+                StarRocksParser.UnaryExpressionContext unary = (StarRocksParser.UnaryExpressionContext) node;
+                int operator = unary.operator.getType();
+                if (operator != StarRocksParser.PLUS && operator != StarRocksParser.MINUS) {
+                    return -1;
+                }
+                negative ^= operator == StarRocksParser.MINUS;
+                node = unary.valueExpression();
+            } else if (node.getChildCount() == 1) {
+                node = node.getChild(0);
+            } else {
+                return -1;
+            }
         }
+        return -1;
     }
 
     @Override
