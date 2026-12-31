@@ -2081,12 +2081,21 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     }
 
     private List<String> directUsingStarKeys(SqlBaseParser.RelationContext relation) {
-        // A flat two-input USING join establishes the merged key order without guessing nested wildcard widths.
-        if (visibleRelations.size() != 2 || relation.relationExtension().size() != 1) {
+        if (relation.relationExtension().size() != 1) {
             return Collections.emptyList();
         }
         SqlBaseParser.JoinRelationContext join = relation.relationExtension(0).joinRelation();
-        if (join == null || join.joinType() == null || join.joinPostfix() == null) {
+        if (join == null) {
+            return Collections.emptyList();
+        }
+        if (join.NATURAL() != null && visibleRelations.size() == 2
+                && visibleRelations.stream().allMatch(input -> input.derivedName != null)) {
+            List<String> names = naturalInputColumns(visibleRelations.get(0));
+            names.removeIf(name -> !usingJoinKeys.containsKey(name.toLowerCase(Locale.ROOT)));
+            return names;
+        }
+        // A flat two-input USING join establishes the merged key order without guessing nested wildcard widths.
+        if (visibleRelations.size() != 2 || join.joinType() == null || join.joinPostfix() == null) {
             return Collections.emptyList();
         }
         SqlBaseParser.JoinTypeContext type = join.joinType();
@@ -2125,6 +2134,7 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             }
             SqlBaseParser.JoinRelationContext join = extension.joinRelation();
             SqlBaseParser.JoinTypeContext joinType = join.joinType();
+            SqlBaseParser.NaturalJoinTypeContext naturalType = join.naturalJoinType();
             boolean leftOnly = joinType != null && (joinType.SEMI() != null || joinType.ANTI() != null);
             JoinOutputScope leftOutputScope = leftOnly ? new JoinOutputScope() : null;
             int rightStart = visibleRelations.size();
@@ -2135,12 +2145,25 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
             SqlBaseParser.AsofJoinCriteriaContext asof = join.asofJoinCriteria();
             SqlBaseParser.IdentifierListContext using = criteria != null ? criteria.identifierList()
                     : asof != null ? asof.identifierList() : null;
-            if (using != null) {
+            List<String> joinNames = identifierNames(using);
+            if (join.NATURAL() != null && join.LATERAL() == null && ctx.relationExtension().size() == 1
+                    && rightStart - relationStart == 1 && visibleRelations.size() - rightStart == 1) {
+                List<String> leftNames = naturalInputColumns(visibleRelations.get(relationStart));
+                Set<String> rightNames = new LinkedHashSet<>(naturalInputColumns(visibleRelations.get(rightStart)));
+                // Spark intersects the output names before applying its name resolver to each matching key.
+                leftNames.removeIf(name -> !rightNames.contains(name));
+                joinNames = leftNames;
+            }
+            if (!joinNames.isEmpty()) {
                 if (asof != null) {
                     collectAsofMatchColumnUsages(asof, keys);
                 }
-                Map<String, List<ColumnRef>> merged = mergedUsingKeys(joinType, using, keys, rightKeys,
-                        relationStart, rightStart);
+                boolean rightJoin = joinType != null && joinType.RIGHT() != null
+                        || naturalType != null && naturalType.RIGHT() != null;
+                boolean fullJoin = joinType != null && joinType.FULL() != null
+                        || naturalType != null && naturalType.FULL() != null;
+                Map<String, List<ColumnRef>> merged = mergedUsingKeys(joinNames, keys, rightKeys,
+                        relationStart, rightStart, rightJoin, fullJoin);
                 if (!leftOnly) {
                     keys.putAll(rightKeys);
                 }
@@ -2173,6 +2196,31 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         return null;
     }
 
+    private List<String> naturalInputColumns(VisibleRelation input) {
+        List<String> names = new ArrayList<>();
+        if (input.table != null && hasTableSchema(input.table)) {
+            names.addAll(context.getTableColumns().get(relationKey(input.table)));
+        } else if (input.derivedName != null) {
+            Map<String, List<ColumnRef>> columns = derivedColumnLineage.get(input.derivedName);
+            List<ColumnLineage> positions = derivedOutputPositions.get(columns);
+            if (positions != null) {
+                for (ColumnLineage column : positions) {
+                    if (column.getExpression() == null && ColumnSources.isIncomplete(column.getSources())) {
+                        return new ArrayList<>();
+                    }
+                    names.add(column.getTarget().getName());
+                }
+            }
+        }
+        Set<String> distinct = new LinkedHashSet<>();
+        for (String name : names) {
+            if (name == null || name.isEmpty() || "*".equals(name) || !distinct.add(name.toLowerCase(Locale.ROOT))) {
+                return new ArrayList<>();
+            }
+        }
+        return names;
+    }
+
     private Map<String, List<ColumnRef>> nestedJoinKeys(SqlBaseParser.RelationPrimaryContext primary) {
         if (primary instanceof SqlBaseParser.AliasedRelationContext) {
             return relationJoinKeys.getOrDefault(
@@ -2181,22 +2229,22 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         return Collections.emptyMap();
     }
 
-    private Map<String, List<ColumnRef>> mergedUsingKeys(SqlBaseParser.JoinTypeContext type,
-                                                         SqlBaseParser.IdentifierListContext using,
+    private Map<String, List<ColumnRef>> mergedUsingKeys(List<String> joinNames,
                                                          Map<String, List<ColumnRef>> leftKeys,
                                                          Map<String, List<ColumnRef>> rightKeys,
-                                                         int leftStart, int rightStart) {
+                                                         int leftStart, int rightStart,
+                                                         boolean rightJoin, boolean fullJoin) {
         Map<String, List<ColumnRef>> keys = new LinkedHashMap<>();
-        for (String name : identifierNames(using)) {
+        for (String name : joinNames) {
             String key = name.toLowerCase(Locale.ROOT);
             List<ColumnRef> left = usingKeySources(leftKeys, leftStart, rightStart, name, key);
             List<ColumnRef> right = usingKeySources(rightKeys, rightStart, visibleRelations.size(), name, key);
             List<ColumnRef> both = LineageModelUtils.mergeColumnRefs(left, right);
             LineageModelUtils.addColumnUsages(result, ColumnUsageType.JOIN_ON, both);
             List<ColumnRef> sources = left;
-            if (type != null && type.RIGHT() != null) {
+            if (rightJoin) {
                 sources = right;
-            } else if (type != null && type.FULL() != null) {
+            } else if (fullJoin) {
                 sources = both;
             }
             keys.put(key, sources);

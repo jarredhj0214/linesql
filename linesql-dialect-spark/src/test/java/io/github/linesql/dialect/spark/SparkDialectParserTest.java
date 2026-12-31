@@ -665,6 +665,65 @@ public class SparkDialectParserTest {
     }
 
     @Test
+    public void tracesNaturalJoinKeysInSparkOutputOrder() {
+        String inputs = "(SELECT second_id AS k2, amount, first_id AS k1 FROM app.events) l NATURAL ";
+        String right = " JOIN (SELECT event_id AS k1, sequence_id AS k2, metric FROM app.ratings) r";
+        for (String type : Arrays.asList("INNER", "LEFT", "RIGHT", "FULL")) {
+            LineageResult result = LineSql.parse("WITH stage AS (SELECT * FROM " + inputs + type + right
+                    + ") SELECT * FROM stage", SqlDialect.SPARK);
+            List<String> names = result.getColumnLineage().stream().map(column -> column.getTarget().getName())
+                    .collect(Collectors.toList());
+            assertEquals(type, Arrays.asList("k2", "k1", "amount", "metric"), names);
+            Set<String> predicate = result.getColumnUsages().stream()
+                    .filter(usage -> usage.getType() == ColumnUsageType.JOIN_ON)
+                    .map(usage -> columnName(usage.getColumn())).collect(Collectors.toSet());
+            assertEquals(new HashSet<>(Arrays.asList("app.events.first_id", "app.events.second_id",
+                    "app.ratings.event_id", "app.ratings.sequence_id")), predicate);
+            List<String> keySources = result.getColumnLineage().get(0).getSources().stream()
+                    .map(SparkDialectParserTest::columnName).collect(Collectors.toList());
+            assertEquals(type, type.equals("RIGHT") ? Collections.singletonList("app.ratings.sequence_id")
+                    : type.equals("FULL") ? Arrays.asList("app.events.second_id", "app.ratings.sequence_id")
+                    : Collections.singletonList("app.events.second_id"), keySources);
+        }
+    }
+
+    @Test
+    public void rejectsUnsupportedSparkNaturalJoinTypes() {
+        for (String type : Arrays.asList("CROSS", "LEFT SEMI", "LEFT ANTI")) {
+            assertFalse(LineSql.parseSyntax("SELECT * FROM app.events NATURAL " + type + " JOIN app.ratings",
+                    SqlDialect.SPARK).isSuccess());
+        }
+    }
+
+    @Test
+    public void findsNaturalKeysOnlyWhenBothSparkInputSchemasAreKnown() {
+        String sql = "SELECT id FROM app.events NATURAL JOIN app.ratings";
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("app.events", new LinkedHashSet<>(Arrays.asList("id", "amount")));
+        LineageResult oneSchema = LineSql.parseScript(sql, ParseOptions.builder().dialectDetectionEnabled(false)
+                .dialectHints(Collections.singletonList(SqlDialect.SPARK)).build(), context).get(0);
+        assertTrue(oneSchema.getColumnUsages().stream().noneMatch(usage -> usage.getType() == ColumnUsageType.JOIN_ON));
+
+        context.getTableColumns().put("app.ratings", new LinkedHashSet<>(Arrays.asList("metric", "id")));
+        LineageResult known = LineSql.parseScript(sql, ParseOptions.builder().dialectDetectionEnabled(false)
+                .dialectHints(Collections.singletonList(SqlDialect.SPARK)).build(), context).get(0);
+        assertEquals("app.events.id", columnName(known.getColumnLineage().get(0).getSources().get(0)));
+        assertEquals(new HashSet<>(Arrays.asList("app.events.id", "app.ratings.id")),
+                known.getColumnUsages().stream().filter(usage -> usage.getType() == ColumnUsageType.JOIN_ON)
+                        .map(usage -> columnName(usage.getColumn())).collect(Collectors.toSet()));
+
+        LineageResult aliasedWildcard = LineSql.parse("WITH stage (id, amount) AS (SELECT * FROM app.events) "
+                + "SELECT * FROM stage NATURAL JOIN (SELECT id, metric FROM app.ratings) r", SqlDialect.SPARK);
+        assertTrue(aliasedWildcard.getColumnUsages().stream()
+                .noneMatch(usage -> usage.getType() == ColumnUsageType.JOIN_ON));
+
+        LineageResult casing = LineSql.parse("SELECT * FROM (SELECT id, common FROM app.events) l "
+                + "NATURAL JOIN (SELECT id AS ID, common FROM app.ratings) r", SqlDialect.SPARK);
+        assertEquals(Arrays.asList("common", "id", "ID"), casing.getColumnLineage().stream()
+                .map(column -> column.getTarget().getName()).collect(Collectors.toList()));
+    }
+
+    @Test
     public void recognizesHiveGroupingIdWhenDerivedInputsCannotExposeIt() {
         LineageResult result = LineSql.parse("SELECT region, lpad(bin(grouping__id & 3), 2, '0') AS mask, "
                         + "COUNT(*) AS hits FROM (SELECT region FROM app.events) d "
