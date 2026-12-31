@@ -12714,7 +12714,12 @@
           "statementType": "SELECT",
           "inputTables": [],
           "outputTables": [],
-          "columnLineage": [],
+          "columnLineage": [
+            {
+              "target": "1",
+              "sources": []
+            }
+          ],
           "columnUsages": []
         },
         {

@@ -2305,7 +2305,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
                 Projection projection = projection(selected, i, positional);
                 outputColumnNames.add(projection == null ? selected.expression().getText() : projection.targetColumn);
                 if (projection == null && (preserveDerivedPositions || ctx == setBranchSelect
-                        || (positional && expandedTarget))) {
+                        || result.getStatementType() == StatementType.SELECT || (positional && expandedTarget))) {
                     StarRocksParser.ExpressionContext expression = selected.expression();
                     projection = new Projection(sourceColumns(expression), expression.getText(), expression.getText(), i);
                 }
