@@ -104,6 +104,28 @@ public class SparkDialectParserTest {
     }
 
     @Test
+    public void mapsHavingAliasToItsAggregateSources() {
+        String sql = "SELECT o.category, SUM(o.amount) AS total FROM demo.orders o "
+                + "GROUP BY o.category HAVING total > 5";
+        LineageResult result = LineSql.parse(sql, SqlDialect.SPARK);
+        assertEquals(Collections.singleton("amount"), result.getColumnUsages().stream()
+                .filter(usage -> usage.getType() == ColumnUsageType.HAVING)
+                .map(usage -> usage.getColumn().getName()).collect(Collectors.toSet()));
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+    }
+
+    @Test
+    public void keepsGroupedInputAndAggregateArgumentsAheadOfHavingAliasFallback() {
+        String prefix = "SELECT o.category, SUM(o.amount) AS score FROM demo.orders o GROUP BY o.category";
+        for (String clause : Arrays.asList(", o.score HAVING score > 5", " HAVING SUM(o.score) > 5")) {
+            LineageResult result = LineSql.parse(prefix + clause, SqlDialect.SPARK);
+            assertEquals(Collections.singleton("score"), result.getColumnUsages().stream()
+                    .filter(usage -> usage.getType() == ColumnUsageType.HAVING)
+                    .map(usage -> usage.getColumn().getName()).collect(Collectors.toSet()));
+        }
+    }
+
+    @Test
     public void doesNotBindInsertValuesWhenAnyRowHasTheWrongWidth() {
         String prefix = "INSERT INTO mart.events PARTITION (day='2026-01-01') (id, marker) VALUES ";
         for (String rows : Arrays.asList("(1, 'a'), (2)", "(1), (2, 'b')", "(1, 'a', 7), (2, 'b')")) {
