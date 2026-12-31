@@ -37,6 +37,33 @@ import static org.junit.Assert.assertTrue;
 public class MySqlDialectParserTest {
 
     @Test
+    public void resolvesMySqlWrappedOrderingAndGroupingPositions() {
+        LineageResult order = LineSql.parse("SELECT o.amount, o.fee FROM app.orders o ORDER BY ((1)), +(2)",
+                SqlDialect.MYSQL);
+        assertEquals(Arrays.asList("ORDER_BY:app.orders.amount", "ORDER_BY:app.orders.fee"),
+                order.getColumnUsages().stream().map(MySqlDialectParserTest::columnUsageName)
+                        .collect(Collectors.toList()));
+
+        LineageResult grouped = LineSql.parse("SELECT o.status, SUM(o.amount) FROM app.orders o GROUP BY (1)",
+                SqlDialect.MYSQL);
+        assertEquals(Collections.singletonList("GROUP_BY:app.orders.status"),
+                grouped.getColumnUsages().stream().map(MySqlDialectParserTest::columnUsageName)
+                        .collect(Collectors.toList()));
+    }
+
+    @Test
+    public void preservesSetOrderingPositionsButDoesNotTreatMinusOrArithmeticAsOrdinals() {
+        String query = "SELECT amount FROM app.orders UNION ALL SELECT total FROM app.archive ORDER BY ";
+        LineageResult wrapped = LineSql.parse(query + "(1)", SqlDialect.MYSQL);
+        assertEquals(Arrays.asList("ORDER_BY:app.orders.amount", "ORDER_BY:app.archive.total"),
+                wrapped.getColumnUsages().stream().map(MySqlDialectParserTest::columnUsageName)
+                        .collect(Collectors.toList()));
+        LineageResult constant = LineSql.parse("SELECT amount, fee FROM app.orders ORDER BY -(-1), (1+0), (1.0)",
+                SqlDialect.MYSQL);
+        assertTrue(constant.getColumnUsages().isEmpty());
+    }
+
+    @Test
     public void alignsOrderedPhysicalWildcardsThroughAUnionCte() {
         ParseContext context = new ParseContext();
         context.getTableColumns().put("app.live", new LinkedHashSet<>(Arrays.asList("event_id", "amount")));
