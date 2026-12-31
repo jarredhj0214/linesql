@@ -2057,7 +2057,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
     private void addJoinPredicateUsages(ParseTree predicate, Map<String, List<ColumnRef>> joinKeys) {
         List<SourceColumn> sources = sourceColumns(predicate);
         if (joinKeys.isEmpty()) {
-            addColumnUsages(ColumnUsageType.JOIN_ON, sources);
+            addColumnUsages(ColumnUsageType.JOIN_ON, sources, false);
             return;
         }
         List<SourceColumn> resolved = new ArrayList<>();
@@ -2072,7 +2072,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
                 }
             }
         }
-        addColumnUsages(ColumnUsageType.JOIN_ON, resolved);
+        addColumnUsages(ColumnUsageType.JOIN_ON, resolved, false);
     }
 
     @Override
@@ -2336,7 +2336,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
 
     @Override
     public Void visitWhereClause(StarRocksParser.WhereClauseContext ctx) {
-        addColumnUsages(ColumnUsageType.WHERE, sourceColumns(ctx.expression()));
+        addColumnUsages(ColumnUsageType.WHERE, sourceColumns(ctx.expression()), false);
         collectSubqueryInputs(ctx.expression());
         return null;
     }
@@ -2732,7 +2732,11 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
     }
 
     private void addColumnUsages(ColumnUsageType type, List<SourceColumn> sourceColumns) {
-        LineageModelUtils.addColumnUsages(result, type, columnUsageRefs(sourceColumns));
+        addColumnUsages(type, sourceColumns, true);
+    }
+
+    private void addColumnUsages(ColumnUsageType type, List<SourceColumn> sourceColumns, boolean allowProjectionAliases) {
+        LineageModelUtils.addColumnUsages(result, type, columnUsageRefs(sourceColumns, allowProjectionAliases));
     }
 
     private void addExternalColumnUsages(ColumnUsageType type, List<SourceColumn> sourceColumns, String sourcePrefix) {
@@ -2946,10 +2950,10 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
         }
     }
 
-    private List<ColumnRef> columnUsageRefs(List<SourceColumn> sourceColumns) {
+    private List<ColumnRef> columnUsageRefs(List<SourceColumn> sourceColumns, boolean allowProjectionAliases) {
         List<ColumnRef> refs = new ArrayList<>();
         for (SourceColumn sourceColumn : sourceColumns) {
-            List<ColumnRef> projectionRefs = projectionAliasColumnRefs(sourceColumn);
+            List<ColumnRef> projectionRefs = allowProjectionAliases ? projectionAliasColumnRefs(sourceColumn) : null;
             if (projectionRefs != null) {
                 refs.addAll(projectionRefs);
                 continue;
@@ -2982,7 +2986,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
 
     private void collectJoinColumnUsages(StarRocksParser.JoinCriteriaContext ctx, int relationStart) {
         if (ctx.expression() != null) {
-            addColumnUsages(ColumnUsageType.JOIN_ON, sourceColumns(ctx.expression()));
+            addColumnUsages(ColumnUsageType.JOIN_ON, sourceColumns(ctx.expression()), false);
         } else {
             addUsingColumnUsages(ctx.identifierList(), relationStart);
         }

@@ -33,9 +33,37 @@ import java.util.List;
 import java.util.stream.Collectors;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public class StarRocksDialectParserTest {
+    @Test
+    public void resolvesWhereAgainstInputsAndOrderByAgainstOutputAliases() {
+        for (String sql : Arrays.asList(
+                "SELECT o.amount AS status FROM sales.orders o WHERE status > 0 ORDER BY status",
+                "WITH stage AS (SELECT o.amount, o.status FROM sales.orders o) "
+                        + "SELECT stage.amount AS status FROM stage WHERE status > 0 ORDER BY status")) {
+            LineageResult result = LineSql.parse(sql, SqlDialect.STARROCKS);
+            List<String> usages = result.getColumnUsages().stream()
+                    .map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList());
+            assertTrue(sql + " " + usages, usages.contains("WHERE:sales.orders.status"));
+            assertTrue(sql + " " + usages, usages.contains("ORDER_BY:sales.orders.amount"));
+            assertFalse(sql + " " + usages, usages.contains("WHERE:sales.orders.amount"));
+        }
+    }
+
+    @Test
+    public void resolvesJoinPredicatesAgainstInputsInsteadOfOutputAliases() {
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("sales.orders", new LinkedHashSet<>(Arrays.asList("ref", "amount")));
+        context.getTableColumns().put("sales.tags", Collections.singleton("order_ref"));
+        String sql = "SELECT o.amount AS ref FROM sales.orders o JOIN sales.tags t ON ref = t.order_ref";
+        LineageResult result = LineSql.parse(sql, SqlDialect.STARROCKS, context);
+        List<String> usages = result.getColumnUsages().stream().filter(usage -> usage.getType() == ColumnUsageType.JOIN_ON)
+                .map(StarRocksDialectParserTest::columnUsageName).collect(Collectors.toList());
+        assertEquals(list("JOIN_ON:sales.orders.ref", "JOIN_ON:sales.tags.order_ref"), usages);
+    }
+
     @Test
     public void retainsUnnamedAggregatesAndConstantsInStandaloneSelects() {
         LineageResult result = new StarRocksDialectParser().parse(
