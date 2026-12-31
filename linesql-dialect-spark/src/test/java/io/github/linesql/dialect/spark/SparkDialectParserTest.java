@@ -1215,6 +1215,42 @@ public class SparkDialectParserTest {
     }
 
     @Test
+    public void expandsAQualifiedDerivedWildcardUsingAVerifiedSourceOrder() {
+        String sql = "SELECT d.*, r.status FROM (SELECT * FROM app.events WHERE active = 1) d "
+                + "JOIN app.labels r ON d.event_id = r.event_id";
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("app.events", new LinkedHashSet<>(Arrays.asList("event_id", "amount", "active")));
+        LineageResult result = new SparkDialectParser().parse(sql, ParseOptions.defaults(), context);
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertEquals(Arrays.asList("event_id", "amount", "active", "status"), result.getColumnLineage().stream()
+                .map(column -> column.getTarget().getName()).collect(Collectors.toList()));
+        assertEquals(new TableRef(null, "app", "events"), result.getColumnLineage().get(1).getSources().get(0).getTable());
+        assertEquals("amount", result.getColumnLineage().get(1).getSources().get(0).getName());
+    }
+
+    @Test
+    public void preservesQualifiedDerivedWildcardWithoutAProvenOrder() {
+        String sql = "SELECT d.* FROM (SELECT * FROM app.events) d";
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("app.events", new HashSet<>(Arrays.asList("event_id", "amount", "active")));
+        LineageResult result = new SparkDialectParser().parse(sql, ParseOptions.defaults(), context);
+        assertEquals(1, result.getColumnLineage().size());
+        assertEquals("*", result.getColumnLineage().get(0).getTarget().getName());
+        assertEquals("*", result.getColumnLineage().get(0).getSources().get(0).getName());
+    }
+
+    @Test
+    public void preservesTheUnexpandedShapeOfAnInnerWildcardWithExclusions() {
+        String sql = "SELECT d.* FROM (SELECT * EXCEPT (amount) FROM app.events) d";
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("app.events", new LinkedHashSet<>(Arrays.asList("event_id", "amount", "active")));
+        LineageResult result = new SparkDialectParser().parse(sql, ParseOptions.defaults(), context);
+        assertEquals(1, result.getColumnLineage().size());
+        assertEquals("*", result.getColumnLineage().get(0).getTarget().getName());
+        assertEquals(ColumnSourceStatus.UNKNOWN, result.getColumnLineage().get(0).getSourceStatus());
+    }
+
+    @Test
     public void expandsCteStarColumnLineage() {
         LineageResult result = LineSql.parse(
                 "with u as (select id as user_id, name from ods.users) select * from u");
