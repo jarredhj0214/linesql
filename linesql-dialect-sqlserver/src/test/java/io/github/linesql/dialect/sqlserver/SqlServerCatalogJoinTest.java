@@ -21,6 +21,19 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 public class SqlServerCatalogJoinTest {
+    @Test
+    public void retainsKnownPredicateUsagesWhenOtherColumnOwnersAreUnknown() {
+        String sql = "SELECT o.id FROM app.orders o "
+                + "JOIN app.tags t ON o.id = t.order_id AND active = 1 "
+                + "WHERE o.amount > 0 AND label_code IS NOT NULL";
+        LineageResult result = parse(sql, new ParseContext());
+
+        assertUsage(result, ColumnUsageType.JOIN_ON, "orders", "id");
+        assertUsage(result, ColumnUsageType.JOIN_ON, "tags", "order_id");
+        assertUsage(result, ColumnUsageType.WHERE, "orders", "amount");
+        assertEquals(3, result.getColumnUsages().size());
+    }
+
     private static final String JOIN = " FROM app.orders o JOIN app.tags t ON o.id = t.order_id";
 
     @Test
