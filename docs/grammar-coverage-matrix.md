@@ -137,7 +137,7 @@ If a wildcard has unknown width within an explicitly renamed CTE or derived tabl
 
 Ordered schemas also let Spark expand set-operation wildcards and bind branch and INSERT outputs by position. For a scalar INSERT projection without a target column list, Spark uses the ordered target schema only when the projection width matches. A width mismatch retains the observed sources and reports partial lineage. When a branch has an unknown-width wildcard, Spark retains proven edges and reports partial lineage where positions are uncertain. If multiple derived inputs use the same qualifier, Spark resolves uniquely named columns and keeps duplicate names unresolved.
 
-For a bare column in a mixed join, Spark uses complete physical schemas and known derived projections to find the sole owner. Resolved, source-free, partial, and unresolved states carry through that lookup.
+For a bare column in a mixed join, Spark uses complete physical schemas and known derived projections to find the sole owner. Resolved, source-free, partial, and unresolved states carry through that lookup. When projections are identified but every source is unresolved, Spark reports `COLUMN_LINEAGE_PARTIAL`. Supported statement forms with no extracted projection information can report `COLUMN_LINEAGE_NOT_IMPLEMENTED`.
 
 Spark carries `* EXCEPT (...)` exclusions through CTEs, derived tables, passthrough wildcards, and temporary view statements in the same script. Nested names such as `address.zip` are distinct from a quoted column name that contains a dot. An explicit projection or a replacement view can reintroduce a removed name.
 
