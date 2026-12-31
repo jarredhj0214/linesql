@@ -9,6 +9,8 @@ When Spark detection leads to a parser that cannot recognize a standalone statem
 
 Dialect detection is intentionally conservative: LineSQL uses clear syntax anchors to rank dialect candidates, records confidence and reason metadata, and keeps Spark as the current generic fallback for dialect-neutral SQL.
 
+When candidate dialects disagree on a read query, `DIALECT_AMBIGUOUS` remains an error and the dialect remains unknown. LineSQL retains clause usages that every accepted candidate binds to the same concrete column of a shared physical input table.
+
 Current detector case assets:
 
 ```text

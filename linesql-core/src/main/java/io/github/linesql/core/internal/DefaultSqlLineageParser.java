@@ -255,10 +255,7 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
                 boolean sameUsages = accepted.values().stream().allMatch(trial ->
                         sameColumnUsages(trial.getColumnUsages(), common.getColumnUsages()));
                 if (!sameUsages) {
-                    List<ColumnUsage> usages = new ArrayList<>(common.getColumnUsages());
-                    usages.removeIf(usage -> accepted.values().stream().anyMatch(trial ->
-                            trial.getColumnUsages().stream().noneMatch(other -> sameColumnUsage(usage, other))));
-                    common.setColumnUsages(usages);
+                    common.setColumnUsages(sharedColumnUsages(common.getColumnUsages(), accepted.values()));
                     common.setReferencedColumns(commonFields(common.getReferencedColumns(), accepted, false));
                 }
                 if (explainedRead) common.setStatementType(StatementType.READ_METADATA);
@@ -297,7 +294,13 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
                     result.setReferencedColumns(fields);
                     result.setOutputColumns(outputs);
                     result.setColumnLineage(agreedReadColumnLineage(accepted.values(), tables));
-                    result.setColumnUsages(new ArrayList<>());
+                    List<ColumnUsage> usages = sharedColumnUsages(common.getColumnUsages(), accepted.values());
+                    usages.removeIf(usage -> {
+                        ColumnRef column = usage.getColumn();
+                        return column == null || column.getTable() == null || !tables.contains(column.getTable())
+                                || column.getName() == null || "*".equals(column.getName());
+                    });
+                    result.setColumnUsages(usages);
                     return result;
                 }
             }
@@ -440,12 +443,8 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
         if (sameLineage) {
             shared.setColumnLineage(new ArrayList<>(common.getColumnLineage()));
         }
-        List<ColumnUsage> usages = new ArrayList<>(common.getColumnUsages());
-        if (!sameUsages) {
-            usages.removeIf(usage -> candidates.values().stream().anyMatch(candidate ->
-                    candidate.getColumnUsages().stream().noneMatch(other -> sameColumnUsage(usage, other))));
-        }
-        shared.setColumnUsages(usages);
+        shared.setColumnUsages(sameUsages ? new ArrayList<>(common.getColumnUsages())
+                : sharedColumnUsages(common.getColumnUsages(), candidates.values()));
         shared.setReferencedColumns(commonFields(common.getReferencedColumns(), candidates, false));
         shared.setOutputColumns(commonFields(common.getOutputColumns(), candidates, true));
         shared.setDialectConfidence(0.5);
@@ -738,6 +737,13 @@ public class DefaultSqlLineageParser implements SqlLineageParser {
             return null;
         }
         return null;
+    }
+
+    private static List<ColumnUsage> sharedColumnUsages(List<ColumnUsage> usages, Collection<LineageResult> candidates) {
+        List<ColumnUsage> shared = new ArrayList<>(usages);
+        shared.removeIf(usage -> candidates.stream().anyMatch(candidate ->
+                candidate.getColumnUsages().stream().noneMatch(other -> sameColumnUsage(usage, other))));
+        return shared;
     }
 
     private static boolean sameColumnUsages(List<ColumnUsage> first, List<ColumnUsage> second) {

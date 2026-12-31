@@ -54,6 +54,20 @@ public class DialectConsensusTest {
     }
 
     @Test
+    public void retainsAgreedReadUsagesWhileConflictingLineageRemainsAnError() {
+        LineageResult result = recover("select unsupported(id) as n from events where active order by n",
+                readDialectWithUsage(SqlDialect.MYSQL, "id"), readDialectWithUsage(SqlDialect.POSTGRESQL, "alternate_id"));
+
+        assertUnresolved(result);
+        assertEquals(SqlDialect.UNKNOWN, result.getDialect());
+        assertEquals(1, result.getColumnUsages().size());
+        ColumnUsage shared = result.getColumnUsages().get(0);
+        assertEquals(ColumnUsageType.WHERE, shared.getType());
+        assertEquals("active", shared.getColumn().getName());
+        assertEquals("events", shared.getColumn().getTable().getName());
+    }
+
+    @Test
     public void conflictingCtasMappingsRemainAnErrorWhenTableNamesAgree() {
         LineageResult result = recover("CREATE TABLE summary (total) AS SELECT amount FROM events",
                 writeDialect(SqlDialect.STARROCKS, StatementType.CREATE_TABLE_AS_SELECT, "amount", null),
@@ -93,6 +107,31 @@ public class DialectConsensusTest {
         assertTrue(result.getDiagnostics().stream().anyMatch(d -> "DIALECT_AMBIGUOUS".equals(d.getCode())
                 && d.getSeverity() == DiagnosticSeverity.ERROR));
         assertTrue(result.getColumnLineage().isEmpty());
+    }
+
+    private DialectParser readDialectWithUsage(SqlDialect dialect, String projection) {
+        DialectParser delegate = dialect(dialect, "events");
+        return new DialectParser() {
+            @Override
+            public SqlDialect dialect() {
+                return dialect;
+            }
+
+            @Override
+            public LineageResult parse(String sql, ParseOptions options, ParseContext context) {
+                LineageResult result = delegate.parse(sql, options, context);
+                TableRef source = result.getInputTables().get(0);
+                ColumnRef projectionRef = new ColumnRef(source, projection);
+                result.setColumnLineage(Collections.singletonList(LineageModelUtils.columnLineage(
+                        result.getOutputColumns().get(0), Collections.singletonList(projectionRef), null)));
+                result.setColumnUsages(Arrays.asList(
+                        new ColumnUsage(ColumnUsageType.WHERE, new ColumnRef(source, "active")),
+                        new ColumnUsage(ColumnUsageType.WHERE, new ColumnRef(source, "*")),
+                        new ColumnUsage(ColumnUsageType.WHERE, new ColumnRef(new TableRef(null, null, "outside"), "id")),
+                        new ColumnUsage(ColumnUsageType.ORDER_BY, projectionRef)));
+                return result;
+            }
+        };
     }
 
     private DialectParser writeDialect(SqlDialect dialect, StatementType type, String sourceName, String predicate) {
