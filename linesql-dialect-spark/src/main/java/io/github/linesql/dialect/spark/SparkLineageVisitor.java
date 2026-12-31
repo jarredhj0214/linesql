@@ -2442,18 +2442,33 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
                 ? (SqlBaseParser.QueryContext) ctx.getParent() : null;
         boolean setQuery = query != null && outputQueryTerm(query) instanceof SqlBaseParser.SetOperationContext;
         for (SqlBaseParser.SortItemContext sortItem : ctx.order) {
-            String ordinal = ordinalText(sortItem.expression());
-            if (ordinal != null) {
-                if (sqlConfigurationEnabled(ORDER_BY_ORDINAL_CONFIGURATION)) {
-                    recordOrdinalOrderBy(query, setQuery, ordinalPosition(ordinal));
-                }
-            } else if (setQuery) {
-                LineageModelUtils.addSetOrderByUsage(result, cleanIdentifier(sortItem.expression().getText()));
-            } else {
-                addColumnUsages(ColumnUsageType.ORDER_BY, orderBySources(sortItem.expression()));
+            recordQueryOrdering(sortItem.expression(), query, setQuery);
+        }
+        if (ctx.order.isEmpty() && ctx.clusterBy.isEmpty()) {
+            for (SqlBaseParser.SortItemContext sortItem : ctx.sort) {
+                recordQueryOrdering(sortItem.expression(), query, setQuery);
+            }
+        } else if (ctx.order.isEmpty() && ctx.sort.isEmpty() && ctx.distributeBy.isEmpty()) {
+            // CLUSTER BY sorts each partition as well as repartitioning it.
+            for (SqlBaseParser.ExpressionContext expression : ctx.clusterBy) {
+                recordQueryOrdering(expression, query, setQuery);
             }
         }
         return visitChildren(ctx);
+    }
+
+    private void recordQueryOrdering(SqlBaseParser.ExpressionContext expression, SqlBaseParser.QueryContext query,
+                                     boolean setQuery) {
+        String ordinal = ordinalText(expression);
+        if (ordinal != null) {
+            if (sqlConfigurationEnabled(ORDER_BY_ORDINAL_CONFIGURATION)) {
+                recordOrdinalOrderBy(query, setQuery, ordinalPosition(ordinal));
+            }
+        } else if (setQuery) {
+            LineageModelUtils.addSetOrderByUsage(result, cleanIdentifier(expression.getText()));
+        } else {
+            addColumnUsages(ColumnUsageType.ORDER_BY, orderBySources(expression));
+        }
     }
 
     private void recordOrdinalOrderBy(SqlBaseParser.QueryContext query, boolean setQuery, int position) {

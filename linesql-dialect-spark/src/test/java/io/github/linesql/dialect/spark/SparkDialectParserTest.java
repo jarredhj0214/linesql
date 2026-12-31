@@ -263,6 +263,33 @@ public class SparkDialectParserTest {
     }
 
     @Test
+    public void tracesLocalSortAndClusteringOrderUsages() {
+        String prefix = "SELECT o.amount AS sort_key FROM demo.orders o ";
+        for (String clause : Arrays.asList("SORT BY sort_key DESC", "SORT BY (1)",
+                "DISTRIBUTE BY o.account_id SORT BY 1 DESC", "CLUSTER BY sort_key", "CLUSTER BY 1")) {
+            LineageResult result = LineSql.parse(prefix + clause, SqlDialect.SPARK);
+            assertEquals(clause, Collections.singleton("amount"), result.getColumnUsages().stream()
+                    .filter(usage -> usage.getType() == ColumnUsageType.ORDER_BY)
+                    .map(usage -> usage.getColumn().getName()).collect(Collectors.toSet()));
+        }
+        LineageResult distributed = LineSql.parse(prefix + "DISTRIBUTE BY sort_key", SqlDialect.SPARK);
+        assertFalse(distributed.getColumnUsages().stream().anyMatch(usage -> usage.getType() == ColumnUsageType.ORDER_BY));
+    }
+
+    @Test
+    public void respectsSparkOrdinalSettingForPartitionLocalOrdering() {
+        String query = "SELECT o.amount AS sort_key FROM demo.orders o ";
+        String script = "SET spark.sql.orderByOrdinal=false; " + query + "SORT BY 1; "
+                + query + "CLUSTER BY (1); RESET spark.sql.orderByOrdinal; "
+                + query + "SORT BY 1; " + query + "CLUSTER BY 1";
+        List<LineageResult> results = LineSql.parseScript(script, SqlDialect.SPARK);
+        assertEquals(Arrays.asList(0L, 0L, 1L, 1L), results.stream()
+                .filter(result -> result.getStatementType() == StatementType.SELECT)
+                .map(result -> result.getColumnUsages().stream().filter(usage -> usage.getType() == ColumnUsageType.ORDER_BY).count())
+                .collect(Collectors.toList()));
+    }
+
+    @Test
     public void keepsUnknownOrderingPositionsUnbound() {
         for (String sql : Arrays.asList("SELECT o.*, o.amount FROM demo.orders o ORDER BY 2",
                 "SELECT posexplode(o.items), o.amount FROM demo.orders o ORDER BY 2",
