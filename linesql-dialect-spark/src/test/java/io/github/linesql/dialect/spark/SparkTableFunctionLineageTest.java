@@ -127,6 +127,47 @@ public class SparkTableFunctionLineageTest {
     }
 
     @Test
+    public void preservesScalarPositionsBeforeAndAfterInlineInAnInsert() {
+        String sql = "INSERT INTO mart.summary (order_id, net_value, marker, batch_key) SELECT o.id, "
+                + "INLINE(TRANSFORM(o.items, x -> NAMED_STRUCT('amount', x.amount, 'state', 'ok'))) "
+                + "AS (derived_amount, derived_marker), o.batch + 1 FROM sales.orders o";
+        LineageResult result = LineSql.parse(sql, SqlDialect.SPARK);
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        List<ColumnLineage> columns = result.getColumnLineage();
+        assertEquals(Arrays.asList("order_id", "net_value", "marker", "batch_key"), columns.stream()
+                .map(column -> column.getTarget().getName()).collect(Collectors.toList()));
+        assertEquals("id", columns.get(0).getSources().get(0).getName());
+        assertEquals("items", columns.get(1).getSources().get(0).getName());
+        assertEquals(ColumnSourceStatus.SOURCE_FREE, columns.get(2).getSourceStatus());
+        assertEquals("batch", columns.get(3).getSources().get(0).getName());
+
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("mart.summary",
+                new LinkedHashSet<>(Arrays.asList("order_id", "net_value", "marker", "batch_key")));
+        String implicitSql = sql.replace(" (order_id, net_value, marker, batch_key)", "");
+        LineageResult implicit = new SparkDialectParser().parse(implicitSql, ParseOptions.defaults(), context);
+        assertEquals(Arrays.asList("order_id", "net_value", "marker", "batch_key"), implicit.getColumnLineage().stream()
+                .map(column -> column.getTarget().getName()).collect(Collectors.toList()));
+        assertTrue(implicit.getDiagnostics().toString(), implicit.getDiagnostics().isEmpty());
+
+        LineageResult mismatch = LineSql.parse(sql.replace(", batch_key)", ")"), SqlDialect.SPARK);
+        assertTrue(mismatch.getDiagnostics().stream().anyMatch(
+                diagnostic -> "COLUMN_LINEAGE_INSERT_TARGET_WIDTH_MISMATCH".equals(diagnostic.getCode())));
+        assertEquals(Arrays.asList("order_id", "net_value", "marker"), mismatch.getUnresolvedColumns().stream()
+                .map(column -> column.getTarget().getName()).collect(Collectors.toList()));
+    }
+
+    @Test
+    public void treatsAColumnNamedInlineAsAnOrdinaryWriteProjection() {
+        ParseContext context = new ParseContext();
+        context.getTableColumns().put("mart.summary", new LinkedHashSet<>(Arrays.asList("written_column")));
+        LineageResult result = new SparkDialectParser().parse("INSERT INTO mart.summary SELECT inline FROM sales.orders",
+                ParseOptions.defaults(), context);
+        assertPivotColumns(result, Arrays.asList("written_column"), Arrays.asList("inline"));
+        assertTrue(result.getDiagnostics().isEmpty());
+    }
+
+    @Test
     public void preservesConstantLateralViewOutputColumns() {
         for (String selected : new String[]{"group_name", "item.group_name"}) {
             LineageResult result = LineSql.parse("SELECT " + selected + " LATERAL VIEW explode(split('A,B', ',')) item AS group_name", SqlDialect.SPARK);
