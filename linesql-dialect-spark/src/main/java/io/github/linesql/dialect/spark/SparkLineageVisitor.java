@@ -33,6 +33,7 @@ import java.util.regex.Pattern;
 
 class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     private static final String GROUP_BY_ORDINAL_CONFIGURATION = "spark.sql.groupByOrdinal";
+    private static final String ORDER_BY_ORDINAL_CONFIGURATION = "spark.sql.orderByOrdinal";
 
     private static final Pattern STAR_EXPRESSION = Pattern.compile("(?is)(?:[^()]+\\.)?\\*\\s*(?:EXCEPT\\b.*)?");
 
@@ -1159,47 +1160,57 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
 
     @Override
     public Void visitSetQuotedConfiguration(SqlBaseParser.SetQuotedConfigurationContext ctx) {
-        updateGroupingOrdinalConfiguration(ctx.getText().substring(3), false);
+        updateOrdinalConfiguration(ctx.getText().substring(3), false);
         markNonLineageStatement();
         return null;
     }
 
     @Override
     public Void visitSetConfiguration(SqlBaseParser.SetConfigurationContext ctx) {
-        updateGroupingOrdinalConfiguration(ctx.getText().substring(3), false);
+        updateOrdinalConfiguration(ctx.getText().substring(3), false);
         markNonLineageStatement();
         return null;
     }
 
     @Override
     public Void visitResetQuotedConfiguration(SqlBaseParser.ResetQuotedConfigurationContext ctx) {
-        updateGroupingOrdinalConfiguration(ctx.getText().substring(5), true);
+        updateOrdinalConfiguration(ctx.getText().substring(5), true);
         markNonLineageStatement();
         return null;
     }
 
     @Override
     public Void visitResetConfiguration(SqlBaseParser.ResetConfigurationContext ctx) {
-        updateGroupingOrdinalConfiguration(ctx.getText().substring(5), true);
+        updateOrdinalConfiguration(ctx.getText().substring(5), true);
         markNonLineageStatement();
         return null;
     }
 
-    private void updateGroupingOrdinalConfiguration(String option, boolean reset) {
+    private void updateOrdinalConfiguration(String option, boolean reset) {
         if (context == null) {
             return;
         }
         String[] assignment = option.split("=", 2);
         String key = String.join(".", splitIdentifier(assignment[0]));
-        if (reset && (key.isEmpty() || GROUP_BY_ORDINAL_CONFIGURATION.equals(key))) {
-            context.getSessionStringVariables(SqlDialect.SPARK).remove(GROUP_BY_ORDINAL_CONFIGURATION);
-        } else if (!reset && assignment.length == 2 && GROUP_BY_ORDINAL_CONFIGURATION.equals(key)) {
-            String value = cleanIdentifier(assignment[1]).toLowerCase(Locale.ROOT);
-            if ("true".equals(value) || "false".equals(value)) {
-                // The configuration key retains its Spark spelling, unlike SQL variable names.
-                context.getSessionStringVariables(SqlDialect.SPARK).put(GROUP_BY_ORDINAL_CONFIGURATION, value);
+        Map<String, String> settings = context.getSessionStringVariables(SqlDialect.SPARK);
+        if (reset && key.isEmpty()) {
+            settings.remove(GROUP_BY_ORDINAL_CONFIGURATION);
+            settings.remove(ORDER_BY_ORDINAL_CONFIGURATION);
+        } else if (GROUP_BY_ORDINAL_CONFIGURATION.equals(key) || ORDER_BY_ORDINAL_CONFIGURATION.equals(key)) {
+            if (reset) {
+                settings.remove(key);
+            } else if (assignment.length == 2) {
+                String value = cleanIdentifier(assignment[1]).toLowerCase(Locale.ROOT);
+                if ("true".equals(value) || "false".equals(value)) {
+                    // Configuration keys retain their Spark spelling, unlike SQL variable names.
+                    settings.put(key, value);
+                }
             }
         }
+    }
+
+    private boolean ordinalEnabled(String configuration) {
+        return context == null || !"false".equals(context.getSessionStringVariables(SqlDialect.SPARK).get(configuration));
     }
 
     @Override
@@ -2223,21 +2234,15 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
 
     private List<SourceColumn> groupingSources(SqlBaseParser.ExpressionContext expression,
                                                SqlBaseParser.AggregationClauseContext grouping) {
-        String ordinal = groupingOrdinalText(expression);
+        String ordinal = ordinalText(expression);
         if (ordinal == null) {
             return sourceColumns(expression);
         }
         if (!hasKnownOutputNames() || !(grouping.getParent() instanceof SqlBaseParser.RegularQuerySpecificationContext)
-                || (context != null && "false".equals(context.getSessionStringVariables(SqlDialect.SPARK)
-                        .get(GROUP_BY_ORDINAL_CONFIGURATION)))) {
+                || !ordinalEnabled(GROUP_BY_ORDINAL_CONFIGURATION)) {
             return Collections.emptyList();
         }
-        int position;
-        try {
-            position = Integer.parseInt(ordinal) - 1;
-        } catch (NumberFormatException ignored) {
-            return Collections.emptyList();
-        }
+        int position = ordinalPosition(ordinal);
         SqlBaseParser.RegularQuerySpecificationContext query =
                 (SqlBaseParser.RegularQuerySpecificationContext) grouping.getParent();
         List<SqlBaseParser.NamedExpressionContext> outputs = query.selectClause().namedExpressionSeq().namedExpression();
@@ -2317,10 +2322,10 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
     }
 
     private static boolean isGroupingOrdinal(SqlBaseParser.ExpressionContext expression) {
-        return groupingOrdinalText(expression) != null;
+        return ordinalText(expression) != null;
     }
 
-    private static String groupingOrdinalText(SqlBaseParser.ExpressionContext expression) {
+    private static String ordinalText(SqlBaseParser.ExpressionContext expression) {
         if (expression == null) {
             return null;
         }
@@ -2333,6 +2338,14 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         }
         String ordinal = text.substring(start, end);
         return ordinal.matches("[0-9]+") ? ordinal : null;
+    }
+
+    private static int ordinalPosition(String ordinal) {
+        try {
+            return Integer.parseInt(ordinal) - 1;
+        } catch (NumberFormatException ignored) {
+            return -1;
+        }
     }
 
     @Override
@@ -2366,16 +2379,81 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
 
     @Override
     public Void visitQueryOrganization(SqlBaseParser.QueryOrganizationContext ctx) {
-        boolean setQuery = ctx.getParent() instanceof SqlBaseParser.QueryContext
-                && ((SqlBaseParser.QueryContext) ctx.getParent()).queryTerm() instanceof SqlBaseParser.SetOperationContext;
+        SqlBaseParser.QueryContext query = ctx.getParent() instanceof SqlBaseParser.QueryContext
+                ? (SqlBaseParser.QueryContext) ctx.getParent() : null;
+        boolean setQuery = query != null && outputQueryTerm(query) instanceof SqlBaseParser.SetOperationContext;
         for (SqlBaseParser.SortItemContext sortItem : ctx.order) {
-            if (setQuery) {
+            String ordinal = ordinalText(sortItem.expression());
+            if (ordinal != null) {
+                if (ordinalEnabled(ORDER_BY_ORDINAL_CONFIGURATION)) {
+                    recordOrdinalOrderBy(query, setQuery, ordinalPosition(ordinal));
+                }
+            } else if (setQuery) {
                 LineageModelUtils.addSetOrderByUsage(result, cleanIdentifier(sortItem.expression().getText()));
             } else {
                 addColumnUsages(ColumnUsageType.ORDER_BY, orderBySources(sortItem.expression()));
             }
         }
         return visitChildren(ctx);
+    }
+
+    private void recordOrdinalOrderBy(SqlBaseParser.QueryContext query, boolean setQuery, int position) {
+        if (position < 0 || queryDepth > 1) {
+            return;
+        }
+        if (setQuery) {
+            List<ColumnLineage> columns = result.getColumnLineage();
+            if (position < knownSetPrefix(columns) && !hasSetGeneratorOutputs(outputQueryTerm(query))) {
+                LineageModelUtils.addColumnUsages(result, ColumnUsageType.ORDER_BY, columns.get(position).getSources());
+            }
+        } else if (query != null && hasKnownOutputNames() && position < projections.size()) {
+            SqlBaseParser.RegularQuerySpecificationContext specification = topLevelQuerySpecification(query);
+            Projection projection = projections.get(position);
+            if (specification != null && projection.ordinal == position && hasFixedOrderByPositions(specification)) {
+                LineageModelUtils.addColumnUsages(result, ColumnUsageType.ORDER_BY, clauseProjectionRefs(projection));
+            }
+        }
+    }
+
+    private boolean hasFixedOrderByPositions(SqlBaseParser.RegularQuerySpecificationContext query) {
+        List<SqlBaseParser.NamedExpressionContext> outputs = query.selectClause().namedExpressionSeq().namedExpression();
+        if (outputs.size() != projections.size()) {
+            return false;
+        }
+        return outputs.stream().noneMatch(SparkLineageVisitor::hasGeneratorOutput);
+    }
+
+    private static boolean hasSetGeneratorOutputs(SqlBaseParser.QueryTermContext root) {
+        Deque<SqlBaseParser.QueryTermContext> terms = new ArrayDeque<>();
+        terms.push(root);
+        while (!terms.isEmpty()) {
+            SqlBaseParser.QueryTermContext term = terms.pop();
+            if (term instanceof SqlBaseParser.SetOperationContext) {
+                SqlBaseParser.SetOperationContext set = (SqlBaseParser.SetOperationContext) term;
+                terms.push(set.left);
+                terms.push(set.right);
+            } else if (term instanceof SqlBaseParser.QueryTermDefaultContext) {
+                SqlBaseParser.QueryPrimaryContext primary = ((SqlBaseParser.QueryTermDefaultContext) term).queryPrimary();
+                if (primary instanceof SqlBaseParser.SubqueryContext) {
+                    terms.push(outputQueryTerm(((SqlBaseParser.SubqueryContext) primary).query()));
+                } else if (primary instanceof SqlBaseParser.QueryPrimaryDefaultContext) {
+                    SqlBaseParser.QuerySpecificationContext spec =
+                            ((SqlBaseParser.QueryPrimaryDefaultContext) primary).querySpecification();
+                    if (spec instanceof SqlBaseParser.RegularQuerySpecificationContext
+                            && ((SqlBaseParser.RegularQuerySpecificationContext) spec).selectClause().namedExpressionSeq()
+                                    .namedExpression().stream().anyMatch(SparkLineageVisitor::hasGeneratorOutput)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasGeneratorOutput(SqlBaseParser.NamedExpressionContext output) {
+        SqlBaseParser.FunctionCallContext function = directFunctionCall(output.expression());
+        return function != null && unqualifiedColumnName(function.functionName().getText()).toLowerCase(Locale.ROOT)
+                .matches("explode(_outer)?|posexplode(_outer)?|inline(_outer)?|stack|json_tuple");
     }
 
     @Override
@@ -3715,24 +3793,31 @@ class SparkLineageVisitor extends SqlBaseParserBaseVisitor<Void> {
         return correlatedQueries.computeIfAbsent(query, nested -> lineageForQuery(nested, true));
     }
 
-    private static SqlBaseParser.RegularQuerySpecificationContext topLevelQuerySpecification(SqlBaseParser.QueryContext query) {
+    private static SqlBaseParser.QueryTermContext outputQueryTerm(SqlBaseParser.QueryContext query) {
         while (query.queryTerm() instanceof SqlBaseParser.QueryTermDefaultContext) {
             SqlBaseParser.QueryPrimaryContext primary =
                     ((SqlBaseParser.QueryTermDefaultContext) query.queryTerm()).queryPrimary();
-            if (primary instanceof SqlBaseParser.SubqueryContext) {
-                query = ((SqlBaseParser.SubqueryContext) primary).query();
-                continue;
+            if (!(primary instanceof SqlBaseParser.SubqueryContext)) {
+                break;
             }
-            if (primary instanceof SqlBaseParser.QueryPrimaryDefaultContext) {
-                SqlBaseParser.QuerySpecificationContext specification =
-                        ((SqlBaseParser.QueryPrimaryDefaultContext) primary).querySpecification();
-                if (specification instanceof SqlBaseParser.RegularQuerySpecificationContext) {
-                    return (SqlBaseParser.RegularQuerySpecificationContext) specification;
-                }
-            }
-            break;
+            query = ((SqlBaseParser.SubqueryContext) primary).query();
         }
-        return null;
+        return query.queryTerm();
+    }
+
+    private static SqlBaseParser.RegularQuerySpecificationContext topLevelQuerySpecification(SqlBaseParser.QueryContext query) {
+        SqlBaseParser.QueryTermContext term = outputQueryTerm(query);
+        if (!(term instanceof SqlBaseParser.QueryTermDefaultContext)) {
+            return null;
+        }
+        SqlBaseParser.QueryPrimaryContext primary = ((SqlBaseParser.QueryTermDefaultContext) term).queryPrimary();
+        if (!(primary instanceof SqlBaseParser.QueryPrimaryDefaultContext)) {
+            return null;
+        }
+        SqlBaseParser.QuerySpecificationContext specification =
+                ((SqlBaseParser.QueryPrimaryDefaultContext) primary).querySpecification();
+        return specification instanceof SqlBaseParser.RegularQuerySpecificationContext
+                ? (SqlBaseParser.RegularQuerySpecificationContext) specification : null;
     }
 
     private static List<ColumnLineage> mergeSetColumnLineage(LineageResult left, LineageResult right) {
