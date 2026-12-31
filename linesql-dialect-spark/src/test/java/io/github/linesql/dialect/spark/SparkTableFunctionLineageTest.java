@@ -78,6 +78,58 @@ public class SparkTableFunctionLineageTest {
     }
 
     @Test
+    public void expandsCollectedStructFieldsThroughLateralViewAndInsert() {
+        String sql = "WITH grouped AS (SELECT COLLECT_LIST(STRUCT(o.id AS item, p.total AS amount, "
+                + "'web' AS channel)) AS entries FROM sales.orders o "
+                + "JOIN sales.payments p ON o.id=p.order_id GROUP BY o.account_id), "
+                + "forwarded AS (SELECT g.entries AS records FROM grouped g CROSS JOIN (SELECT 1 AS ok) q), "
+                + "expanded AS (SELECT entry.* FROM forwarded f LATERAL VIEW EXPLODE(f.records) x AS entry) "
+                + "INSERT INTO mart.summary (item_id, paid_amount, source_channel) SELECT * FROM expanded";
+        LineageResult result = LineSql.parse(sql, SqlDialect.SPARK);
+
+        assertTrue(result.getDiagnostics().toString(), result.getDiagnostics().isEmpty());
+        assertEquals(StatementType.INSERT, result.getStatementType());
+        assertEquals(Arrays.asList(new TableRef(null, "sales", "orders"), new TableRef(null, "sales", "payments")),
+                result.getInputTables());
+        assertEquals(3, result.getColumnLineage().size());
+        ColumnLineage item = result.getColumnLineage().get(0);
+        assertEquals("item_id", item.getTarget().getName());
+        assertEquals(1, item.getSources().size());
+        assertEquals(new TableRef(null, "sales", "orders"), item.getSources().get(0).getTable());
+        assertEquals("id", item.getSources().get(0).getName());
+        ColumnLineage amount = result.getColumnLineage().get(1);
+        assertEquals("paid_amount", amount.getTarget().getName());
+        assertEquals(1, amount.getSources().size());
+        assertEquals(new TableRef(null, "sales", "payments"), amount.getSources().get(0).getTable());
+        assertEquals("total", amount.getSources().get(0).getName());
+        ColumnLineage channel = result.getColumnLineage().get(2);
+        assertEquals("source_channel", channel.getTarget().getName());
+        assertEquals(ColumnSourceStatus.SOURCE_FREE, channel.getSourceStatus());
+    }
+
+    @Test
+    public void preservesIncompleteFieldsWhenExpandingACollectedStruct() {
+        String sql = "WITH grouped AS (SELECT COLLECT_LIST(STRUCT(o.id AS known_id, unresolved AS missing)) AS entries "
+                + "FROM sales.orders o JOIN sales.payments p ON o.id=p.order_id) "
+                + "SELECT entry.* FROM grouped g LATERAL VIEW EXPLODE(g.entries) x AS entry";
+        LineageResult result = LineSql.parse(sql, SqlDialect.SPARK);
+        assertTrue(result.getDiagnostics().stream().anyMatch(d -> "COLUMN_LINEAGE_PARTIAL".equals(d.getCode())));
+        assertEquals(2, result.getColumnLineage().size());
+        assertEquals(ColumnSourceStatus.RESOLVED, result.getColumnLineage().get(0).getSourceStatus());
+        assertEquals(ColumnSourceStatus.UNRESOLVED, result.getColumnLineage().get(1).getSourceStatus());
+    }
+
+    @Test
+    public void doesNotExpandAnAmbiguousGeneratedStructName() {
+        String sql = "WITH grouped AS (SELECT COLLECT_LIST(STRUCT(o.id AS known_id)) AS entries, "
+                + "STRUCT(1 AS other) AS entry FROM sales.orders o) "
+                + "SELECT entry.* FROM grouped g LATERAL VIEW EXPLODE(g.entries) x AS entry";
+        LineageResult result = LineSql.parse(sql, SqlDialect.SPARK);
+        assertTrue(result.getColumnLineage().isEmpty());
+        assertTrue(result.getDiagnostics().stream().anyMatch(d -> "COLUMN_LINEAGE_NOT_IMPLEMENTED".equals(d.getCode())));
+    }
+
+    @Test
     public void keepsInlineStructFieldsAndTheirDependenciesInOutputOrder() {
         String collection = "ARRAY(NAMED_STRUCT('item', o.id, 'amount', o.total, 'category', 'retail'), "
                 + "NAMED_STRUCT('item', o.id, 'amount', o.discount, 'category', 'retail'))";
