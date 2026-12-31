@@ -2640,7 +2640,7 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
                 }
                 continue;
             }
-            List<ColumnLineage> columns = projection == null ? null : wildcardProjectionColumns(projection);
+            List<ColumnLineage> columns = projection == null ? null : wildcardProjectionColumns(projection, true);
             if (columns == null || columns.isEmpty()) {
                 return;
             }
@@ -3544,6 +3544,10 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
     }
 
     private List<ColumnLineage> wildcardProjectionColumns(Projection projection) {
+        return wildcardProjectionColumns(projection, preserveDerivedPositions);
+    }
+
+    private List<ColumnLineage> wildcardProjectionColumns(Projection projection, boolean requirePositions) {
         if (projection.sourceColumns.size() != 1) {
             return null;
         }
@@ -3567,14 +3571,14 @@ class StarRocksLineageVisitor extends StarRocksParserBaseVisitor<Void> {
             if (joined != null) {
                 return joined;
             }
-            if (preserveDerivedPositions || !insertTargetColumns.isEmpty() || !projection.excludedColumns.isEmpty()) {
+            if (requirePositions || !insertTargetColumns.isEmpty() || !projection.excludedColumns.isEmpty()) {
                 List<ColumnLineage> prefix = knownUsingWildcardPrefix(wildcardJoinRelation);
                 if (prefix != null) {
                     return prefix;
                 }
             }
         }
-        if (!preserveDerivedPositions && projection.excludedColumns.isEmpty()) {
+        if (!requirePositions && projection.excludedColumns.isEmpty()) {
             return null;
         }
         if (wildcard.qualifier != null) {
