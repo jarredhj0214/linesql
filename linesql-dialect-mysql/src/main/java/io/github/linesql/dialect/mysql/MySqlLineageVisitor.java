@@ -3183,7 +3183,7 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
         String directColumn = sourceColumns.size() == 1 && isDirectColumnExpression(expression, sourceColumns.get(0))
                 ? unqualifiedName(sourceColumns.get(0).name)
                 : null;
-        if (sourceColumns.isEmpty() && ctx.alias == null) {
+        if (sourceColumns.isEmpty() && ctx.alias == null && !positionalWrite) {
             if (containsSystemVariable(ctx.expression())) {
                 return new Projection(sourceColumns, expression, expression, ctx.expression(), ordinal);
             }

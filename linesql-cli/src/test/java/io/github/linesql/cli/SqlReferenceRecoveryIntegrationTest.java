@@ -77,6 +77,20 @@ public class SqlReferenceRecoveryIntegrationTest {
     }
 
     @Test
+    public void preservesAnUnnamedInsertConstantInMysqlAndOceanBase() {
+        String sql = "INSERT INTO mart.summary (batch_id, total) SELECT 7, amount FROM app.orders";
+        for (SqlDialect dialect : Arrays.asList(SqlDialect.MYSQL, SqlDialect.OCEANBASE)) {
+            LineageResult result = LineSql.parse(sql, dialect);
+            assertEquals(Arrays.asList("batch_id", "total"), result.getColumnLineage().stream()
+                    .map(column -> column.getTarget().getName()).collect(Collectors.toList()));
+            assertEquals(ColumnSourceStatus.SOURCE_FREE, result.getColumnLineage().get(0).getSourceStatus());
+            assertEquals(ColumnSourceStatus.RESOLVED, result.getColumnLineage().get(1).getSourceStatus());
+            assertEquals("amount", result.getColumnLineage().get(1).getSources().get(0).getName());
+            assertTrue(result.getUnresolvedColumns().isEmpty());
+        }
+    }
+
+    @Test
     public void preservesOrderedUnionWildcardLineageInMysqlAndOceanBase() {
         String query = "WITH combined AS (SELECT a.* FROM (SELECT event_id FROM app.live) a "
                 + "UNION ALL SELECT b.* FROM (SELECT old_id FROM app.archived) b) SELECT c.event_id FROM combined c";

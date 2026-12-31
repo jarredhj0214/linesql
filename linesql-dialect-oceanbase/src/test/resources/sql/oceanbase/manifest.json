@@ -112,18 +112,19 @@
       "description": "OceanBase MySQL mode INSERT SELECT lineage"
     },
     {
-      "id": "mysql_mode_insert_column_list_skipped_constant",
-      "file": "cases/mysql_mode_insert_column_list_skipped_constant.sql",
+      "id": "mysql_mode_insert_column_list_source_free_constant",
+      "file": "cases/mysql_mode_insert_column_list_source_free_constant.sql",
       "statementType": "INSERT",
       "inputTables": ["app.users"],
       "outputTables": ["mart.user_summary"],
       "columnLineage": [
+        {"target": "mart.user_summary.load_dt", "sources": []},
         {"target": "mart.user_summary.user_id", "sources": ["app.users.id"]}
       ],
       "columnUsages": [
         {"type": "WHERE", "column": "app.users.status"}
       ],
-      "description": "OceanBase MySQL mode INSERT target column list keeps target-column ordinal alignment when generated expressions are skipped"
+      "description": "OceanBase MySQL mode retains the target and no sources for a generated date"
     },
     {
       "id": "mysql_mode_create_table_as_select",

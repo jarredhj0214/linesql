@@ -82,6 +82,23 @@ public class MySqlColumnSourceStatusTest {
     }
 
     @Test
+    public void classifiesAnUnnamedConstantInAnExplicitWriteSlot() {
+        LineageResult result = parse("INSERT INTO app.summary (marker, id) SELECT 7, o.id FROM app.orders o");
+        assertColumn(result, "marker", ColumnSourceStatus.SOURCE_FREE);
+        assertColumn(result, "id", ColumnSourceStatus.RESOLVED, "id");
+        assertFalse(hasPartialDiagnostic(result));
+    }
+
+    @Test
+    public void preservesTheUnresolvedSourceOfAnUnnamedScalarSubqueryInAWriteSlot() {
+        LineageResult result = parse("INSERT INTO app.summary (marker, id) "
+                + "SELECT (SELECT absent FROM app.tags t JOIN app.labels l ON t.id = l.id), o.id FROM app.orders o");
+        assertColumn(result, "marker", ColumnSourceStatus.UNRESOLVED);
+        assertColumn(result, "id", ColumnSourceStatus.RESOLVED, "id");
+        assertTrue(hasPartialDiagnostic(result));
+    }
+
+    @Test
     public void mergesKnownSourcesWithAnUnresolvedSetBranchByPosition() {
         LineageResult result = parse("SELECT code AS total, 1 AS marker FROM app.orders o "
                 + "JOIN app.tags t ON o.id = t.order_id UNION ALL SELECT o.amount, 2 FROM app.orders o");
