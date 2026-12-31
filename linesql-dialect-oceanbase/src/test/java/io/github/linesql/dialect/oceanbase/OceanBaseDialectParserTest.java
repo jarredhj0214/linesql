@@ -137,6 +137,20 @@ public class OceanBaseDialectParserTest {
     }
 
     @Test
+    public void bindsOracleModeFiltersToInputColumns() {
+        ParseOptions options = ParseOptions.builder()
+                .dialectOption(OceanBaseDialectParser.COMPATIBILITY_MODE_OPTION, "oracle")
+                .build();
+        LineageResult result = parser.parse("SELECT amount AS status FROM app.orders "
+                + "WHERE status > 0 ORDER BY status", options, new ParseContext());
+
+        assertEquals(SqlDialect.OCEANBASE, result.getDialect());
+        assertEquals(Arrays.asList("WHERE:app.orders.status", "ORDER_BY:app.orders.amount"),
+                result.getColumnUsages().stream().map(OceanBaseDialectParserTest::columnUsageName)
+                        .collect(Collectors.toList()));
+    }
+
+    @Test
     public void acceptsExplicitCompatibilityModeOption() {
         ParseOptions oracleOptions = ParseOptions.builder()
                 .dialectOption(OceanBaseDialectParser.COMPATIBILITY_MODE_OPTION, "oracle")
