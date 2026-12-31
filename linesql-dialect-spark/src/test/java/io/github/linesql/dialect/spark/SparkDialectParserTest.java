@@ -164,6 +164,51 @@ public class SparkDialectParserTest {
     }
 
     @Test
+    public void resolvesOrderingPositionsInRegularAndSetQueries() {
+        LineageResult selected = LineSql.parse("SELECT o.amount + o.fee AS gross, 1 AS marker "
+                + "FROM demo.orders o ORDER BY (1), 2", SqlDialect.SPARK);
+        assertEquals(new HashSet<>(Arrays.asList("amount", "fee")), selected.getColumnUsages().stream()
+                .filter(usage -> usage.getType() == ColumnUsageType.ORDER_BY)
+                .map(usage -> usage.getColumn().getName()).collect(Collectors.toSet()));
+
+        String sets = "SELECT o.amount AS revenue FROM demo.orders o "
+                + "UNION ALL SELECT r.refund FROM demo.returns r";
+        for (String source : Arrays.asList(sets, "(" + sets + ")")) {
+            LineageResult result = LineSql.parse(source + " ORDER BY 1", SqlDialect.SPARK);
+            assertEquals(new HashSet<>(Arrays.asList("orders.amount", "returns.refund")),
+                    result.getColumnUsages().stream().filter(usage -> usage.getType() == ColumnUsageType.ORDER_BY)
+                            .map(usage -> usage.getColumn().getTable().getName() + "." + usage.getColumn().getName())
+                            .collect(Collectors.toSet()));
+        }
+    }
+
+    @Test
+    public void keepsGroupingOrdinalConfigurationIndependentOfOrdering() {
+        String query = "SELECT o.category, COUNT(*) AS total FROM demo.orders o GROUP BY 1 ORDER BY 1";
+        String script = "SET spark.sql.orderByOrdinal=false; " + query + "; "
+                + "RESET spark.sql.orderByOrdinal; " + query;
+        List<LineageResult> selects = LineSql.parseScript(script, SqlDialect.SPARK).stream()
+                .filter(result -> result.getStatementType() == StatementType.SELECT).collect(Collectors.toList());
+        assertEquals(2, selects.size());
+        for (LineageResult select : selects) {
+            assertEquals(1, select.getColumnUsages().stream()
+                    .filter(usage -> usage.getType() == ColumnUsageType.GROUP_BY).count());
+        }
+        assertEquals(Arrays.asList(0L, 1L), selects.stream().map(select -> select.getColumnUsages().stream()
+                .filter(usage -> usage.getType() == ColumnUsageType.ORDER_BY).count()).collect(Collectors.toList()));
+    }
+
+    @Test
+    public void keepsUnknownOrderingPositionsUnbound() {
+        for (String sql : Arrays.asList("SELECT o.*, o.amount FROM demo.orders o ORDER BY 2",
+                "SELECT posexplode(o.items), o.amount FROM demo.orders o ORDER BY 2",
+                "SELECT o.amount FROM demo.orders o ORDER BY 0, 2, 2147483648")) {
+            LineageResult result = LineSql.parse(sql, SqlDialect.SPARK);
+            assertFalse(sql, result.getColumnUsages().stream().anyMatch(usage -> usage.getType() == ColumnUsageType.ORDER_BY));
+        }
+    }
+
+    @Test
     public void doesNotBindInsertValuesWhenAnyRowHasTheWrongWidth() {
         String prefix = "INSERT INTO mart.events PARTITION (day='2026-01-01') (id, marker) VALUES ";
         for (String rows : Arrays.asList("(1, 'a'), (2)", "(1), (2, 'b')", "(1, 'a', 7), (2, 'b')")) {
