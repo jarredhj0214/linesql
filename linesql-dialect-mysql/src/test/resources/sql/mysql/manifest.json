@@ -8,13 +8,14 @@
       "inputTables": ["ods.orders"],
       "outputTables": ["mart.audit"],
       "columnLineage": [
+        {"target": "mart.audit.bucket", "sources": []},
         {"target": "mart.audit.net_amount", "sources": ["ods.orders.amount", "ods.orders.discount"]},
         {"target": "mart.audit.order_id", "sources": ["ods.orders.id"]}
       ],
       "columnUsages": [
         {"type": "WHERE", "column": "ods.orders.active"}
       ],
-      "description": "Only data-bearing expressions create lineage while the constant keeps its position"
+      "description": "The constant stays in the first target position with no source columns"
     },
     {
       "id": "replace_select_unnamed_scalar",
@@ -3531,8 +3532,8 @@
       "description": "MySQL INSERT target column list mapping"
     },
     {
-      "id": "insert_column_list_skipped_constant",
-      "file": "cases/insert_column_list_skipped_constant.sql",
+      "id": "insert_column_list_source_free_constant",
+      "file": "cases/insert_column_list_source_free_constant.sql",
       "statementType": "INSERT",
       "inputTables": [
         "ods.users"
@@ -3541,6 +3542,10 @@
         "ads.user_summary"
       ],
       "columnLineage": [
+        {
+          "target": "ads.user_summary.load_dt",
+          "sources": []
+        },
         {
           "target": "ads.user_summary.user_id",
           "sources": [
@@ -3554,7 +3559,7 @@
           "column": "ods.users.status"
         }
       ],
-      "description": "MySQL INSERT target column list keeps source columns aligned when earlier SELECT items are generated constants"
+      "description": "An unnamed constant keeps its named write target and has no source columns"
     },
     {
       "id": "insert_union_column_lineage",
