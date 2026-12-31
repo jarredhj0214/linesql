@@ -139,6 +139,8 @@ Ordered schemas also let Spark expand set-operation wildcards and bind branch an
 
 Spark expands a qualified derived wildcard such as `d.*` when the derived projection is a single unchanged physical wildcard and the context supplies the source columns in schema order.
 
+Spark `NATURAL JOIN` resolves equality-key usage and merged key lineage for flat two-input joins when both column sets are known. Unqualified wildcards over two derived inputs with known output positions place shared keys first in left input order, then the remaining columns from each side. The four natural join types and case-sensitive intersection of output names were checked on Spark 3.3.2. [Spark JOIN syntax](https://archive.apache.org/dist/spark/docs/3.3.2/sql-ref-syntax-qry-select-join.html)
+
 Spark expands unqualified `SELECT *` after a standalone `PIVOT` when a derived input has explicit output positions or a physical input has an ordered schema. Grouping columns retain input order. Generated columns follow pivot-value order and then aggregate order, using a value name alone for a single aggregate. The pivot key is recorded as a grouping usage. An unknown input width leaves the wildcard incomplete. [Spark PIVOT clause](https://spark.apache.org/docs/3.5.6/sql-ref-syntax-qry-select-pivot.html)
 
 For a bare column in a mixed join, Spark uses complete physical schemas and known derived projections to find the sole owner. Resolved, source-free, partial, and unresolved states carry through that lookup. When projections are identified but every source is unresolved, Spark reports `COLUMN_LINEAGE_PARTIAL`. Supported statement forms with no extracted projection information can report `COLUMN_LINEAGE_NOT_IMPLEMENTED`.

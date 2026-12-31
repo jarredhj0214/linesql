@@ -1128,8 +1128,15 @@ relationExtension
 
 joinRelation
     : (joinType) JOIN LATERAL? right=relationPrimary joinPostfix?
-    | NATURAL joinType JOIN LATERAL? right=relationPrimary
+    | NATURAL naturalJoinType JOIN LATERAL? right=relationPrimary
     | asofJoinType ASOF JOIN right=relationPrimary asofJoinCriteria
+    ;
+
+naturalJoinType
+    : INNER?
+    | LEFT OUTER?
+    | RIGHT OUTER?
+    | FULL OUTER?
     ;
 
 asofJoinType
