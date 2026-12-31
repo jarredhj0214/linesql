@@ -532,6 +532,33 @@ public class SparkDialectParserTest {
     }
 
     @Test
+    public void diagnosesAnUnterminatedRefreshBeforeSelect() {
+        String malformedSql = "REFRESH TABLE app.cached_events\r\n  select id FROM app.events";
+        assertFalse(LineSql.parseSyntax(malformedSql, SqlDialect.SPARK).isSuccess());
+        LineageResult malformed = LineSql.parse(malformedSql, SqlDialect.SPARK);
+        assertEquals("SPARK_PARSE_ERROR", malformed.getDiagnostics().get(0).getCode());
+        assertTrue(malformed.getDiagnostics().get(0).getMessage()
+                .contains("Separate statements with a semicolon"));
+        assertEquals(1, malformed.getInputTables().size());
+        assertEquals("events", malformed.getInputTables().get(0).getName());
+
+        LineageResult whitespace = LineSql.parse("REFRESH data events", SqlDialect.SPARK);
+        assertEquals("SPARK_PARSE_ERROR", whitespace.getDiagnostics().get(0).getCode());
+        assertFalse(whitespace.getDiagnostics().get(0).getMessage()
+                .contains("Separate statements with a semicolon"));
+
+        LineageResult quoted = LineSql.parse("REFRESH 'data events\nSELECT reports'", SqlDialect.SPARK);
+        assertEquals(StatementType.READ_METADATA, quoted.getStatementType());
+        assertTrue(quoted.getDiagnostics().isEmpty());
+
+        List<LineageResult> separated = LineSql.parseScript(
+                "REFRESH TABLE app.cached_events;\nSELECT id FROM app.events", SqlDialect.SPARK);
+        assertEquals(2, separated.size());
+        assertTrue(separated.get(0).getDiagnostics().isEmpty());
+        assertTrue(separated.get(1).getDiagnostics().isEmpty());
+    }
+
+    @Test
     public void preservesDuplicateDerivedPositionsWithoutBindingAmbiguousNames() {
         String stage = "WITH stage AS (SELECT a AS value, b AS VALUE FROM app.events) ";
         for (String reference : Arrays.asList("value", "stage.VALUE")) {

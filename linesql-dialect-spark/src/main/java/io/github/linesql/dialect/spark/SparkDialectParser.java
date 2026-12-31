@@ -38,6 +38,9 @@ public class SparkDialectParser implements SplitDialectParser {
     private static final Pattern DOLLAR_PLACEHOLDER = Pattern.compile("\\$\\{[^}]+}");
     private static final Pattern DOUBLE_BRACE_PLACEHOLDER = Pattern.compile("\\{\\{[^}]+}}");
 
+    private static final Pattern REFRESH_TRAILING_SELECT = Pattern.compile("\\R\\h*SELECT(?=\\s|$)",
+            Pattern.CASE_INSENSITIVE);
+
     @Override
     public SqlDialect dialect() {
         return SqlDialect.SPARK;
@@ -71,23 +74,26 @@ public class SparkDialectParser implements SplitDialectParser {
         }
         if (statement.statement() instanceof SqlBaseParser.RefreshResourceContext) {
             SqlBaseParser.RefreshResourceContext refresh = (SqlBaseParser.RefreshResourceContext) statement.statement();
-            if (refresh.stringLit() == null && !hasUnquotedRefreshPath(refresh)) {
-                return new ParsedSql(dialect(), sql, null, Collections.singletonList(Diagnostic.error(
-                        "SPARK_PARSE_ERROR", "REFRESH requires a non-empty resource path. Quote paths containing whitespace.")));
+            if (refresh.stringLit() == null) {
+                String path = unquotedRefreshPath(refresh);
+                if (path.isEmpty() || path.chars().anyMatch(Character::isWhitespace)) {
+                    String message = REFRESH_TRAILING_SELECT.matcher(path).find()
+                            ? "REFRESH contains a SELECT on a new line. Separate statements with a semicolon "
+                                    + "or quote a resource path containing whitespace."
+                            : "REFRESH requires a non-empty resource path. Quote paths containing whitespace.";
+                    return new ParsedSql(dialect(), sql, null, Collections.singletonList(
+                            Diagnostic.error("SPARK_PARSE_ERROR", message)));
+                }
             }
         }
         return new ParsedSql(dialect(), sql, statement, Collections.emptyList());
     }
 
-    private static boolean hasUnquotedRefreshPath(SqlBaseParser.RefreshResourceContext refresh) {
+    private static String unquotedRefreshPath(SqlBaseParser.RefreshResourceContext refresh) {
         Token keyword = refresh.REFRESH().getSymbol();
         int start = keyword.getStopIndex() + 1;
         int end = refresh.getStop().getStopIndex();
-        if (end < start) {
-            return false;
-        }
-        String path = keyword.getInputStream().getText(Interval.of(start, end)).trim();
-        return !path.isEmpty() && path.chars().noneMatch(Character::isWhitespace);
+        return end < start ? "" : keyword.getInputStream().getText(Interval.of(start, end)).trim();
     }
 
     private LineageResult parse(String sql, ParseContext context, boolean expandLiteralSql) {
