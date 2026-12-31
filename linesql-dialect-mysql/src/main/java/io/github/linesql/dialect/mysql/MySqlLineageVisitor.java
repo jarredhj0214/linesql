@@ -2283,10 +2283,12 @@ class MySqlLineageVisitor extends MySqlParserBaseVisitor<Void> {
                     continue;
                 }
             }
-            List<ColumnRef> projectionRefs = projectionAliasColumnRefs(sourceColumn);
-            if (projectionRefs != null) {
-                refs.addAll(projectionRefs);
-                continue;
+            if (type != ColumnUsageType.WHERE && type != ColumnUsageType.JOIN_ON) {
+                List<ColumnRef> projectionRefs = projectionAliasColumnRefs(sourceColumn);
+                if (projectionRefs != null) {
+                    refs.addAll(projectionRefs);
+                    continue;
+                }
             }
             List<SourceColumn> singleton = new ArrayList<>();
             singleton.add(sourceColumn);

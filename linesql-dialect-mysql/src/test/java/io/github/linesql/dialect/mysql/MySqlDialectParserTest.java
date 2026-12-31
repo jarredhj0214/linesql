@@ -142,6 +142,25 @@ public class MySqlDialectParserTest {
     }
 
     @Test
+    public void resolvesFiltersAndJoinPredicatesInTheInputScope() {
+        LineageResult where = LineSql.parse("SELECT amount AS status FROM app.orders "
+                + "WHERE status > 0 ORDER BY status", SqlDialect.MYSQL);
+        assertEquals(Arrays.asList("WHERE:app.orders.status", "ORDER_BY:app.orders.amount"),
+                where.getColumnUsages().stream().map(MySqlDialectParserTest::columnUsageName)
+                        .collect(Collectors.toList()));
+
+        ParseContext schemas = new ParseContext();
+        schemas.getTableColumns().put("app.orders", new LinkedHashSet<>(Arrays.asList("id", "amount", "status")));
+        schemas.getTableColumns().put("app.tags", new LinkedHashSet<>(Collections.singletonList("order_id")));
+        LineageResult join = LineSql.parse("SELECT o.amount AS status FROM app.orders o "
+                + "JOIN app.tags t ON o.id = t.order_id AND status > 0 ORDER BY status", SqlDialect.MYSQL, schemas);
+        assertEquals(Arrays.asList("JOIN_ON:app.orders.id", "JOIN_ON:app.tags.order_id",
+                        "JOIN_ON:app.orders.status", "ORDER_BY:app.orders.amount"),
+                join.getColumnUsages().stream().map(MySqlDialectParserTest::columnUsageName)
+                        .collect(Collectors.toList()));
+    }
+
+    @Test
     public void preservesKnownMySqlUsagesInPartiallyResolvedPredicates() {
         String sql = "SELECT o.id FROM app.orders o JOIN app.tags t ON o.id = t.order_id AND active = 1 "
                 + "WHERE o.amount > 0 AND code IS NOT NULL";

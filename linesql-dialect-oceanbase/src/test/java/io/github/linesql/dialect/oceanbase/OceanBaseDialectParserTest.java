@@ -16,6 +16,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -119,6 +120,20 @@ public class OceanBaseDialectParserTest {
                 .anyMatch(diagnostic -> diagnostic.getMessage().contains("MySQL compatibility mode")));
         assertTrue(oracleMode.getDiagnostics().stream()
                 .anyMatch(diagnostic -> diagnostic.getMessage().contains("Oracle compatibility mode")));
+    }
+
+    @Test
+    public void resolvesMySqlModeFiltersFromInputColumns() {
+        ParseOptions options = ParseOptions.builder()
+                .dialectOption(OceanBaseDialectParser.COMPATIBILITY_MODE_OPTION, "mysql")
+                .build();
+        LineageResult result = parser.parse("SELECT amount AS status FROM app.orders "
+                + "WHERE status > 0 ORDER BY status", options, new ParseContext());
+
+        assertEquals(SqlDialect.OCEANBASE, result.getDialect());
+        assertEquals(Arrays.asList("WHERE:app.orders.status", "ORDER_BY:app.orders.amount"),
+                result.getColumnUsages().stream().map(OceanBaseDialectParserTest::columnUsageName)
+                        .collect(Collectors.toList()));
     }
 
     @Test
